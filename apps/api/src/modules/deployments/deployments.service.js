@@ -61,7 +61,7 @@ export async function createDeployment(environmentId, createdById, input) {
   }
 }
 
-const encodeCursor = (createdAt, id) =>
+export const encodeCursor = (createdAt, id) =>
   Buffer.from(`${createdAt.toISOString()}|${id}`).toString("base64url");
 
 export function decodeDeploymentCursor(rawCursor) {
@@ -88,7 +88,7 @@ export function decodeDeploymentCursor(rawCursor) {
 }
 
 // Newest first, with id as the deterministic tie-breaker for equal timestamps.
-const buildCursorWhere = (cursor) => {
+export const buildCursorWhere = (cursor) => {
   if (!cursor) return {};
 
   return {

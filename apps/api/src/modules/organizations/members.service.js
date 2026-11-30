@@ -83,6 +83,7 @@ export async function changeMemberRole(organizationId, memberId, newRole, curren
   const id = parseMemberId(memberId);
 
   return prisma.$transaction(async (tx) => {
+    await lockOrganizationMembership(tx, organizationId);
     const { target, actorRole, ownerCount } = await lockForOwnershipChange(tx, organizationId, id, currentUserId);
 
     if (actorRole !== "OWNER") throw forbidden("Your role in this organization doesn't allow this");

@@ -40,7 +40,9 @@ export const errorHandler = (err, _req, res, next) => {
       message: "Request validation failed",
       details: err.issues.map((issue) => ({
         path: issue.path.join("."),
-        message: issue.message,
+        message: res.locals.sensitiveApproval && issue.code === "unrecognized_keys"
+          ? "Unexpected input fields"
+          : issue.message,
       })),
     });
     return;
@@ -58,7 +60,8 @@ export const errorHandler = (err, _req, res, next) => {
   }
 
   if (env.NODE_ENV !== "test") {
-    console.error(err);
+    if (res.locals.sensitiveApproval) console.error("Unexpected approval API error");
+    else console.error(err);
   }
 
   // Never leak internals to the client.
