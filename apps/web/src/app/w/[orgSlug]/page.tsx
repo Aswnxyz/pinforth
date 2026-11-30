@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { AppHeader } from "@/components/app/app-header";
+import { AwaitingApprovals } from "@/components/approvals/awaiting-approvals";
 import { MembersEntry } from "@/components/workspace/members-entry";
 import { WorkspaceEmptyState } from "@/components/workspace/workspace-empty-state";
 import { WorkspaceGate } from "@/components/workspace/workspace-gate";
@@ -139,6 +140,8 @@ function WorkspaceView() {
           {/* Members entry, right below Projects: every role can look at who
               has access; the route itself gates what each person may change. */}
           <MembersEntry slug={organization.slug} />
+
+          <AwaitingApprovals orgId={organization.id} orgSlug={organization.slug} />
 
           <WorkspaceEmptyState />
         </div>
