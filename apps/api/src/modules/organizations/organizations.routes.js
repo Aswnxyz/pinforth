@@ -2,6 +2,7 @@ import { createOrganizationSchema, updateOrganizationSchema } from "@pinforth/sh
 import { Router } from "express";
 import { getAuth, requireAuth } from "../../middleware/require-auth.js";
 import { getMembership, requireOrgRole } from "../../middleware/require-org-role.js";
+import { approvalCountHandler } from "../approvals/approvals.routes.js";
 import projectRoutes from "../projects/projects.routes.js";
 import memberRoutes from "./members.routes.js";
 import {
@@ -46,5 +47,6 @@ router.patch("/:orgId", requireOrgRole("OWNER", "ADMIN"), async (req, res) => {
 // Membership is checked once here; the nested routers check roles per route.
 router.use("/:orgId/members", requireOrgRole(), memberRoutes);
 router.use("/:orgId/projects", requireOrgRole(), projectRoutes);
+router.get("/:orgId/approval-count", requireOrgRole(), approvalCountHandler);
 
 export default router;

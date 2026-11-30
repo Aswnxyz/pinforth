@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { getMembership, requireMembershipRole } from "../../middleware/require-org-role.js";
 import { getProject, requireProject } from "../../middleware/require-project.js";
+import { readinessHandlers, teamApprovalRoutes } from "../approvals/approvals.routes.js";
 import deploymentRoutes from "../deployments/deployments.routes.js";
 import issueRoutes from "../issues/issues.routes.js";
 import reviewRoundRoutes from "../review-rounds/review-rounds.routes.js";
@@ -76,5 +77,7 @@ router.get("/:projectSlug/environments/:environmentId/guest-links", requireProje
 router.use("/:projectSlug/issues", requireProject, issueRoutes);
 router.use("/:projectSlug/review-rounds", requireProject, reviewRoundRoutes);
 router.use("/:projectSlug/environments/:environmentId/deployments", requireProject, deploymentRoutes);
+router.get("/:projectSlug/environments/:environmentId/readiness", requireProject, readinessHandlers);
+router.use("/:projectSlug/approval-requests", requireProject, teamApprovalRoutes);
 
 export default router;

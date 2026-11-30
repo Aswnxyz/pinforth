@@ -5,6 +5,7 @@ import cookieParser from "cookie-parser";
 import { env } from "./config/env.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { requireTrustedOrigin } from "./middleware/trusted-origin.js";
+import { publicApprovalRoutes } from "./modules/approvals/approvals.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import guestRoutes from "./modules/guest/guest.routes.js";
 import { invitationLinkRoutes, organizationInvitationRoutes } from "./modules/invitations/invitations.routes.js";
@@ -17,6 +18,14 @@ app.disable("x-powered-by");
 app.set("trust proxy", env.TRUST_PROXY);
 
 app.use(helmet());
+
+// Apply before the shared parsers and auth so errors get the same privacy headers.
+app.use(["/api/v1/approvals", /^\/api\/v1\/organizations\/[^/]+\/(?:approval-count\/?$|projects\/[^/]+\/(?:approval-requests(?=\/|$)|environments\/[^/]+\/readiness\/?$))/i],
+  (_req, res, next) => {
+    res.locals.sensitiveApproval = true;
+    res.set("Cache-Control", "no-store");
+    next();
+  });
 
 // Feedback widget endpoints run inside third-party staging websites.
 // They use Bearer token capability auth (no cookies) and staging-environment origin enforcement.
@@ -42,6 +51,7 @@ app.get("/api/v1/health", (_req, res) => {
 });
 
 app.use("/api/v1/auth", authRoutes);
+app.use("/api/v1/approvals", publicApprovalRoutes);
 app.use("/api/v1/guest", guestRoutes);
 // Before the organizations router, whose own requireAuth would otherwise run first.
 app.use("/api/v1/organizations/:orgId/invitations", organizationInvitationRoutes);

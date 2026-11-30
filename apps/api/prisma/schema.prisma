@@ -54,6 +54,19 @@ enum VerificationResult {
   FAIL
 }
 
+enum ApprovalRequestStatus {
+  OPEN
+  APPROVED
+  CHANGES_REQUESTED
+  WITHDRAWN
+  SUPERSEDED
+}
+
+enum ApprovalDecisionResult {
+  APPROVED
+  CHANGES_REQUESTED
+}
+
 enum IssueSource {
   DASHBOARD
   WIDGET
@@ -112,6 +125,10 @@ model User {
   fixSubmissions      FixSubmission[]      @relation("FixSubmitter")
   fixWithdrawals      FixSubmission[]      @relation("FixWithdrawer")
   verifications       Verification[]       @relation("Verifier")
+  approvalsCreated    ApprovalRequest[]    @relation("ApprovalCreator")
+  approvalsWithdrawn  ApprovalRequest[]    @relation("ApprovalWithdrawer")
+  approvalsSuperseded ApprovalRequest[]    @relation("ApprovalSuperseder")
+  approvalRotations   ApprovalLinkRotation[]
 }
 
 // One row per refresh token. Rotation creates a new row in the same family;
@@ -222,6 +239,7 @@ model Project {
   environments Environment[]
   issues       Issue[]
   reviewRounds ReviewRound[]
+  approvalRequests ApprovalRequest[]
 
   @@unique([organizationId, slug])
 }
@@ -239,8 +257,10 @@ model Environment {
   issues       Issue[]
   reviewRounds ReviewRound[]
   deployments  Deployment[]
+  approvalRequests ApprovalRequest[]
 
   @@unique([projectId, slug])
+  @@unique([id, projectId])
 }
 
 model ReviewRound {
@@ -417,8 +437,10 @@ model Deployment {
   createdBy      User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
   fixSubmissions FixSubmission[]
   verifications  Verification[]
+  approvalRequests ApprovalRequest[]
 
   @@unique([environmentId, label])
+  @@unique([id, environmentId])
   @@index([environmentId, createdAt, id])
 }
 
@@ -475,4 +497,76 @@ model Verification {
   @@index([issueId, createdAt])
   @@index([deploymentId])
   @@index([verifiedById])
+}
+
+model ApprovalRequest {
+  id                    String                @id @default(uuid()) @db.Uuid
+  projectId             String                @db.Uuid
+  environmentId         String                @db.Uuid
+  deploymentId          String                @db.Uuid
+  status                ApprovalRequestStatus @default(OPEN)
+  message               String?               @db.VarChar(5000)
+  blockersAcknowledged  Boolean               @default(false)
+  blockerNote           String?               @db.VarChar(5000)
+  snapshot              Json                  @db.JsonB
+  hiddenIssueIds        String[]              @default([]) @db.Uuid
+  approverName          String                @db.VarChar(160)
+  approverEmail         String                @db.VarChar(320)
+  tokenHash             String                @unique @db.Char(64)
+  expiresAt             DateTime              @db.Timestamptz(3)
+  createdById           String?               @db.Uuid
+  createdAt             DateTime              @default(now()) @db.Timestamptz(3)
+  withdrawnById         String?               @db.Uuid
+  withdrawnAt           DateTime?             @db.Timestamptz(3)
+  supersededById        String?               @db.Uuid
+  supersededByRequestId String?               @unique @db.Uuid
+  supersededAt          DateTime?             @db.Timestamptz(3)
+  clientMutationId      String                @db.VarChar(128)
+  createPayloadHash     String                @db.Char(64)
+
+  project             Project                @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  environment         Environment            @relation(fields: [environmentId, projectId], references: [id, projectId], onDelete: Restrict)
+  deployment          Deployment             @relation(fields: [deploymentId, environmentId], references: [id, environmentId], onDelete: Restrict)
+  createdBy           User?                  @relation("ApprovalCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  withdrawnBy         User?                  @relation("ApprovalWithdrawer", fields: [withdrawnById], references: [id], onDelete: SetNull)
+  supersededBy        User?                  @relation("ApprovalSuperseder", fields: [supersededById], references: [id], onDelete: SetNull)
+  supersededByRequest ApprovalRequest?       @relation("ApprovalReplacement", fields: [supersededByRequestId], references: [id], onDelete: Restrict)
+  supersedesRequest   ApprovalRequest?       @relation("ApprovalReplacement")
+  decision            ApprovalDecision?
+  linkRotations       ApprovalLinkRotation[]
+
+  // The partial unique index on OPEN environment requests lives in SQL.
+  @@unique([projectId, createdById, clientMutationId])
+  @@index([projectId, createdAt, id])
+  @@index([projectId, status, createdAt, id])
+  @@index([environmentId, createdAt, id])
+  @@index([deploymentId])
+}
+
+model ApprovalDecision {
+  id                String                 @id @default(uuid()) @db.Uuid
+  approvalRequestId String                 @unique @db.Uuid
+  decision          ApprovalDecisionResult
+  note              String?                @db.VarChar(5000)
+  confirmedName     String                 @db.VarChar(160)
+  confirmedEmail    String                 @db.VarChar(320)
+  ipAddress         String?                @db.VarChar(45)
+  userAgent         String?                @db.VarChar(512)
+  clientMutationId  String                 @db.VarChar(128)
+  createdAt         DateTime               @default(now()) @db.Timestamptz(3)
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+}
+
+model ApprovalLinkRotation {
+  id                String   @id @default(uuid()) @db.Uuid
+  approvalRequestId String   @db.Uuid
+  rotatedById       String?  @db.Uuid
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt         DateTime @db.Timestamptz(3)
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  rotatedBy       User?           @relation(fields: [rotatedById], references: [id], onDelete: SetNull)
+
+  @@index([approvalRequestId, createdAt, id])
 }
