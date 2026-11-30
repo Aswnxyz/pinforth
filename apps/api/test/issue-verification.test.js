@@ -57,18 +57,73 @@ async function setup({ solo = false } = {}) {
 }
 
 const data = (response) => response.body.data;
+const actorHeader = "X-Pinforth-Expected-Actor";
 async function error(call, status, code) {
   expect((await call.expect(status)).body.code).toBe(code);
 }
 const submit = (t, key = "fix-1", deploymentId = t.deployment.id, actor = t.owner) =>
-  actor.as("post", `${t.path}/fixes`).send({ deploymentId, clientMutationId: key });
+  actor.as("post", `${t.path}/fixes`).set(actorHeader, actor.id).send({ deploymentId, clientMutationId: key });
 const verify = (t, fix, input = {}, actor = t.reviewer) =>
-  actor.as("post", `${t.path}/verifications`).send({
+  actor.as("post", `${t.path}/verifications`).set(actorHeader, actor.id).send({
     fixSubmissionId: fix.id, clientMutationId: "verify-1", result: "PASS", ...input,
   });
 const patch = (t, input, actor = t.owner) => actor.as("patch", t.path).send(input);
 const attempts = async (t) => data(await t.owner.as("get", `${t.path}/attempts`).expect(200)).attempts;
 const activities = (t) => prisma.issueActivity.findMany({ where: { issueId: t.issue.id } });
+
+it("binds both verification writes to the expected actor even when both accounts can access the issue", async () => {
+  const t = await setup();
+  const read = async () => data(await t.reviewer.as("get", t.path).expect(200)).issue;
+  const initial = await read();
+  const initialActivity = await activities(t);
+
+  await error(submit(t, "fix-1", t.deployment.id, t.reviewer).set(actorHeader, t.owner.id), 409, "AUTH_ACTOR_MISMATCH");
+  expect(await read()).toEqual(initial);
+  expect(await activities(t)).toEqual(initialActivity);
+  expect(await attempts(t)).toEqual([]);
+
+  const { fix } = data(await submit(t).expect(201));
+  expect(fix.submittedBy.id).toBe(t.owner.id);
+  expect(data(await submit(t).expect(200)).fix.id).toBe(fix.id);
+  const ready = await read();
+  const readyActivity = await activities(t);
+  await error(verify(t, fix).set(actorHeader, t.owner.id), 409, "AUTH_ACTOR_MISMATCH");
+  expect(await read()).toEqual(ready);
+  expect(await activities(t)).toEqual(readyActivity);
+  expect(await attempts(t)).toEqual([{ attempt: 1, fix, verification: null }]);
+
+  const { verification } = data(await verify(t, fix).expect(201));
+  expect(verification.verifiedBy.id).toBe(t.reviewer.id);
+  expect(data(await verify(t, fix).expect(200)).verification.id).toBe(verification.id);
+});
+
+it("requires a valid expected actor UUID on both endpoints", async () => {
+  const t = await setup();
+  for (const operation of ["fixes", "verifications"]) {
+    for (const header of [undefined, "not-a-uuid", `${t.owner.id}, ${t.owner.id}`]) {
+      const call = t.owner.as("post", `${t.path}/${operation}`).send({});
+      if (header !== undefined) call.set(actorHeader, header);
+      const response = await call.expect(400);
+      expect(response.body).toMatchObject({
+        code: "VALIDATION_ERROR",
+        details: [{ path: actorHeader, message: expect.any(String) }],
+      });
+    }
+  }
+  expect(await attempts(t)).toEqual([]);
+});
+
+it("allows the expected actor header in credentialed web preflights", async () => {
+  const response = await request(app)
+    .options("/api/v1/organizations/org/projects/site/issues/12/fixes")
+    .set("Origin", WEB_ORIGIN)
+    .set("Access-Control-Request-Method", "POST")
+    .set("Access-Control-Request-Headers", "content-type,x-pinforth-expected-actor")
+    .expect(204);
+  expect(response.headers["access-control-allow-origin"]).toBe(WEB_ORIGIN);
+  expect(response.headers["access-control-allow-credentials"]).toBe("true");
+  expect(response.headers["access-control-allow-headers"]).toContain("x-pinforth-expected-actor");
+});
 
 it("preserves failed and passing attempts through close, replay, and reopen", async () => {
   const t = await setup();
@@ -302,7 +357,7 @@ it("serializes duplicate and competing submissions and verifications", async () 
   expect(duplicateFix.map(({ status }) => status).sort()).toEqual([200, 201]);
   const { fix } = data(duplicateFix[0]);
   expect(data(duplicateFix[1]).fix.id).toBe(fix.id);
-  await error(t.owner.as("post", `${t.path}/fixes`).send({
+  await error(t.owner.as("post", `${t.path}/fixes`).set(actorHeader, t.owner.id).send({
     deploymentId: t.deployment.id, note: "different", clientMutationId: "fix-1",
   }), 409, "IDEMPOTENCY_KEY_REUSED");
   const duplicateVerification = await Promise.all([verify(t, fix), verify(t, fix)]);

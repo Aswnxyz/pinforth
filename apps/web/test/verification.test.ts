@@ -3,12 +3,12 @@ import { getIssue } from "@/lib/issues/api";
 import { listAttempts, recordVerification, submitFix, type Attempt } from "@/lib/issues/verification-api";
 import {
   attemptState,
+  actorName,
   canWithdraw,
   isSameOrNewer,
   newMutationId,
   prepareFix,
   prepareTest,
-  reopenedAfter,
   retestOptions,
   testAccess,
 } from "@/lib/issues/verification-values";
@@ -28,7 +28,7 @@ const deployment = (over = {}) => ({
   ...over,
 });
 const priya = { id: "u-priya", name: "Priya" };
-const sachin = { id: "u-sachin", name: "Sachin" };
+const sachin = { id: "e7edfe3a-dfaf-4e70-a878-a7ca0dd54bfc", name: "Sachin" };
 
 const fix = (over = {}) => ({
   id: FIX_ID,
@@ -113,39 +113,40 @@ describe("fix and verification client", () => {
 
   it("submits a fix, and a replay of the same id reads the same", async () => {
     const calls = stubFetch({ success: true, data: { fix: fix(), issue: issue() } }, 201);
-    const created = await submitFix(ORG_ID, "site", 12, fixInput);
+    const created = await submitFix(ORG_ID, "site", 12, fixInput, sachin.id);
     expect(created.status).toBe("success");
     expect(calls[0].url).toContain(`${BASE}/fixes`);
     expect(calls[0].init).toMatchObject({ method: "POST", body: JSON.stringify(fixInput) });
+    expect(new Headers(calls[0].init.headers).get("X-Pinforth-Expected-Actor")).toBe(sachin.id);
 
     stubFetch({ success: true, data: { fix: fix(), issue: issue() } }, 200);
-    expect(await submitFix(ORG_ID, "site", 12, fixInput)).toEqual(created);
+    expect(await submitFix(ORG_ID, "site", 12, fixInput, sachin.id)).toEqual(created);
   });
 
   it("keeps the error code, and treats an outage or a bad body as unknown", async () => {
     stubFetch({ success: false, code: "FIX_ALREADY_PENDING", message: "Pending" }, 409);
-    expect(await submitFix(ORG_ID, "site", 12, fixInput)).toEqual({ status: "conflict", message: "Pending", code: "FIX_ALREADY_PENDING" });
+    expect(await submitFix(ORG_ID, "site", 12, fixInput, sachin.id)).toEqual({ status: "conflict", message: "Pending", code: "FIX_ALREADY_PENDING" });
 
     stubFetch({ success: false, code: "INTERNAL_ERROR", message: "Oops" }, 500);
-    expect((await submitFix(ORG_ID, "site", 12, fixInput)).status).toBe("unavailable");
+    expect((await submitFix(ORG_ID, "site", 12, fixInput, sachin.id)).status).toBe("unavailable");
 
     stubFetch({ success: true, data: { fix: fix() } }, 201);
-    expect((await submitFix(ORG_ID, "site", 12, fixInput)).status).toBe("unavailable");
+    expect((await submitFix(ORG_ID, "site", 12, fixInput, sachin.id)).status).toBe("unavailable");
   });
 
   it("records a result and names who may not verify", async () => {
     const input = { fixSubmissionId: FIX_ID, result: "PASS" as const, clientMutationId: "m-2" };
     const calls = stubFetch({ success: true, data: { verification: verification(), issue: issue({ status: "VERIFIED", pendingFix: null }) } }, 201);
-    expect((await recordVerification(ORG_ID, "site", 12, input)).status).toBe("success");
+    expect((await recordVerification(ORG_ID, "site", 12, input, sachin.id)).status).toBe("success");
     expect(calls[0].url).toContain(`${BASE}/verifications`);
 
     stubFetch({ success: false, code: "SELF_VERIFICATION_NOT_ALLOWED", message: "Someone else" }, 403);
-    expect(await recordVerification(ORG_ID, "site", 12, input)).toEqual({
+    expect(await recordVerification(ORG_ID, "site", 12, input, sachin.id)).toEqual({
       status: "forbidden", message: "Someone else", code: "SELF_VERIFICATION_NOT_ALLOWED",
     });
 
     stubFetch({ success: false, code: "VALIDATION_ERROR", message: "Bad", details: [{ path: "note", message: "Required" }] }, 400);
-    expect(await recordVerification(ORG_ID, "site", 12, input)).toEqual({ status: "rejected", message: "Bad", fields: { note: "Required" } });
+    expect(await recordVerification(ORG_ID, "site", 12, input, sachin.id)).toEqual({ status: "rejected", message: "Bad", fields: { note: "Required" } });
   });
 
   it("lists attempts, and never shows a malformed list as empty", async () => {
@@ -155,6 +156,52 @@ describe("fix and verification client", () => {
 
     stubFetch({ success: true, data: { attempts: [{ attempt: 1, fix: { id: FIX_ID }, verification: null }] } });
     expect((await listAttempts(ORG_ID, "site", 12)).status).toBe("unavailable");
+  });
+
+  it("requires the fix mutation ID and the verification issue ID on writes and in history", async () => {
+    for (const clientMutationId of [undefined, null, 12]) {
+      const invalidFix = fix({ clientMutationId });
+      stubFetch({ success: true, data: { fix: invalidFix, issue: issue() } }, 201);
+      expect((await submitFix(ORG_ID, "site", 12, fixInput, sachin.id)).status).toBe("unavailable");
+      stubFetch({ success: true, data: { attempts: [{ attempt: 1, fix: invalidFix, verification: null }] } });
+      expect((await listAttempts(ORG_ID, "site", 12)).status).toBe("unavailable");
+    }
+
+    for (const issueId of [undefined, null, 12]) {
+      const invalidTest = verification({ issueId });
+      stubFetch({ success: true, data: { verification: invalidTest, issue: issue() } }, 201);
+      const input = { fixSubmissionId: FIX_ID, result: "PASS" as const, clientMutationId: "m-2" };
+      expect((await recordVerification(ORG_ID, "site", 12, input, sachin.id)).status).toBe("unavailable");
+      stubFetch({ success: true, data: { attempts: [{ attempt: 1, fix: fix(), verification: invalidTest }] } });
+      expect((await listAttempts(ORG_ID, "site", 12)).status).toBe("unavailable");
+    }
+  });
+
+  it.each([
+    ["fix", () => submitFix(ORG_ID, "site", 12, fixInput, sachin.id)],
+    ["verification", () => recordVerification(ORG_ID, "site", 12, {
+      fixSubmissionId: FIX_ID, result: "PASS", clientMutationId: "m-2",
+    }, sachin.id)],
+  ])("keeps the original actor and body when an automatic 401 refresh switches accounts for a %s", async (_kind, send) => {
+    const writes: { actor: string | null; body: BodyInit | null | undefined }[] = [];
+    let authenticatedActor: string | null = null;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith("/auth/refresh")) {
+        authenticatedActor = priya.id;
+        return new Response(null, { status: 200 });
+      }
+      const actor = new Headers(init.headers).get("X-Pinforth-Expected-Actor");
+      writes.push({ actor, body: init.body });
+      if (!authenticatedActor) return new Response(null, { status: 401 });
+      if (actor !== authenticatedActor) {
+        return Response.json({ code: "AUTH_ACTOR_MISMATCH", message: "Account changed." }, { status: 409 });
+      }
+      throw new Error("The retry must not change the expected actor");
+    }));
+
+    expect(await send()).toMatchObject({ status: "conflict", code: "AUTH_ACTOR_MISMATCH" });
+    expect(writes).toEqual([expect.objectContaining({ actor: sachin.id }), writes[0]]);
+    expect(JSON.parse(String(writes[0].body)).clientMutationId).toMatch(/^m-/);
   });
 });
 
@@ -235,12 +282,9 @@ describe("attempts", () => {
     expect(attemptState(attempt(1, { fix: fix({ id: "f-1", withdrawnAt: "2026-11-26T12:00:00.000Z" }) as Attempt["fix"] }), null)).toBe("withdrawn");
   });
 
-  it("marks an open issue reopened after its last real attempt", () => {
-    const failed = attempt(1, { verification: verification({ result: "FAIL" }) as Attempt["verification"] });
-    const withdrawn = attempt(2, { fix: fix({ id: "f-2", withdrawnAt: "2026-11-27T12:00:00.000Z" }) as Attempt["fix"] });
-    expect(reopenedAfter("IN_PROGRESS", [failed])).toBe(1);
-    expect(reopenedAfter("IN_PROGRESS", [withdrawn, failed])).toBe(1);
-    expect(reopenedAfter("IN_PROGRESS", [withdrawn])).toBeNull();
-    expect(reopenedAfter("READY_FOR_VERIFICATION", [failed])).toBeNull();
+  it("distinguishes unnamed actors from former members", () => {
+    expect(actorName({ name: " Priya " })).toBe("Priya");
+    expect(actorName({ name: null })).toBe("An unnamed member");
+    expect(actorName(null)).toBe("A former member");
   });
 });

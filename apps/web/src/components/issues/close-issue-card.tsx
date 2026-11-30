@@ -70,7 +70,7 @@ export function CloseIssueCard({
         </h2>
         <p className="mt-1 text-sm leading-6 text-muted-foreground">
           {verified
-            ? "A teammate tested the fix and it passed, so it will be closed as resolved."
+            ? "The fix passed verification, so the issue will be closed as resolved."
             : "This issue hasn’t been verified. Say why you’re closing it, so the history stays clear."}
         </p>
       </div>

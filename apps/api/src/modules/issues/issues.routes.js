@@ -1,6 +1,7 @@
 import { Router } from "express";
+import { z } from "zod";
 import { createCommentSchema, updateCommentSchema } from "@pinforth/shared";
-import { notFound } from "../../lib/errors.js";
+import { AppError, notFound } from "../../lib/errors.js";
 import { getAuth } from "../../middleware/require-auth.js";
 import { getMembership, requireMembershipRole } from "../../middleware/require-org-role.js";
 import { getProject } from "../../middleware/require-project.js";
@@ -32,6 +33,22 @@ import {
 } from "./issues.service.js";
 
 const router = Router({ mergeParams: true });
+
+const expectedActorHeader = "X-Pinforth-Expected-Actor";
+const actorIdSchema = z.uuid();
+
+function requireExpectedActor(req, _res, next) {
+  const expected = actorIdSchema.safeParse(req.get(expectedActorHeader));
+  if (!expected.success) {
+    throw new AppError(400, "VALIDATION_ERROR", "Expected a user UUID in X-Pinforth-Expected-Actor", [
+      { path: expectedActorHeader, message: "A user UUID is required" },
+    ]);
+  }
+  if (expected.data.toLowerCase() !== getAuth(req).userId) {
+    throw new AppError(409, "AUTH_ACTOR_MISMATCH", "The signed-in account changed. Check your account and try again.");
+  }
+  next();
+}
 
 function parseNumber(numberParam) {
   const parsed = issueNumberParam.safeParse(numberParam);
@@ -95,7 +112,7 @@ router.get("/:number/attempts", async (req, res) => {
   res.status(200).json({ success: true, data: { attempts } });
 });
 
-router.post("/:number/fixes", requireVerifiedEmail, async (req, res) => {
+router.post("/:number/fixes", requireExpectedActor, requireVerifiedEmail, async (req, res) => {
   const number = parseNumber(req.params.number);
   const input = createFixSubmissionSchema.parse(req.body);
   const result = await createFixSubmission(
@@ -111,7 +128,7 @@ router.post("/:number/fixes", requireVerifiedEmail, async (req, res) => {
   });
 });
 
-router.post("/:number/verifications", requireVerifiedEmail, async (req, res) => {
+router.post("/:number/verifications", requireExpectedActor, requireVerifiedEmail, async (req, res) => {
   const number = parseNumber(req.params.number);
   const input = createVerificationSchema.parse(req.body);
   const result = await createVerification(

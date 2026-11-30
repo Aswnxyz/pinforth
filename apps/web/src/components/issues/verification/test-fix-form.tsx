@@ -14,11 +14,11 @@ import {
   type VerificationFieldErrors,
   type VerificationWrite,
 } from "@/lib/issues/verification-api";
-import { prepareTest, retestOptions, UNCONFIRMED_TEST_MESSAGE, type TestValues } from "@/lib/issues/verification-values";
+import { newMutationId, prepareTest, retestOptions, type TestValues } from "@/lib/issues/verification-values";
 import { DeploymentPicker } from "./deployment-picker";
 import { secondaryButton } from "./styles";
 import { useEnvironmentDeployments } from "./use-environment-deployments";
-import { useRetrySafeSend } from "./use-retry-safe-send";
+import type { RetrySafeSender } from "./use-retry-safe-send";
 
 const RESULTS = [
   { value: "PASS", label: "Passed", hint: "It works on this deployment." },
@@ -30,6 +30,8 @@ export function TestFixForm({
   orgId,
   projectSlug,
   issueNumber,
+  sender,
+  parentLocked,
   fix,
   environmentName,
   selfVerify,
@@ -42,6 +44,8 @@ export function TestFixForm({
   orgId: string;
   projectSlug: string;
   issueNumber: number;
+  sender: RetrySafeSender;
+  parentLocked: boolean;
   fix: PendingFix;
   environmentName: string;
   /** The only member is testing their own fix. */
@@ -61,58 +65,58 @@ export function TestFixForm({
   const [values, setValues] = useState<TestValues>({ result: "", note: "", deploymentId: fix.deployment.id });
   const [errors, setErrors] = useState<VerificationFieldErrors>({});
   const [message, setMessage] = useState<string | null>(null);
-  const sender = useRetrySafeSend((input: Parameters<typeof recordVerification>[3]) =>
-    recordVerification(orgId, projectSlug, issueNumber, input),
-  );
-  const locked = sender.pending || sender.unconfirmed !== null;
+  const pending = sender.state?.pending ?? false;
+  const locked = parentLocked || sender.state !== null;
 
   function edit(change: Partial<TestValues>) {
     setValues((current) => ({ ...current, ...change }));
     setErrors({});
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sender.pending) return;
+    if (locked || sender.isLocked()) return;
 
-    let input = sender.unconfirmed;
-    if (!input) {
-      const prepared = prepareTest(values, fix.id, sender.mutationId);
-      if ("errors" in prepared) {
-        setErrors(prepared.errors);
-        // namedItem gives a RadioNodeList for the radios, which can't be focused.
-        if (prepared.errors.result) event.currentTarget.querySelector<HTMLInputElement>("input[name=result]")?.focus();
-        else focusFirstInvalid(event.currentTarget, Object.keys(prepared.errors));
-        return;
-      }
-      input = prepared.input;
+    const prepared = prepareTest(values, fix.id, newMutationId());
+    if ("errors" in prepared) {
+      setErrors(prepared.errors);
+      // namedItem gives a RadioNodeList for the radios, which can't be focused.
+      if (prepared.errors.result) event.currentTarget.querySelector<HTMLInputElement>("input[name=result]")?.focus();
+      else focusFirstInvalid(event.currentTarget, Object.keys(prepared.errors));
+      return;
     }
 
-    setMessage(null);
-    const outcome = await sender.run(input);
-    if (!outcome) return;
-
-    switch (outcome.status) {
-      case "success":
-        return onRecorded(outcome.data);
-      case "unavailable":
-        return setMessage(UNCONFIRMED_TEST_MESSAGE);
-      case "unauthorized":
-        return onLogin();
-      case "not-found":
-        return onGone();
-      case "conflict":
-        if ((STALE_ISSUE_CODES as readonly (string | null)[]).includes(outcome.code)) return onStale(outcome.message);
-        if (outcome.code === "DEPLOYMENT_NOT_NEWER" || outcome.code === "DEPLOYMENT_ENVIRONMENT_MISMATCH") {
-          return setErrors({ deploymentId: outcome.message });
+    const input = prepared.input;
+    void sender.run(
+      { kind: "test", input },
+      ({ input }, expectedActorId) => {
+        setMessage(null);
+        return recordVerification(orgId, projectSlug, issueNumber, input, expectedActorId);
+      },
+      (outcome) => {
+        switch (outcome.status) {
+          case "success":
+            return onRecorded(outcome.data);
+          case "unavailable":
+            return;
+          case "unauthorized":
+            return onLogin();
+          case "not-found":
+            return onGone();
+          case "conflict":
+            if ((STALE_ISSUE_CODES as readonly (string | null)[]).includes(outcome.code)) return onStale(outcome.message);
+            if (outcome.code === "DEPLOYMENT_NOT_NEWER" || outcome.code === "DEPLOYMENT_ENVIRONMENT_MISMATCH") {
+              return setErrors({ deploymentId: outcome.message });
+            }
+            return setMessage(outcome.message);
+          case "rejected":
+            if (outcome.fields) return setErrors(outcome.fields);
+            return setMessage(outcome.message);
+          case "forbidden":
+            return setMessage(outcome.message);
         }
-        return setMessage(outcome.message);
-      case "rejected":
-        if (outcome.fields) return setErrors(outcome.fields);
-        return setMessage(outcome.message);
-      case "forbidden":
-        return setMessage(outcome.message);
-    }
+      },
+    );
   }
 
   const environment = { id: fix.deployment.environmentId, name: environmentName };
@@ -189,8 +193,7 @@ export function TestFixForm({
         environment={environment}
         label="Tested on"
         hint={`The fix is in ${fix.deployment.label}. You can test it there or on a newer deployment.`}
-        // The fix's own deployment is always there, so a slow or failed list never blocks.
-        state={deployments.state.kind === "login" ? "login" : "ready"}
+        state={deployments.state.kind}
         options={options}
         value={values.deploymentId}
         error={errors.deploymentId}
@@ -215,10 +218,10 @@ export function TestFixForm({
       />
 
       <div className="space-y-2">
-        <SubmitButton pending={sender.pending} pendingLabel="Recording…">
-          {sender.unconfirmed ? "Send again" : "Record result"}
+        <SubmitButton pending={pending} pendingLabel="Recording…" disabled={locked}>
+          Record result
         </SubmitButton>
-        <button type="button" onClick={onCancel} disabled={sender.pending} className={secondaryButton}>
+        <button type="button" onClick={() => { if (!sender.isLocked()) onCancel(); }} disabled={locked} className={secondaryButton}>
           Cancel
         </button>
       </div>

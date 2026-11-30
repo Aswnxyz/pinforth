@@ -38,6 +38,8 @@ interface AuthContextValue {
   signOutError: string | null;
   /** Re-checks the session, and is also the retry for a temporary outage. */
   refreshUser: () => Promise<void>;
+  /** Rechecks the session and returns the confirmed user, when there is one. */
+  checkSignedInUser: () => Promise<AuthUser | null>;
   signOut: () => Promise<void>;
 }
 
@@ -77,16 +79,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setErrorMessage(null);
   }, []);
 
-  const refreshUser = useCallback(async () => {
+  const checkSignedInUser = useCallback(async () => {
     try {
-      applyOutcome(await getCurrentUser());
+      const outcome = await getCurrentUser();
+      applyOutcome(outcome);
+      return outcome.status === "authenticated" ? outcome.user : null;
     } catch {
       applyOutcome({
         status: "unavailable",
         message: "We could not check your session. Please try again.",
       });
+      return null;
     }
   }, [applyOutcome]);
+
+  const refreshUser = useCallback(async () => {
+    await checkSignedInUser();
+  }, [checkSignedInUser]);
 
   useEffect(() => {
     let ignore = false;
@@ -144,6 +153,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isSigningOut,
       signOutError,
       refreshUser,
+      checkSignedInUser,
       signOut,
     }),
     [
@@ -154,6 +164,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isSigningOut,
       signOutError,
       refreshUser,
+      checkSignedInUser,
       signOut,
     ],
   );

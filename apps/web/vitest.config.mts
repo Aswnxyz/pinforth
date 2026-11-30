@@ -9,7 +9,7 @@ export default defineConfig({
   },
   test: {
     include: ["test/**/*.test.{ts,tsx}"],
-    // Unit tests cover pure logic only, so no DOM is needed.
+    // Component tests opt into a DOM via their file annotation.
     environment: "node",
   },
 });

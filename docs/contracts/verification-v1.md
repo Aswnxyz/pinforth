@@ -158,6 +158,8 @@ Every route requires authentication, organization membership, a resolved project
 - A non-member receives `404 NOT_FOUND`, the same as a missing organization.
 - A deployment, fix, or issue from another tenant is indistinguishable from a missing one and returns `404 NOT_FOUND`.
 - Actor fields are never accepted from the request body: `submittedById`, `verifiedById`, `closedById`, `selfVerified`, `createdAt`, `closedAt`, `attemptNumber`, `attempt`, and any other server-owned field are rejected by strict validation.
+- Fix submission and verification require `X-Pinforth-Expected-Actor` with the UUID of the signed-in user who started the action. The header is a session consistency check. The server derives the actor from `getAuth(req)` and compares it with the header before either write service runs. Tenant, project and verified-email checks still apply.
+- Credentialed requests from the configured dashboard origin may send this header. The dashboard CORS preflight reflects requested headers, including `X-Pinforth-Expected-Actor`.
 - Owners and admins cannot bypass the independent-verification rule.
 
 ---
@@ -168,6 +170,7 @@ Every route requires authentication, organization membership, a resolved project
 
 ```http
 POST /api/v1/organizations/:orgId/projects/:projectSlug/issues/:number/fixes
+X-Pinforth-Expected-Actor: b1f6d6d0-7a1c-4f6d-9f2a-3b4c5d6e7f80
 ```
 
 Request:
@@ -223,6 +226,7 @@ Success `201 Created`:
 
 ```http
 POST /api/v1/organizations/:orgId/projects/:projectSlug/issues/:number/verifications
+X-Pinforth-Expected-Actor: c2e7e1-8b2e-4c4a-9f2a-3b4c5d6e7f80
 ```
 
 Request:
@@ -411,6 +415,7 @@ Reopening a `VERIFIED` or `CLOSED` issue to `IN_PROGRESS`:
 
 - `clientMutationId` is a trimmed, case-sensitive, opaque string of 1–128 characters.
 - A UUID is recommended. It should be generated once per user action and reused only for retries of that action.
+- Bind the expected actor to the same action. Manual retries and automatic authentication refresh must resend the original `X-Pinforth-Expected-Actor`, payload, and `clientMutationId`. On `409 AUTH_ACTOR_MISMATCH`, reconcile the session and resume only under the original actor. A rejected request reaches neither idempotency lookup nor an issue write.
 
 ### 6.2 Scope and uniqueness
 
@@ -630,6 +635,7 @@ Ordinary `NEW ↔ IN_PROGRESS` changes continue to write `STATUS_CHANGED`. Exist
 | Verification `note` | Optional/nullable, trimmed, max 5,000; blank → `null`; required for `FAIL` | `400 VALIDATION_ERROR` |
 | Verification `deploymentId` | Optional/nullable UUID | `400 VALIDATION_ERROR` |
 | `clientMutationId` | Required, trimmed, 1–128 characters | `400 VALIDATION_ERROR` |
+| `X-Pinforth-Expected-Actor` | Required user UUID on fix and verification POSTs | `400 VALIDATION_ERROR` with the header name in `details[].path` when missing or malformed. `409 AUTH_ACTOR_MISMATCH` when the UUID differs from the authenticated actor. |
 | `closeReason` | `IssueCloseReason`; only with `status: "CLOSED"` | `400 VALIDATION_ERROR` |
 | `closeNote` | Optional/nullable, trimmed, max 5,000; required for `OTHER` | `400 VALIDATION_ERROR` |
 | `status` | Valid `IssueStatus` | `400 VALIDATION_ERROR` |
@@ -656,6 +662,7 @@ Unknown fields include `submittedById`, `verifiedById`, `closedById`, `selfVerif
 | `409` | `FIX_ALREADY_PENDING` | Fix submitted while the issue is already `READY_FOR_VERIFICATION`. |
 | `409` | `FIX_NOT_CURRENT` | Fix is withdrawn, already verified, no longer the latest pending fix, or otherwise not actionable. |
 | `409` | `IDEMPOTENCY_KEY_REUSED` | Same actor reused a `clientMutationId` with different normalized input. |
+| `409` | `AUTH_ACTOR_MISMATCH` | The expected actor header does not match the request's authenticated user. |
 | `409` | `DEPLOYMENT_ENVIRONMENT_MISMATCH` | Deployment belongs to another environment than the issue/fix. |
 | `409` | `DEPLOYMENT_NOT_NEWER` | Verification selected a deployment older than the fix deployment. |
 | `409` | `ENVIRONMENT_LOCKED` | Attempt to change or clear the environment after a fix exists. |
@@ -684,7 +691,7 @@ On databases that have yet to apply the original backfill, a migration installs 
 2. **Status transitions:** remove or disable direct actions that PATCH `READY_FOR_VERIFICATION` or `VERIFIED`. Use fix submission and verification endpoints instead.
 3. **Fix submission UI:** require a deployment, generate a `clientMutationId`, send `{ deploymentId, note?, clientMutationId }`, and handle `409 FIX_ALREADY_PENDING`, `409 DEPLOYMENT_ENVIRONMENT_MISMATCH`, and `404 NOT_FOUND`.
 4. **Verification UI:** select the fix, result, note, and optional deployment. Generate a new `clientMutationId`. Handle `403 SELF_VERIFICATION_NOT_ALLOWED`, `404 NOT_FOUND`, `409 FIX_NOT_CURRENT`, `409 DEPLOYMENT_NOT_NEWER`, and `409 IDEMPOTENCY_KEY_REUSED`.
-5. **Retries:** after an uncertain network result, retry with the **same** `clientMutationId`. A `200` means the earlier request succeeded; do not send a new identifier. A `409 IDEMPOTENCY_KEY_REUSED` means the identifier was used with different input; show a conflict and let the user review.
+5. **Retries:** send the original actor header, payload and `clientMutationId` on every retry. A `200` confirms the earlier request succeeded. A `409 IDEMPOTENCY_KEY_REUSED` means the identifier was used with different input; show a conflict and let the user review. A `409 AUTH_ACTOR_MISMATCH` requires reconciling the signed-in account before resuming the original action.
 6. **Attempts:** render `GET /:number/attempts` newest first. A `verification: null` fix is untested or withdrawn; check `withdrawnAt` to distinguish. `attempt` is stable.
 7. **Issue detail:** use `pendingFix` to show the currently actionable fix, `verifiedOn` for the current valid PASS, and `attemptCount` for history. Do not infer pending state from history.
 8. **Closing:** require a close reason for unverified issues; require a note for `OTHER`; do not send `RESOLVED` for unverified issues. Closing from `VERIFIED` is automatically `RESOLVED`.

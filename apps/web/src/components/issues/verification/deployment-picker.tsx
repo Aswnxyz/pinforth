@@ -53,23 +53,25 @@ export function DeploymentPicker({
     </button>
   );
 
-  if (state === "loading") {
-    return <p className="text-sm text-muted-foreground">Loading deployments on {environment.name}…</p>;
-  }
+  const loading = state === "loading";
+  const loadingMessage = <p className="text-sm text-muted-foreground">Loading deployments on {environment.name}…</p>;
+  const loadError = state !== "ready" && !loading && state !== "login" ? (
+    <p role="status" className="text-sm text-danger">
+      We couldn’t load the deployments on {environment.name}.{" "}
+      <button type="button" onClick={onRetry} className={linkButton}>
+        Try again
+      </button>
+    </p>
+  ) : null;
 
   if (options.length === 0) {
+    if (loading) return loadingMessage;
+    if (state === "login") return null;
     return (
       <div className="space-y-2 rounded-md border border-border bg-surface-muted px-3 py-2.5 text-sm">
         {state === "ready" ? (
           <p className="text-muted-foreground">No deployments recorded on {environment.name} yet. Record the one that has the fix.</p>
-        ) : (
-          <p className="text-danger">
-            We couldn’t load the deployments on {environment.name}.{" "}
-            <button type="button" onClick={onRetry} className={linkButton}>
-              Try again
-            </button>
-          </p>
-        )}
+        ) : loadError}
         {record}
       </div>
     );
@@ -77,6 +79,7 @@ export function DeploymentPicker({
 
   return (
     <div className="space-y-2">
+      {loading ? loadingMessage : loadError}
       <SelectField
         label={label}
         name="deploymentId"

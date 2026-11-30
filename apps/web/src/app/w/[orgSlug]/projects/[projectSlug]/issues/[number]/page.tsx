@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CloseIssueCard, IssueClosedSummary } from "@/components/issues/close-issue-card";
 import { IssueStatusBadge, IssuePriorityBadge } from "@/components/issues/issue-badges";
@@ -11,6 +11,7 @@ import { BackLink, IssuePageShell, LoadStateView } from "@/components/issues/iss
 import { IssueTextEditor } from "@/components/issues/issue-text-editor";
 import { IssueTimeline } from "@/components/issues/timeline/issue-timeline";
 import { IssueVerification } from "@/components/issues/verification/issue-verification";
+import { useRetrySafeSend } from "@/components/issues/verification/use-retry-safe-send";
 import { FormAlert } from "@/components/ui/form-alert";
 import { useAuth } from "@/lib/auth/context";
 import type { OrganizationSummary } from "@/lib/organizations/api";
@@ -95,7 +96,8 @@ function IssueDetailSection({
   number: number | null;
 }) {
   const router = useRouter();
-  const meId = useAuth().user?.id ?? null;
+  const { user, checkSignedInUser } = useAuth();
+  const meId = user?.id ?? null;
   const listHref = `/w/${organization.slug}/projects/${projectSlug}/issues`;
 
   const workspace = useGuardedLoad(`${organization.id}|${projectSlug}`, () =>
@@ -108,7 +110,21 @@ function IssueDetailSection({
   );
 
   const [stored, setSession] = useState<Session | null>(null);
+  // Event handlers must see the lock before React renders the disabled controls.
+  const currentSession = useRef<Session | null>(null);
   const session = stored && stored.key === issueLoad.key ? stored : idle(issueLoad.key);
+  const key = issueLoad.key;
+  const getSession = () => currentSession.current?.key === key ? currentSession.current : idle(key);
+  const sender = useRetrySafeSend(
+    meId,
+    issueLoad.state.kind === "ready" ? `${organization.id}|${issueLoad.state.data.id}` : null,
+    () => {
+      const current = getSession();
+      if (current.pending || current.unconfirmed || current.editingText || current.closing || current.confirmingDelete) return false;
+      issueLoad.guard.start();
+      return true;
+    },
+  );
 
   const sessionOver = workspace.state.kind === "login" || issueLoad.state.kind === "login";
   useEffect(() => {
@@ -125,19 +141,24 @@ function IssueDetailSection({
 
   const { project, members } = workspace.state.data;
   const issue = issueLoad.state.data;
-  const key = issueLoad.key;
   const issueNumber = number;
-  const change = (patch: Partial<Session>) =>
-    setSession((current) => ({ ...(current && current.key === key ? current : idle(key)), ...patch }));
+  const change = (patch: Partial<Session>) => {
+    const next = { ...getSession(), ...patch };
+    currentSession.current = next;
+    setSession(next);
+  };
+  function canChangeIssue() {
+    const current = getSession();
+    return !current.pending && !current.unconfirmed && !sender.isLocked();
+  }
 
   async function save(changes: UpdateIssueInput) {
+    if (!canChangeIssue()) return;
     // Nothing was edited, so there is no PATCH to send.
     if (Object.keys(changes).length === 0) {
       change({ editingText: false });
       return;
     }
-    if (session.pending || session.unconfirmed) return;
-
     const token = issueLoad.guard.start();
     change({ pending: "save", message: null, notice: null, fields: null });
 
@@ -179,7 +200,7 @@ function IssueDetailSection({
   }
 
   async function remove() {
-    if (session.pending) return;
+    if (!canChangeIssue()) return;
 
     const token = issueLoad.guard.start();
     change({ pending: "delete", message: null });
@@ -205,7 +226,8 @@ function IssueDetailSection({
 
   /** Re-reads the issue after an unknown outcome; the change is never resent. */
   async function refresh() {
-    const submitted = session.unconfirmed;
+    const { pending, unconfirmed: submitted } = getSession();
+    if (pending || !submitted || sender.isLocked()) return;
     const token = issueLoad.guard.start();
     change({ pending: "save", message: null });
 
@@ -233,7 +255,8 @@ function IssueDetailSection({
     change({ pending: null, message: outcome.message });
   }
 
-  const locked = session.pending !== null || session.unconfirmed !== null;
+  const parentLocked = session.pending !== null || session.unconfirmed !== null;
+  const locked = parentLocked || sender.state !== null;
 
   return (
     <div className="space-y-6">
@@ -284,7 +307,9 @@ function IssueDetailSection({
                 <IssuePriorityBadge priority={issue.priority} />
                 <button
                   type="button"
-                  onClick={() => change({ editingText: true, confirmingDelete: false, closing: false, message: null })}
+                  onClick={() => {
+                    if (canChangeIssue()) change({ editingText: true, confirmingDelete: false, closing: false, message: null });
+                  }}
                   disabled={locked}
                   className="ml-auto inline-flex h-9 items-center rounded-md border border-border-strong bg-surface-raised px-3 text-sm font-semibold text-foreground shadow-xs transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60"
                 >
@@ -324,7 +349,9 @@ function IssueDetailSection({
             environments={project.environments}
             meId={meId}
             memberCount={members ? members.length : null}
-            locked={locked || session.editingText || session.closing}
+            locked={parentLocked || session.editingText || session.closing || session.confirmingDelete}
+            sender={sender}
+            onCheckActor={async () => (await checkSignedInUser())?.id ?? null}
             onIssue={(next) => {
               change({ message: null, notice: null });
               issueLoad.update(key, () => next);
@@ -345,7 +372,9 @@ function IssueDetailSection({
             projectSlug={projectSlug}
             issue={issue}
             isManager={canManageProjects(organization.role)}
-            onIssueGone={issueLoad.retry}
+            onIssueGone={() => {
+              if (canChangeIssue()) issueLoad.retry();
+            }}
             onLogin={() => router.replace("/login")}
           />
 
@@ -367,7 +396,9 @@ function IssueDetailSection({
             ) : (
               <button
                 type="button"
-                onClick={() => change({ confirmingDelete: true, editingText: false, closing: false, message: null })}
+                onClick={() => {
+                  if (canChangeIssue()) change({ confirmingDelete: true, editingText: false, closing: false, message: null });
+                }}
                 disabled={locked}
                 className="text-sm font-medium text-danger underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -382,13 +413,16 @@ function IssueDetailSection({
           assignees={members ? assigneeOptions(members) : null}
           environments={project.environments}
           environmentLocked={issue.attemptCount > 0}
-          disabled={locked || session.editingText || session.closing}
+          disabled={locked || session.editingText || session.closing || session.confirmingDelete}
           fieldErrors={session.editingText || session.closing ? null : session.fields}
-          onSave={(changes) =>
-            changes.status === "CLOSED"
-              ? change({ closing: true, confirmingDelete: false, editingText: false, message: null, fields: null })
-              : void save(changes)
-          }
+          onSave={(changes) => {
+            if (!canChangeIssue()) return;
+            if (changes.status === "CLOSED") {
+              change({ closing: true, confirmingDelete: false, editingText: false, message: null, fields: null });
+            } else {
+              void save(changes);
+            }
+          }}
         />
       </div>
     </div>

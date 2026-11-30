@@ -42,16 +42,19 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const isString = (value: unknown): value is string => typeof value === "string";
 const isNullableString = (value: unknown): value is string | null => value === null || isString(value);
+const isAttemptNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value > 0;
 
 export function isFixSubmission(value: unknown): value is FixSubmission {
   return (
     isRecord(value) &&
     isString(value.id) &&
     isString(value.issueId) &&
-    Number.isInteger(value.attemptNumber) &&
+    isAttemptNumber(value.attemptNumber) &&
     isFixDeployment(value.deployment) &&
     (value.submittedBy === null || isActor(value.submittedBy)) &&
     isNullableString(value.note) &&
+    isString(value.clientMutationId) &&
     isString(value.createdAt) &&
     isNullableString(value.withdrawnAt) &&
     (value.withdrawnBy === null || isActor(value.withdrawnBy))
@@ -62,6 +65,7 @@ export function isVerification(value: unknown): value is Verification {
   return (
     isRecord(value) &&
     isString(value.id) &&
+    isString(value.issueId) &&
     isString(value.fixSubmissionId) &&
     isFixDeployment(value.deployment) &&
     (value.verifiedBy === null || isActor(value.verifiedBy)) &&
@@ -75,7 +79,7 @@ export function isVerification(value: unknown): value is Verification {
 function isAttempt(value: unknown): value is Attempt {
   return (
     isRecord(value) &&
-    Number.isInteger(value.attempt) &&
+    isAttemptNumber(value.attempt) &&
     isFixSubmission(value.fix) &&
     (value.verification === null || isVerification(value.verification))
   );
@@ -143,9 +147,11 @@ export async function submitFix(
   projectSlug: string,
   number: number,
   input: CreateFixSubmissionInput,
+  expectedActorId: string,
 ): Promise<VerificationApiOutcome<FixWrite>> {
   const res = await apiFetch(`${issuePath(orgId, projectSlug, number)}/fixes`, {
     method: "POST",
+    headers: { "X-Pinforth-Expected-Actor": expectedActorId },
     body: JSON.stringify(input),
   });
   return mapOutcome(res, (data) => data, isFixWrite);
@@ -156,9 +162,11 @@ export async function recordVerification(
   projectSlug: string,
   number: number,
   input: CreateVerificationInput,
+  expectedActorId: string,
 ): Promise<VerificationApiOutcome<VerificationWrite>> {
   const res = await apiFetch(`${issuePath(orgId, projectSlug, number)}/verifications`, {
     method: "POST",
+    headers: { "X-Pinforth-Expected-Actor": expectedActorId },
     body: JSON.stringify(input),
   });
   return mapOutcome(res, (data) => data, isVerificationWrite);

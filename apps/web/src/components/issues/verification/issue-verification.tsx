@@ -1,16 +1,28 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { FormAlert } from "@/components/ui/form-alert";
+import { SubmitButton } from "@/components/ui/submit-button";
 import type { Issue } from "@/lib/issues/api";
 import { resolveLoadState } from "@/lib/issues/issue-loading";
+import { ISSUE_STATUS_LABELS } from "@/lib/issues/labels";
 import { useGuardedLoad } from "@/lib/issues/use-guarded-load";
-import { listAttempts, type Attempt } from "@/lib/issues/verification-api";
-import { canWithdraw, reopenedAfter, testAccess } from "@/lib/issues/verification-values";
+import {
+  listAttempts,
+  recordVerification,
+  submitFix,
+  type Attempt,
+  type FixWrite,
+  type VerificationApiOutcome,
+  type VerificationWrite,
+} from "@/lib/issues/verification-api";
+import { canWithdraw, testAccess, UNCONFIRMED_FIX_MESSAGE, UNCONFIRMED_TEST_MESSAGE } from "@/lib/issues/verification-values";
 import { AttemptHistory } from "./attempt-history";
 import { PendingFixSummary, VerifiedSummary } from "./fix-summaries";
 import { primaryButton } from "./styles";
 import { SubmitFixForm } from "./submit-fix-form";
 import { TestFixForm } from "./test-fix-form";
+import type { RetrySafeSender } from "./use-retry-safe-send";
 
 /**
  * Fix and verification for one issue: submit a fix against a deployment,
@@ -24,6 +36,8 @@ export function IssueVerification({
   meId,
   memberCount,
   locked,
+  sender,
+  onCheckActor,
   onIssue,
   onWithdraw,
   onStale,
@@ -40,6 +54,8 @@ export function IssueVerification({
   memberCount: number | null;
   /** Another change is saving or must be checked first. */
   locked: boolean;
+  sender: RetrySafeSender;
+  onCheckActor: () => Promise<string | null>;
   onIssue: (issue: Issue) => void;
   /** The PATCH that withdraws the pending fix; the page sends it. */
   onWithdraw: () => void;
@@ -48,8 +64,8 @@ export function IssueVerification({
   onLogin: () => void;
 }) {
   const [mode, setMode] = useState<"fix" | "test" | null>(null);
-  // Bound to the status it describes, so it goes once the issue moves on.
-  const [notice, setNotice] = useState<{ text: string; status: Issue["status"] } | null>(null);
+  const [retryMessage, setRetryMessage] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; status: Issue["status"]; updatedAt: string } | null>(null);
 
   // Re-read whenever the issue changes, so a new or tested fix shows up.
   const attempts = useGuardedLoad<Attempt[]>(
@@ -67,13 +83,21 @@ export function IssueVerification({
   const open = issue.status === "NEW" || issue.status === "IN_PROGRESS";
   const pending = issue.status === "READY_FOR_VERIFICATION" ? issue.pendingFix : null;
   const access = pending ? testAccess(pending, meId, memberCount) : "allowed";
-  const reopened = attempts.state.kind === "ready" ? reopenedAfter(issue.status, attempts.state.data) : null;
+  const sendState = sender.state;
+  const showFixForm = open && mode === "fix";
+  const showTestForm = pending && mode === "test" && access !== "own-fix";
+  const recovering = sendState && (sendState.recovering || (!showFixForm && !showTestForm));
+  const actionsLocked = locked || sendState !== null;
 
-  if (issue.attemptCount === 0 && !open) return null;
+  if (issue.attemptCount === 0 && !open && !sendState && !notice) return null;
 
   function done(message: string, next: Issue) {
     setMode(null);
-    setNotice({ text: message, status: next.status });
+    setNotice({
+      text: `${message} Current issue status is ${ISSUE_STATUS_LABELS[next.status]}.`,
+      status: next.status,
+      updatedAt: next.updatedAt,
+    });
     onIssue(next);
   }
 
@@ -83,69 +107,115 @@ export function IssueVerification({
     onStale(message);
   }
 
-  const forms = { orgId, projectSlug, issueNumber: issue.number, onStale: stale, onCancel: () => setMode(null), onGone, onLogin };
+  function submitted({ fix, issue: next }: FixWrite) {
+    done(`Fix submission in ${fix.deployment.label} confirmed.`, next);
+  }
+
+  function recorded({ verification, issue: next }: VerificationWrite) {
+    const result = verification.result === "PASS" ? "Passed" : "Failed";
+    done(`${result} on ${verification.deployment.label}.`, next);
+  }
+
+  function retryFailed(outcome: Exclude<VerificationApiOutcome<unknown>, { status: "success" }>) {
+    if (outcome.status === "unavailable") return;
+    if (outcome.status === "unauthorized") return onLogin();
+    if (outcome.status === "forbidden" && outcome.code === "EMAIL_NOT_VERIFIED") {
+      return setRetryMessage(outcome.message);
+    }
+    if (outcome.status === "not-found") return onGone();
+    stale(outcome.message);
+  }
+
+  function retry() {
+    if (!sendState || locked) return;
+    const request = sendState.request;
+    setRetryMessage(null);
+    if (request.kind === "fix") {
+      void sender.run(
+        request,
+        ({ input }, expectedActorId) => submitFix(orgId, projectSlug, issue.number, input, expectedActorId),
+        (outcome) => outcome.status === "success" ? submitted(outcome.data) : retryFailed(outcome),
+      );
+    } else {
+      void sender.run(
+        request,
+        ({ input }, expectedActorId) => recordVerification(orgId, projectSlug, issue.number, input, expectedActorId),
+        (outcome) => outcome.status === "success" ? recorded(outcome.data) : retryFailed(outcome),
+      );
+    }
+  }
+
+  const forms = {
+    orgId, projectSlug, issueNumber: issue.number, sender, parentLocked: locked,
+    onStale: stale, onCancel: () => setMode(null), onGone, onLogin,
+  };
 
   return (
     <section aria-labelledby="verification-heading" className="space-y-4 rounded-xl border border-border bg-surface-raised p-5 shadow-xs">
       <div>
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 id="verification-heading" className="text-base font-semibold text-foreground">
-            Fix and verification
-          </h2>
-          {reopened !== null ? (
-            <span className="inline-flex items-center rounded-md border border-status-blocked/40 bg-status-blocked/10 px-2 py-0.5 text-xs font-medium text-status-blocked-foreground">
-              Reopened · attempt {reopened}
-            </span>
-          ) : null}
-        </div>
+        <h2 id="verification-heading" className="text-base font-semibold text-foreground">
+          Fix and verification
+        </h2>
         {/* Always rendered, so the announcement isn't lost. */}
         <p role="status" className="text-sm text-muted-foreground [&:not(:empty)]:mt-2">
-          {notice?.status === issue.status ? notice.text : null}
+          {notice?.status === issue.status && notice.updatedAt === issue.updatedAt ? notice.text : null}
         </p>
       </div>
 
-      {open && mode === "fix" ? (
+      {recovering ? (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (sendState.actorMismatch) void sender.reconcileActor(onCheckActor);
+            else retry();
+          }}
+          className="space-y-3 rounded-lg border border-border bg-surface p-4"
+        >
+          {sendState.actorMismatch ? (
+            <FormAlert>The signed-in account changed. Sign in with the original account, then check your session before sending again.</FormAlert>
+          ) : sendState.pending ? null : (
+            <FormAlert>{retryMessage ?? (sendState.request.kind === "fix" ? UNCONFIRMED_FIX_MESSAGE : UNCONFIRMED_TEST_MESSAGE)}</FormAlert>
+          )}
+          <SubmitButton pending={sendState.pending} pendingLabel="Confirming…" disabled={locked}>
+            {sendState.actorMismatch ? "Check signed-in account" : "Send again"}
+          </SubmitButton>
+        </form>
+      ) : showFixForm ? (
         <SubmitFixForm
           {...forms}
           issueEnvironment={issue.environment}
           environments={environments}
-          onSubmitted={(write) => done(`Fix submitted in ${write.fix.deployment.label}. It’s waiting to be tested.`, write.issue)}
+          onSubmitted={submitted}
         />
       ) : open ? (
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
             {issue.attemptCount === 0
-              ? "No fix submitted yet. Once one is deployed, submit it so a teammate can test it."
+              ? "No fix submitted yet. Once one is deployed, submit it for testing."
               : "It needs a new fix before it can be tested again."}
           </p>
-          <button type="button" onClick={() => setMode("fix")} disabled={locked} className={primaryButton}>
+          <button type="button" onClick={() => setMode("fix")} disabled={actionsLocked} className={primaryButton}>
             Submit a fix
           </button>
         </div>
       ) : null}
 
-      {pending ? (
-        mode === "test" && access !== "own-fix" ? (
+      {!recovering && pending ? (
+        showTestForm ? (
           <TestFixForm
+            key={pending.id}
             {...forms}
             fix={pending}
             environmentName={issue.environment?.name ?? "this environment"}
             selfVerify={access === "self"}
-            onRecorded={({ verification, issue: next }) =>
-              done(
-                verification.result === "PASS"
-                  ? `Passed on ${verification.deployment.label}. The issue is verified.`
-                  : `Marked as failed on ${verification.deployment.label}. The issue is back in progress.`,
-                next,
-              )
-            }
+            onRecorded={recorded}
           />
         ) : (
           <PendingFixSummary
             fix={pending}
             access={access}
             canWithdraw={canWithdraw(pending, meId)}
-            locked={locked}
+            locked={actionsLocked}
             onTest={() => setMode("test")}
             onWithdraw={() => {
               setNotice(null);

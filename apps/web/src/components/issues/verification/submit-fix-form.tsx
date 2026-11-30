@@ -14,11 +14,11 @@ import {
   type FixWrite,
   type VerificationFieldErrors,
 } from "@/lib/issues/verification-api";
-import { prepareFix, UNCONFIRMED_FIX_MESSAGE, type FixValues } from "@/lib/issues/verification-values";
+import { newMutationId, prepareFix, type FixValues } from "@/lib/issues/verification-values";
 import { DeploymentPicker } from "./deployment-picker";
 import { secondaryButton } from "./styles";
 import { useEnvironmentDeployments } from "./use-environment-deployments";
-import { useRetrySafeSend } from "./use-retry-safe-send";
+import type { RetrySafeSender } from "./use-retry-safe-send";
 
 /**
  * Records that a deployment has the fix. An issue without an environment
@@ -28,6 +28,8 @@ export function SubmitFixForm({
   orgId,
   projectSlug,
   issueNumber,
+  sender,
+  parentLocked,
   issueEnvironment,
   environments,
   onSubmitted,
@@ -39,6 +41,8 @@ export function SubmitFixForm({
   orgId: string;
   projectSlug: string;
   issueNumber: number;
+  sender: RetrySafeSender;
+  parentLocked: boolean;
   issueEnvironment: { id: string; name: string } | null;
   environments: readonly { id: string; name: string }[];
   onSubmitted: (write: FixWrite) => void;
@@ -57,58 +61,58 @@ export function SubmitFixForm({
   const [values, setValues] = useState<FixValues>({ deploymentId: "", note: "" });
   const [errors, setErrors] = useState<VerificationFieldErrors>({});
   const [message, setMessage] = useState<string | null>(null);
-  const sender = useRetrySafeSend((input: Parameters<typeof submitFix>[3]) =>
-    submitFix(orgId, projectSlug, issueNumber, input),
-  );
   // Newest by default; the chosen one only while it is still offered.
   const deploymentId = options.some((option) => option.id === values.deploymentId)
     ? values.deploymentId
     : (options[0]?.id ?? "");
-  const locked = sender.pending || sender.unconfirmed !== null;
+  const pending = sender.state?.pending ?? false;
+  const locked = parentLocked || sender.state !== null;
 
   function edit(change: Partial<FixValues>) {
     setValues((current) => ({ ...current, ...change }));
     setErrors({});
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sender.pending) return;
+    if (locked || sender.isLocked()) return;
 
-    let input = sender.unconfirmed;
-    if (!input) {
-      const prepared = prepareFix({ ...values, deploymentId }, sender.mutationId);
-      if ("errors" in prepared) {
-        setErrors(prepared.errors);
-        focusFirstInvalid(event.currentTarget, Object.keys(prepared.errors));
-        return;
-      }
-      input = prepared.input;
+    const prepared = prepareFix({ ...values, deploymentId }, newMutationId());
+    if ("errors" in prepared) {
+      setErrors(prepared.errors);
+      focusFirstInvalid(event.currentTarget, Object.keys(prepared.errors));
+      return;
     }
 
-    setMessage(null);
-    const outcome = await sender.run(input);
-    if (!outcome) return;
-
-    switch (outcome.status) {
-      case "success":
-        return onSubmitted(outcome.data);
-      case "unavailable":
-        return setMessage(UNCONFIRMED_FIX_MESSAGE);
-      case "unauthorized":
-        return onLogin();
-      case "not-found":
-        return onGone();
-      case "conflict":
-        if ((STALE_ISSUE_CODES as readonly (string | null)[]).includes(outcome.code)) return onStale(outcome.message);
-        if (outcome.code === "DEPLOYMENT_ENVIRONMENT_MISMATCH") return onStale(outcome.message);
-        return setMessage(outcome.message);
-      case "rejected":
-        if (outcome.fields) return setErrors(outcome.fields);
-        return setMessage(outcome.message);
-      case "forbidden":
-        return setMessage(outcome.message);
-    }
+    const input = prepared.input;
+    void sender.run(
+      { kind: "fix", input },
+      ({ input }, expectedActorId) => {
+        setMessage(null);
+        return submitFix(orgId, projectSlug, issueNumber, input, expectedActorId);
+      },
+      (outcome) => {
+        switch (outcome.status) {
+          case "success":
+            return onSubmitted(outcome.data);
+          case "unavailable":
+            return;
+          case "unauthorized":
+            return onLogin();
+          case "not-found":
+            return onGone();
+          case "conflict":
+            if ((STALE_ISSUE_CODES as readonly (string | null)[]).includes(outcome.code)) return onStale(outcome.message);
+            if (outcome.code === "DEPLOYMENT_ENVIRONMENT_MISMATCH") return onStale(outcome.message);
+            return setMessage(outcome.message);
+          case "rejected":
+            if (outcome.fields) return setErrors(outcome.fields);
+            return setMessage(outcome.message);
+          case "forbidden":
+            return setMessage(outcome.message);
+        }
+      },
+    );
   }
 
   // Replaces the fix form while open; what was typed here is kept.
@@ -135,7 +139,7 @@ export function SubmitFixForm({
       <div>
         <h3 className="text-base font-semibold text-foreground">Submit a fix</h3>
         <p className="mt-1 text-sm leading-6 text-muted-foreground">
-          Say which deployment has the fix. A teammate then tests it there.
+          Choose the deployment that contains the fix so it can be tested.
         </p>
       </div>
 
@@ -184,10 +188,10 @@ export function SubmitFixForm({
       />
 
       <div className="space-y-2">
-        <SubmitButton pending={sender.pending} pendingLabel="Submitting…" disabled={!deploymentId}>
-          {sender.unconfirmed ? "Send again" : "Submit fix"}
+        <SubmitButton pending={pending} pendingLabel="Submitting…" disabled={locked || !deploymentId}>
+          Submit fix
         </SubmitButton>
-        <button type="button" onClick={onCancel} disabled={sender.pending} className={secondaryButton}>
+        <button type="button" onClick={() => { if (!sender.isLocked()) onCancel(); }} disabled={locked} className={secondaryButton}>
           Cancel
         </button>
       </div>

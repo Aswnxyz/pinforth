@@ -5,7 +5,7 @@ import {
   type CreateVerificationInput,
   type VerificationResult,
 } from "@pinforth/shared";
-import type { Issue, PendingFix } from "./api";
+import type { PendingFix } from "./api";
 import type { Attempt, VerificationField, VerificationFieldErrors } from "./verification-api";
 
 /**
@@ -121,16 +121,8 @@ export function attemptState(attempt: Attempt, pendingFixId: string | null): Att
   return attempt.fix.id === pendingFixId ? "waiting" : "untested";
 }
 
-/**
- * The attempt an open issue was reopened after: its latest fix that wasn't
- * withdrawn. Null when it was never reopened.
- */
-export function reopenedAfter(status: Issue["status"], attempts: readonly Attempt[]): number | null {
-  if (status !== "NEW" && status !== "IN_PROGRESS") return null;
-  return attempts.find((attempt) => !attempt.fix.withdrawnAt)?.attempt ?? null;
-}
-
-export const actorName = (actor: { name: string | null } | null) => actor?.name?.trim() || "A former member";
+export const actorName = (actor: { name: string | null } | null) =>
+  actor ? actor.name?.trim() || "An unnamed member" : "A former member";
 
 export const UNCONFIRMED_FIX_MESSAGE =
   "We couldn’t confirm the fix was submitted. Send it again: it won’t be recorded twice.";

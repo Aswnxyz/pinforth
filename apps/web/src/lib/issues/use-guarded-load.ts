@@ -28,11 +28,13 @@ export function useGuardedLoad<T>(
   const runLoad = useEffectEvent(() => load());
 
   useEffect(() => {
-    const token = guard.current.start();
+    const requestGuard = guard.current;
+    const token = requestGuard.start();
 
     void runLoad().then((state) => {
-      if (guard.current.accept(token)) setResult({ key, state });
+      if (requestGuard.accept(token)) setResult({ key, state });
     });
+    return () => { requestGuard.start(); };
   }, [key]);
 
   const state: LoadState<T> =
@@ -55,7 +57,10 @@ export function useGuardedLoad<T>(
       start: () => guard.current.start(),
       accept: (token: number) => guard.current.accept(token),
     },
-    retry: () => setRetryToken((token) => token + 1),
+    retry: () => {
+      guard.current.start();
+      setRetryToken((token) => token + 1);
+    },
     update,
   };
 }
