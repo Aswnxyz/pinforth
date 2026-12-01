@@ -73,7 +73,7 @@ router.post("/sessions/exchange", widgetExchangeLimiter, async (req, res) => {
 router.post("/uploads", uploadIpLimiter, async (req, _res, next) => {
   req.widgetSession = await authenticateWidgetSession(getBearerToken(req), req.get("origin"));
   next();
-}, uploadIdentityLimiter, uploadGuestSessionLimiter, uploadCapacity, async (req, res) => {
+}, uploadIdentityLimiter, uploadGuestSessionLimiter, uploadCapacity(async (req, res) => {
   const input = await readMultipart(req, true);
   z.object({ clientUploadId: z.string() }).strict().parse(input.fields);
   const fields = uploadFieldsSchema.parse({ ...input.fields, purpose: "ISSUE" });
@@ -85,7 +85,7 @@ router.post("/uploads", uploadIpLimiter, async (req, _res, next) => {
     reviewRoundId: round.id }, fields, file, input.bytes, false,
     tx => authenticateWidgetSession(getBearerToken(req), req.get("origin"), tx, true));
   res.status(result.created ? 201 : 200).json({ success: true, data: { attachment: result.attachment } });
-});
+}));
 
 router.post("/issues", widgetIssueLimiter, async (req, res) => {
   const token = getBearerToken(req);

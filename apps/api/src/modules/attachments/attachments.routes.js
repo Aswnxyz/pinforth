@@ -19,21 +19,26 @@ export const uploadGuestSessionLimiter = limiter({ windowMs: 15 * 60 * 1000, lim
 
 let activeUploads = 0;
 // Bound total per-process memory in addition to the per-request byte limit.
-export function uploadCapacity(req, res, next) {
-  if (activeUploads >= 4) {
-    res.set("Retry-After", "5");
-    res.status(503).json({ success: false, code: "UPLOAD_BUSY", message: "Uploads are busy; retry shortly" });
-    return;
-  }
-  activeUploads++;
-  let released = false;
-  const release = () => { if (!released) { released = true; activeUploads--; } };
-  res.once("finish", release); res.once("close", release);
-  next();
+export function uploadCapacity(handler) {
+  return async (req, res, next) => {
+    if (activeUploads >= 4) {
+      res.set("Retry-After", "5");
+      res.status(503).json({ success: false, code: "UPLOAD_BUSY", message: "Uploads are busy; retry shortly" });
+      return;
+    }
+    activeUploads++;
+    try {
+      // Own the slot until the entire pipeline settles. HTTP close/finish can
+      // precede completion of image processing or an in-flight storage write.
+      await handler(req, res, next);
+    } finally {
+      activeUploads--;
+    }
+  };
 }
 
 const router = Router({ mergeParams: true });
-router.post("/uploads", requireExpectedActor, requireVerifiedEmail, uploadIpLimiter, uploadIdentityLimiter, uploadCapacity, async (req, res) => {
+router.post("/uploads", requireExpectedActor, requireVerifiedEmail, uploadIpLimiter, uploadIdentityLimiter, uploadCapacity(async (req, res) => {
   const input = await readMultipart(req);
   const fields = uploadFieldsSchema.parse(input.fields);
   const projectId = getProject(req).id;
@@ -42,8 +47,8 @@ router.post("/uploads", requireExpectedActor, requireVerifiedEmail, uploadIpLimi
   const result = await uploadAttachment({ organizationId: getMembership(req).organizationId, projectId,
     uploaderId: getAuth(req).userId, intendedIssueId }, fields, file, input.bytes);
   res.status(result.created ? 201 : 200).json({ success: true, data: { attachment: result.attachment } });
-});
-router.post("/issues/:number/attachments", requireExpectedActor, requireVerifiedEmail, uploadIpLimiter, uploadIdentityLimiter, uploadCapacity, async (req, res) => {
+}));
+router.post("/issues/:number/attachments", requireExpectedActor, requireVerifiedEmail, uploadIpLimiter, uploadIdentityLimiter, uploadCapacity(async (req, res) => {
   const number = z.coerce.number().int().positive().parse(req.params.number);
   const projectId = getProject(req).id;
   const intendedIssueId = await findUploadIssue(projectId, number);
@@ -55,7 +60,7 @@ router.post("/issues/:number/attachments", requireExpectedActor, requireVerified
   const result = await uploadAttachment({ organizationId: getMembership(req).organizationId, projectId,
     uploaderId: getAuth(req).userId, intendedIssueId }, fields, file, input.bytes, true);
   res.status(result.created ? 201 : 200).json({ success: true, data: { attachment: result.attachment } });
-});
+}));
 router.get("/attachments/:id", async (req, res) => {
   const id = z.uuid().parse(req.params.id);
   const attachment = await attachmentDetails(getProject(req).id, id, getAuth(req).userId);
