@@ -15,10 +15,10 @@ import type { ApprovalField, ApprovalFieldErrors, ReadinessIssue, ReadinessRespo
 export const READINESS_GROUP_LABELS: Record<ReadinessGroup, { title: string; hint: string }> = {
   VERIFIED_ON_DEPLOYMENT: { title: "Verified on this version", hint: "Passed a retest on this exact deployment." },
   NEEDS_REVERIFICATION: {
-    title: "Needs retesting on this version",
-    hint: "Fixed, but its passing test was on another deployment, or it has no valid pass.",
+    title: "Retest required on this version",
+    hint: "A passing test on another deployment does not verify this version.",
   },
-  AWAITING_VERIFICATION: { title: "Waiting for a retest", hint: "A fix is submitted and nobody has tested it yet." },
+  AWAITING_VERIFICATION: { title: "Fix submitted; retest required", hint: "The fix is ready for a retest. Testing has not started yet." },
   UNRESOLVED: { title: "Not fixed yet", hint: "New or in progress." },
   CLOSED_WITHOUT_RESOLUTION: { title: "Closed without a fix", hint: "Won’t fix, duplicate, not a bug or other." },
 };
@@ -28,8 +28,8 @@ export type ClientState = FrozenApprovalSnapshot["issues"][number]["state"];
 /** What the client reads for each state: plain words, no QA vocabulary. */
 export const CLIENT_STATE_LABELS: Record<ClientState, string> = {
   VERIFIED: "Fixed and checked",
-  NEEDS_RETEST: "Fixed, being checked again",
-  WAITING_FOR_RETEST: "Fixed, waiting to be checked",
+  NEEDS_RETEST: "Retest needed on this version",
+  WAITING_FOR_RETEST: "Fix submitted; retest needed",
   OPEN: "Still being worked on",
   CLOSED: "Not changing",
 };

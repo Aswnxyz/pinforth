@@ -96,11 +96,21 @@ function IssueRows({ issues, issuesHref }: { issues: ReadinessIssue[]; issuesHre
           <Link href={`${issuesHref}/${issue.number}`} className={`min-w-0 flex-1 basis-48 break-words ${link}`}>
             <span className="text-muted-foreground">{issueReference(issue.number)}</span> {issue.title}
           </Link>
-          <span className="text-xs text-muted-foreground">{ISSUE_STATUS_LABELS[issue.status]}</span>
+          <span className="text-xs text-muted-foreground">{deploymentStatusLabel(issue)}</span>
           <span className={`${chip} ${ISSUE_PRIORITY_TONES[issue.priority]}`}>{ISSUE_PRIORITY_LABELS[issue.priority]}</span>
           {issue.blocking ? <span className={`${chip} ${blockerTone}`}>Blocking</span> : null}
         </li>
       ))}
     </ul>
   );
+}
+
+function deploymentStatusLabel(issue: ReadinessIssue): string {
+  if (issue.group === "NEEDS_REVERIFICATION") {
+    return issue.status === "VERIFIED" || (issue.status === "CLOSED" && issue.closeReason === "RESOLVED")
+      ? "Verified on another version"
+      : "Retest required on this version";
+  }
+  if (issue.group === "AWAITING_VERIFICATION") return "Fix submitted; retest not started";
+  return ISSUE_STATUS_LABELS[issue.status];
 }

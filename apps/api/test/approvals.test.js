@@ -490,3 +490,39 @@ it("paginates tied timestamps deterministically and counts OPEN requests across 
   expect(await count(site)).toBe(2);
   expect(await count(foreign)).toBe(1);
 });
+
+it("counts OPEN approvals through decisions, withdrawal, supersession, expiry and link replacement", async () => {
+  const site = await approvalSite();
+
+  let current = await createOpen(site);
+  expect(await count(site)).toBe(1);
+  await publicApproval("post", current.token, decisionInput()).expect(201);
+  expect(await count(site)).toBe(0);
+
+  current = await createOpen(site);
+  expect(await count(site)).toBe(1);
+  await publicApproval("post", current.token, decisionInput({
+    decision: "CHANGES_REQUESTED", note: "Please revise the remaining issues.",
+  })).expect(201);
+  expect(await count(site)).toBe(0);
+
+  current = await createOpen(site);
+  expect(await count(site)).toBe(1);
+  const withdrawal = await act(site, current.approval.id, "withdraw").expect(200);
+  expect(await count(site)).toBe(0);
+  expect((await act(site, current.approval.id, "withdraw").expect(200)).body.data.request)
+    .toEqual(withdrawal.body.data.request);
+
+  current = await createOpen(site);
+  expect(await count(site)).toBe(1);
+  const replacement = await createOpen(site, site.createInput({
+    supersedeRequestId: current.approval.id,
+  }));
+  expect(await count(site)).toBe(1);
+  await prisma.approvalRequest.update({
+    where: { id: replacement.approval.id }, data: { expiresAt: new Date(0) },
+  });
+  expect(await count(site)).toBe(1);
+  await act(site, replacement.approval.id, "link").expect(200);
+  expect(await count(site)).toBe(1);
+});

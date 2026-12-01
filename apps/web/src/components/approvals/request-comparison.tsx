@@ -1,13 +1,27 @@
 import Link from "next/link";
 import type { ApprovalComparison, ApprovalRequestDetail, ReadinessIssue } from "@/lib/approvals/api";
 import { READINESS_GROUP_LABELS } from "@/lib/approvals/approval-values";
-import { ISSUE_STATUS_LABELS, issueReference } from "@/lib/issues/labels";
+import { ISSUE_PRIORITY_LABELS, ISSUE_STATUS_LABELS, issueReference } from "@/lib/issues/labels";
 
 const link =
   "font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
 const describe = (issue: ReadinessIssue) =>
   `${READINESS_GROUP_LABELS[issue.group].title} · ${ISSUE_STATUS_LABELS[issue.status]}${issue.environmentId ? "" : " · no environment"}`;
+
+function changedFields(before: ReadinessIssue, current: ReadinessIssue): string[] {
+  const fields: string[] = [];
+  if (before.title !== current.title) fields.push("title changed");
+  if (before.priority !== current.priority) fields.push(`priority ${ISSUE_PRIORITY_LABELS[before.priority]} → ${ISSUE_PRIORITY_LABELS[current.priority]}`);
+  if (before.status !== current.status) fields.push(`status ${ISSUE_STATUS_LABELS[before.status]} → ${ISSUE_STATUS_LABELS[current.status]}`);
+  if (before.group !== current.group) fields.push(`readiness ${READINESS_GROUP_LABELS[before.group].title} → ${READINESS_GROUP_LABELS[current.group].title}`);
+  const beforeVerification = before.latestAttempt?.verification;
+  const currentVerification = current.latestAttempt?.verification;
+  if (beforeVerification?.result !== currentVerification?.result || beforeVerification?.deploymentId !== currentVerification?.deploymentId) {
+    fields.push(`verification ${beforeVerification ? `${beforeVerification.result} on ${beforeVerification.deploymentId}` : "none"} → ${currentVerification ? `${currentVerification.result} on ${currentVerification.deploymentId}` : "none"}`);
+  }
+  return fields;
+}
 
 /** What moved since the request was sent. The client's copy never changes. */
 export function RequestComparison({
@@ -41,7 +55,7 @@ export function RequestComparison({
           <ul className="divide-y divide-border rounded-md border border-border text-sm">
             {changedIssues.map(({ before, current }) => (
               <Row key={current.id} issue={current} issuesHref={issuesHref}
-                detail={`${describe(before)} → ${describe(current)}`} />
+                detail={`${describe(before)} → ${describe(current)}${changedFields(before, current).length ? ` · ${changedFields(before, current).join(", ")}` : ""}`} />
             ))}
             {newIssues.map((issue) => (
               <Row key={issue.id} issue={issue} issuesHref={issuesHref} detail={`New since sending · ${describe(issue)}`} />

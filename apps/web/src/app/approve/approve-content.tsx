@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ClientSnapshot } from "@/components/approvals/client-snapshot";
 import { DecisionForm } from "@/components/approvals/client/decision-form";
 import { FormAlert } from "@/components/ui/form-alert";
@@ -33,6 +33,10 @@ export function ApproveContent() {
   const [token, setToken] = useState<string | null>(null);
   const [page, setPage] = useState<Page>({ kind: "reading" });
   const [attempt, setAttempt] = useState(0);
+  const currentToken = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    currentToken.current = token;
+  }, [token]);
 
   const taken = useRef(false);
 
@@ -43,12 +47,17 @@ export function ApproveContent() {
         window.history.replaceState(window.history.state, "", window.location.pathname);
       }
       if (found) taken.current = true;
+      currentToken.current = found;
       Promise.resolve().then(() => {
         if (found) {
+          setPage({ kind: "loading" });
           setToken(found);
           setAttempt((count) => count + 1);
         } else if (initial && !taken.current) {
           setPage((current) => (current.kind === "reading" ? { kind: "missing" } : current));
+        } else if (!initial) {
+          setToken(null);
+          setPage({ kind: "missing" });
         }
       });
     }
@@ -66,7 +75,7 @@ export function ApproveContent() {
       if (!cancelled) setPage({ kind: "loading" });
     });
     void getCurrentApproval(token).then((outcome) => {
-      if (cancelled) return;
+      if (cancelled || currentToken.current !== token) return;
       // A failed re-read never leaves an older copy on screen.
       setPage(outcome.status === "success" ? { kind: "ready", approval: outcome.data } : { kind: "failed", outcome });
     });
@@ -75,7 +84,20 @@ export function ApproveContent() {
     };
   }, [token, attempt]);
 
-  const reread = () => setAttempt((count) => count + 1);
+  const reread = () => {
+    setPage({ kind: "loading" });
+    setAttempt((count) => count + 1);
+  };
+
+  async function reconcile(): Promise<CurrentOutcome> {
+    const expectedToken = token;
+    if (!expectedToken) return { status: "invalid" };
+    const outcome = await getCurrentApproval(expectedToken);
+    if (currentToken.current !== expectedToken) return { status: "unavailable", message: "The approval link changed." };
+    if (outcome.status === "success") setPage({ kind: "ready", approval: outcome.data });
+    else if (outcome.status === "invalid" || outcome.status === "expired") setPage({ kind: "failed", outcome });
+    return outcome;
+  }
 
   switch (page.kind) {
     case "reading":
@@ -89,12 +111,13 @@ export function ApproveContent() {
     case "missing":
       return (
         <Message title="Open your approval link again"
-          body="This page needs the full link you were sent. Open it again from the message, or ask the team for a new one." />
+          body="This page needs the full link you were sent. Reopen the original link to check whether a decision was recorded. Unsent form details are not saved." />
       );
     case "failed":
       return <Failure outcome={page.outcome} onRetry={reread} />;
     case "ready":
       return <Approval token={token ?? ""} approval={page.approval} onChanged={(approval) => setPage({ kind: "ready", approval })}
+        onReconcile={reconcile}
         onFailed={(outcome) => setPage({ kind: "failed", outcome })} onReread={reread} />;
   }
 }
@@ -105,12 +128,14 @@ function Approval({
   onChanged,
   onFailed,
   onReread,
+  onReconcile,
 }: {
   token: string;
   approval: CurrentApproval;
   onChanged: (approval: CurrentApproval) => void;
   onFailed: (outcome: { status: "invalid" } | { status: "expired" }) => void;
   onReread: () => void;
+  onReconcile: () => Promise<CurrentOutcome>;
 }) {
   if (approval.status === "WITHDRAWN") {
     return <Message title="This request was withdrawn" body="The team no longer needs a decision on it. Nothing else is needed from you." />;
@@ -165,7 +190,8 @@ function Approval({
       <ClientSnapshot snapshot={snapshot} headingLevel={2} />
       <section aria-labelledby="decision-heading" className="space-y-3 border-t border-border pt-5">
         <h2 id="decision-heading" className="text-lg font-semibold text-foreground">Your decision</h2>
-        <DecisionForm key={token} token={token} label={label} onDone={(outcome) => {
+        <DecisionForm key={token} token={token} label={label} onReconcile={onReconcile}
+          onCurrent={(current) => onChanged(current)} onDone={(outcome) => {
           if (outcome.status === "success") {
             onChanged({ status: outcome.outcome, expiresAt: approval.expiresAt, snapshot, decision: outcome.decision });
           } else if (outcome.status === "not-open") {

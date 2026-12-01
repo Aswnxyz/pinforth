@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { FormAlert } from "@/components/ui/form-alert";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { TextArea } from "@/components/ui/text-area";
@@ -9,6 +9,8 @@ import { focusFirstInvalid } from "@/lib/auth/validation";
 import {
   prepareDecision,
   recordDecision,
+  type CurrentApproval,
+  type CurrentOutcome,
   type DecisionField,
   type DecisionOutcome,
   type PublicApprovalDecisionInput,
@@ -21,20 +23,19 @@ const choiceButton =
 const secondary =
   `${choiceButton} border border-border-strong bg-surface-raised text-foreground hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-60`;
 
-/**
- * Approve or request changes, then confirm with a name and email. A decision
- * whose answer was lost is resent unchanged, so it is never recorded twice.
- */
+/** An uncertain decision is retried with the exact payload; conflicts trigger an authoritative read. */
 export function DecisionForm({
   token,
   label,
   onDone,
+  onReconcile,
+  onCurrent,
 }: {
   token: string;
-  /** The version being decided on, e.g. "v2". */
   label: string;
-  /** Any definite answer the page must act on: recorded, or no longer open/valid. */
   onDone: (outcome: Exclude<DecisionOutcome, { status: "rejected" | "email-mismatch" | "conflict" | "unavailable" | "rate-limited" }>) => void;
+  onReconcile: () => Promise<CurrentOutcome>;
+  onCurrent: (approval: CurrentApproval) => void;
 }) {
   const [choice, setChoice] = useState<Choice | null>(null);
   const [values, setValues] = useState({ note: "", confirmedName: "", confirmedEmail: "" });
@@ -44,8 +45,13 @@ export function DecisionForm({
   const [unconfirmed, setUnconfirmed] = useState<PublicApprovalDecisionInput | null>(null);
   const [mutationId, setMutationId] = useState(newMutationId);
   const heading = useRef<HTMLHeadingElement>(null);
+  const busy = useRef(false);
+  const mounted = useRef(true);
 
-  // Moving between steps moves focus with it, for keyboard and screen reader users.
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   useEffect(() => {
     if (choice) heading.current?.focus();
   }, [choice]);
@@ -55,38 +61,73 @@ export function DecisionForm({
     setErrors({});
   }
 
-  async function send(input: PublicApprovalDecisionInput) {
+  async function reconcile() {
+    if (busy.current) return;
+    busy.current = true;
     setPending(true);
-    setMessage(null);
-    const outcome = await recordDecision(token, input);
+    setMessage("Checking the current approval status…");
+    let current: CurrentOutcome;
+    try {
+      current = await onReconcile();
+    } catch {
+      current = { status: "unavailable", message: "We couldn’t check the current approval status." };
+    }
+    if (!mounted.current) return;
+    busy.current = false;
     setPending(false);
-
-    if (outcome.status === "unavailable") {
-      setUnconfirmed(input);
-      return setMessage("We couldn’t confirm your decision was recorded. Send it again: it won’t be recorded twice.");
+    if (current.status !== "success") {
+      if (current.status === "invalid" || current.status === "expired") return;
+      return setMessage("We couldn’t confirm the current status. Your details are still here; check again before submitting.");
     }
-    if (outcome.status === "rate-limited") {
-      setUnconfirmed(input);
-      return setMessage(outcome.message);
-    }
+    onCurrent(current.data);
+    if (current.data.status !== "OPEN") return;
     setUnconfirmed(null);
     setMutationId(newMutationId());
-    switch (outcome.status) {
-      case "email-mismatch":
-        return setErrors({ confirmedEmail: outcome.message });
-      case "rejected":
-        if (outcome.fields) return setErrors(outcome.fields);
-        return setMessage(outcome.message);
-      case "conflict":
-        return setMessage(outcome.message);
-      default:
-        return onDone(outcome);
+    setMessage("The approval is still open. Review your details and submit your decision again.");
+  }
+
+  async function send(input: PublicApprovalDecisionInput) {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setMessage(null);
+    let outcome: DecisionOutcome;
+    try {
+      outcome = await recordDecision(token, input);
+    } catch {
+      outcome = { status: "unavailable", message: "We couldn’t confirm your decision was recorded." };
     }
+    if (!mounted.current) return;
+    busy.current = false;
+    setPending(false);
+
+    if (outcome.status === "unavailable" || outcome.status === "rate-limited") {
+      setUnconfirmed(input);
+      return setMessage(outcome.status === "unavailable"
+        ? "We couldn’t confirm your decision was recorded. Send it again with the same details, or check the approval status."
+        : outcome.message);
+    }
+    if (outcome.status === "not-open" || outcome.status === "conflict") {
+      setUnconfirmed(null);
+      setMessage(outcome.status === "conflict" && outcome.code === "IDEMPOTENCY_KEY_REUSED"
+        ? "This decision ID was already used with different details. Checking the authoritative status."
+        : "This approval may have changed. Checking the authoritative status.");
+      return void reconcile();
+    }
+
+    setUnconfirmed(null);
+    setMutationId(newMutationId());
+    if (outcome.status === "email-mismatch") return setErrors({ confirmedEmail: outcome.message });
+    if (outcome.status === "rejected") {
+      if (outcome.fields) return setErrors(outcome.fields);
+      return setMessage(outcome.message);
+    }
+    return onDone(outcome);
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || !choice) return;
+    if (busy.current || pending || !choice) return;
     if (unconfirmed) return void send(unconfirmed);
     const prepared = prepareDecision({ decision: choice, ...values }, mutationId);
     if ("errors" in prepared) {
@@ -151,6 +192,11 @@ export function DecisionForm({
           disabled={locked} className={secondary}>
           Back
         </button>
+        {unconfirmed || message?.toLowerCase().includes("status") ? (
+          <button type="button" onClick={() => void reconcile()} disabled={pending} className={secondary}>
+            Check approval status
+          </button>
+        ) : null}
       </div>
     </form>
   );

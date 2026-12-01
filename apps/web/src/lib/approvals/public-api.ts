@@ -41,7 +41,7 @@ export type DecisionOutcome =
   | { status: "not-open"; message: string }
   | { status: "email-mismatch"; message: string }
   | { status: "rejected"; message: string; fields?: Partial<Record<DecisionField, string>> }
-  | { status: "conflict"; message: string };
+  | { status: "conflict"; message: string; code: string | null };
 
 const NETWORK_MESSAGE = "We couldn’t reach Pinforth. Check your connection and try again.";
 const MALFORMED_MESSAGE = "Pinforth sent an unexpected answer. Please try again in a moment.";
@@ -136,7 +136,7 @@ export async function recordDecision(token: string, input: PublicApprovalDecisio
       : { status: "unavailable", message: MALFORMED_MESSAGE };
   }
   if (res.status === 409 && res.code === "APPROVAL_NOT_OPEN") return { status: "not-open", message: res.message };
-  if (res.status === 409) return { status: "conflict", message: res.message };
+  if (res.status === 409) return { status: "conflict", message: res.message, code: res.code };
   if (res.status === 403 && res.code === "APPROVER_EMAIL_MISMATCH") {
     return { status: "email-mismatch", message: "This isn’t the email address the team sent this approval to." };
   }

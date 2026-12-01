@@ -41,6 +41,7 @@ export function IssueForm({
   fieldErrors,
   submitLabel = "Create issue",
   cancelHref,
+  onCancelNavigate,
 }: {
   /** Null when the members could not be read; the issue starts unassigned. */
   assignees: readonly AssigneeOption[] | null;
@@ -51,6 +52,7 @@ export function IssueForm({
   fieldErrors?: IssueFieldErrors | null;
   submitLabel?: string;
   cancelHref: string;
+  onCancelNavigate?: () => void;
 }) {
   const [values, setValues] = useState<IssueFormValues>(EMPTY_ISSUE_VALUES);
   const [localErrors, setLocalErrors] = useState<IssueFieldErrors>({});
@@ -187,6 +189,7 @@ export function IssueForm({
         </div>
         <Link
           href={cancelHref}
+          onNavigate={onCancelNavigate}
           className="inline-flex h-11 items-center justify-center rounded-md border border-border-strong bg-surface-raised px-4 text-sm font-semibold text-foreground shadow-xs transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:w-32"
         >
           Cancel

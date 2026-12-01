@@ -6,15 +6,16 @@ import { primaryButton } from "@/components/issues/verification/styles";
 /** A just-made approval link with a copy button; falls back to selecting it. */
 export function LinkReveal({ id, link }: { id: string; link: string }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [copy, setCopy] = useState<"idle" | "copied" | "manual">("idle");
+  const [copyState, setCopyState] = useState<{ link: string; status: "copied" | "manual" } | null>(null);
+  const copy = copyState?.link === link ? copyState.status : "idle";
 
   async function handleCopy() {
     try {
       await navigator.clipboard.writeText(link);
-      setCopy("copied");
+      setCopyState({ link, status: "copied" });
     } catch {
       inputRef.current?.select();
-      setCopy("manual");
+      setCopyState({ link, status: "manual" });
     }
   }
 

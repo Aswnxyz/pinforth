@@ -71,10 +71,11 @@ function ShellView({
   );
 }
 
-export function BackLink({ href, children }: { href: string; children: ReactNode }) {
+export function BackLink({ href, children, onNavigate }: { href: string; children: ReactNode; onNavigate?: () => void }) {
   return (
     <Link
       href={href}
+      onNavigate={onNavigate}
       className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
     >
       <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 fill-current">
