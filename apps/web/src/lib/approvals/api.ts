@@ -132,8 +132,10 @@ function isDetail(value: unknown): value is ApprovalRequestDetail {
     isNullableString(row.createdById) && isNullableString(row.withdrawnAt) && isNullableString(row.withdrawnById) &&
     isNullableString(row.supersededAt) && isNullableString(row.supersededByRequestId) &&
     isNullableString(row.supersededById) && isListOf(isRotation)(row.linkRotations) &&
-    (decision === null || (isRecord(decision) && isString(decision.id) && isNullableString(decision.note) &&
-      isString(decision.confirmedName) && isString(decision.confirmedEmail)));
+    (decision === null || (isRecord(decision) && isString(decision.id) &&
+      isString(decision.approvalRequestId) && isDecision(decision.decision) && isNullableString(decision.note) &&
+      isString(decision.confirmedName) && isString(decision.confirmedEmail) &&
+      isString(decision.createdAt) && isString(decision.clientMutationId)));
 }
 
 const isComparison = (value: unknown): value is ApprovalComparison =>

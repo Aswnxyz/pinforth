@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { IssueForm } from "@/components/issues/issue-form";
 import { BackLink, IssuePageShell, LoadStateView } from "@/components/issues/issue-page-shell";
@@ -52,6 +52,18 @@ function NewIssueSection({
     loadIssueWorkspace(organization.id, projectSlug),
   );
   const [submission, setSubmission] = useState<Submission | null>(null);
+  const [formRevision, setFormRevision] = useState(0);
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    function handleHistoryNavigation() {
+      if (submitting.current || submission?.pending || submission?.unconfirmed) return;
+      setSubmission(null);
+      setFormRevision((revision) => revision + 1);
+    }
+    window.addEventListener("popstate", handleHistoryNavigation);
+    return () => window.removeEventListener("popstate", handleHistoryNavigation);
+  }, [submission?.pending, submission?.unconfirmed]);
 
   useEffect(() => {
     if (workspace.state.kind === "login") router.replace("/login");
@@ -71,7 +83,15 @@ function NewIssueSection({
 
   const { project, members } = workspace.state.data;
 
+  function startFreshVisit() {
+    if (submission?.pending || submission?.unconfirmed) return;
+    setSubmission(null);
+    setFormRevision((revision) => revision + 1);
+  }
+
   async function handleSubmit(values: IssueFormValues) {
+    if (submitting.current) return;
+    submitting.current = true;
     const token = workspace.guard.start();
     setSubmission((current) => ({
       pending: true,
@@ -81,9 +101,24 @@ function NewIssueSection({
     }));
 
     const outcome = await createIssue(organization.id, projectSlug, toCreateIssueInput(values));
-    if (!workspace.guard.accept(token)) return;
+    if (!workspace.guard.accept(token)) {
+      submitting.current = false;
+      if (outcome.status === "success") {
+        setSubmission(null);
+        setFormRevision((revision) => revision + 1);
+      } else if (outcome.status === "unavailable") {
+        setSubmission({ pending: false, message: UNCONFIRMED_CREATE_MESSAGE, fields: null, unconfirmed: true });
+      } else {
+        setSubmission(null);
+        setFormRevision((revision) => revision + 1);
+      }
+      return;
+    }
 
     if (outcome.status === "success") {
+      submitting.current = false;
+      setSubmission(null);
+      setFormRevision((revision) => revision + 1);
       router.push(`${listHref}/${outcome.data.number}`);
       return;
     }
@@ -91,10 +126,12 @@ function NewIssueSection({
     const failure = describeIssueFailure(outcome, UNCONFIRMED_CREATE_MESSAGE);
 
     if (failure.kind === "login") {
+      submitting.current = false;
       router.replace("/login");
       return;
     }
     if (failure.kind === "gone") {
+      submitting.current = false;
       // The project itself is gone; reloading shows that state.
       setSubmission(null);
       workspace.retry();
@@ -109,11 +146,12 @@ function NewIssueSection({
       fields: failure.kind === "message" ? failure.fields ?? null : null,
       unconfirmed: failure.kind === "refresh",
     });
+    submitting.current = false;
   }
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <BackLink href={listHref}>Back to issues</BackLink>
+      <BackLink href={listHref} onNavigate={startFreshVisit}>Back to issues</BackLink>
 
       <div>
         <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
@@ -126,6 +164,7 @@ function NewIssueSection({
 
       <div className="rounded-xl border border-border bg-surface-raised p-6 shadow-xs sm:p-8">
         <IssueForm
+          key={formRevision}
           assignees={members ? assigneeOptions(members) : null}
           environments={project.environments}
           onSubmit={(values) => void handleSubmit(values)}
@@ -134,6 +173,7 @@ function NewIssueSection({
           fieldErrors={submission?.fields}
           submitLabel={submission?.unconfirmed ? "Create anyway" : "Create issue"}
           cancelHref={listHref}
+          onCancelNavigate={startFreshVisit}
         />
       </div>
     </div>

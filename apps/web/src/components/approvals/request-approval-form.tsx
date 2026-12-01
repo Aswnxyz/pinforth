@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { createApprovalRequestSchema } from "@pinforth/shared";
 import { FormAlert } from "@/components/ui/form-alert";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { TextArea } from "@/components/ui/text-area";
@@ -29,7 +30,14 @@ import { SendRecovery } from "./send-recovery";
 import { useActorBoundSend } from "./use-actor-bound-send";
 import { VisibleIssuesField } from "./visible-issues-field";
 
-type Created = { request: ApprovalRequestDetail; link: string | null };
+type Created = {
+  request: ApprovalRequestDetail;
+  link: string | null;
+  provisionalSnapshot: ReturnType<typeof previewSnapshot>;
+};
+
+const isCreateInput = (value: unknown): value is CreateApprovalRequestInput =>
+  createApprovalRequestSchema.safeParse(value).success;
 
 /** 409s that mean the readiness or open request on screen is out of date. */
 const STALE_CODES = ["APPROVAL_BLOCKERS_UNACKNOWLEDGED", "APPROVAL_ALREADY_OPEN", "APPROVAL_NOT_OPEN", "DEPLOYMENT_ENVIRONMENT_MISMATCH"];
@@ -67,11 +75,17 @@ export function RequestApprovalForm({
   const [values, setValues] = useState<RequestValues>(EMPTY_REQUEST_VALUES);
   const [errors, setErrors] = useState<RequestErrors>({});
   const [message, setMessage] = useState<string | null>(null);
-  const [replaceConfirmed, setReplaceConfirmed] = useState(false);
+  const [confirmedRequestId, setConfirmedRequestId] = useState<string | null>(null);
+  const previousOpenRequestId = useRef(openRequest?.id ?? null);
   const [preview, setPreview] = useState(false);
   const [mutationId, setMutationId] = useState(newMutationId);
-  const sender = useActorBoundSend((input: CreateApprovalRequestInput, actorId: string) =>
-    createApprovalRequest(orgId, projectSlug, input, actorId),
+  const recoveryScope = meId
+    ? [meId, orgId, projectSlug, readiness.environment.id].join("|")
+    : null;
+  const sender = useActorBoundSend(
+    (input: CreateApprovalRequestInput, actorId: string) =>
+      createApprovalRequest(orgId, projectSlug, input, actorId),
+    { scope: recoveryScope, actorId: meId, validInput: isCreateInput },
   );
 
   const issues = scopedIssues(readiness);
@@ -79,6 +93,14 @@ export function RequestApprovalForm({
   const hidden = new Set([...values.hiddenIssueIds].filter((id) => issues.some((issue) => issue.id === id)));
   const blocking = readiness.totalBlockingIssues;
   const locked = sender.pending || sender.unconfirmed !== null || refreshing;
+
+  useEffect(() => {
+    const nextId = openRequest?.id ?? null;
+    if (previousOpenRequestId.current !== nextId) {
+      previousOpenRequestId.current = nextId;
+      setConfirmedRequestId(null);
+    }
+  }, [openRequest?.id]);
 
   function edit(change: Partial<RequestValues>) {
     setValues((current) => ({ ...current, ...change }));
@@ -89,7 +111,7 @@ export function RequestApprovalForm({
     event.preventDefault();
     if (locked || !meId) return;
     const form = event.currentTarget;
-    if (openRequest && !replaceConfirmed) {
+    if (openRequest && confirmedRequestId !== openRequest.id) {
       setMessage(`Confirm that this replaces the open request for ${openRequest.deployment.label}.`);
       return;
     }
@@ -104,24 +126,32 @@ export function RequestApprovalForm({
       return;
     }
     setMessage(null);
-    handle(await sender.send(prepared.input, meId));
+    const provisional = previewSnapshot(readiness, projectName, values.message, hidden);
+    handle(await sender.send(prepared.input, meId), provisional);
   }
 
-  function handle(outcome: Awaited<ReturnType<typeof sender.send>>) {
+  function handle(
+    outcome: Awaited<ReturnType<typeof sender.send>>,
+    provisional?: ReturnType<typeof previewSnapshot>,
+  ) {
     if (!outcome || outcome.status === "unavailable") return;
     if (outcome.status === "conflict" && outcome.code === "AUTH_ACTOR_MISMATCH") return;
     // A definite answer: the next send is a new action.
     setMutationId(newMutationId());
     switch (outcome.status) {
       case "success":
-        return onCreated(outcome.data);
+        setConfirmedRequestId(null);
+        return onCreated({
+          ...outcome.data,
+          provisionalSnapshot: provisional ?? previewSnapshot(readiness, projectName, values.message, hidden),
+        });
       case "unauthorized":
         return onLogin();
       case "not-found":
         return onStale(`${outcome.message}. The readiness below was checked again.`);
       case "conflict":
         if (STALE_CODES.includes(outcome.code ?? "")) {
-          setReplaceConfirmed(false);
+          setConfirmedRequestId(null);
           return onStale(`${outcome.message}. The readiness below was checked again.`);
         }
         return setMessage(outcome.message);
@@ -158,8 +188,8 @@ export function RequestApprovalForm({
 
       {openRequest ? (
         <label className="flex items-start gap-2 rounded-md border border-status-qa-pending/40 bg-status-qa-pending-bg px-3 py-2.5 text-sm text-status-qa-pending-foreground">
-          <input type="checkbox" checked={replaceConfirmed} disabled={locked}
-            onChange={(event) => { setReplaceConfirmed(event.currentTarget.checked); setMessage(null); }}
+          <input type="checkbox" checked={confirmedRequestId === openRequest.id} disabled={locked}
+            onChange={(event) => { setConfirmedRequestId(event.currentTarget.checked ? openRequest.id : null); setMessage(null); }}
             className="mt-1 accent-accent" />
           <span>
             Replace the open request for {openRequest.deployment.label} sent to {openRequest.approverName}. Their link stops working.

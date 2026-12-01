@@ -31,8 +31,8 @@ function RequestSection({ organization, projectSlug }: { organization: Organizat
   const [notice, setNotice] = useState<string | null>(null);
   const base = `/w/${organization.slug}/projects/${projectSlug}`;
 
-  const workspace = useGuardedLoad(`${organization.id}|${projectSlug}`, () => loadIssueWorkspace(organization.id, projectSlug));
-  const detail = useGuardedLoad<ApprovalRequestDetailResponse>(`${organization.id}|${projectSlug}|${requestId}`, async () =>
+  const workspace = useGuardedLoad(`${organization.id}|${projectSlug}|${user?.id ?? "signed-out"}`, () => loadIssueWorkspace(organization.id, projectSlug));
+  const detail = useGuardedLoad<ApprovalRequestDetailResponse>(`${organization.id}|${projectSlug}|${requestId}|${user?.id ?? "signed-out"}`, async () =>
     resolveLoadState(await getApprovalRequest(organization.id, projectSlug, requestId)),
   );
 
@@ -53,8 +53,11 @@ function RequestSection({ organization, projectSlug }: { organization: Organizat
 
   const { project, members } = workspace.state.data;
   const { request, comparison } = detail.state.data;
-  const nameOf = (userId: string | null) =>
-    members?.find((member) => member.user.id === userId)?.user.name.trim() || "A former member";
+  const nameOf = (userId: string | null) => {
+    const member = members?.find((item) => item.user.id === userId);
+    if (!member) return "A former member";
+    return member.user.name.trim() || "A member";
+  };
 
   return (
     <div className="space-y-6">
@@ -75,7 +78,7 @@ function RequestSection({ organization, projectSlug }: { organization: Organizat
         <ApprovalRequestFacts request={request} nameOf={nameOf} />
         {request.status === "OPEN" && canManageProjects(organization.role) ? (
           <RequestActions
-            key={request.id}
+            key={`${request.id}|${user?.id ?? "signed-out"}`}
             orgId={organization.id} projectSlug={projectSlug} request={request} meId={user?.id ?? null}
             onCheckActor={async () => (await checkSignedInUser())?.id ?? null}
             onChanged={(next) => {

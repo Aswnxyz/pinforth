@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { FormAlert } from "@/components/ui/form-alert";
 import { primaryButton, secondaryButton } from "@/components/issues/verification/styles";
 import {
@@ -38,12 +38,23 @@ export function RequestActions({
   onStale: (message: string) => void;
   onLogin: () => void;
 }) {
+  const context = `${orgId}|${projectSlug}|${request.id}|${meId ?? "signed-out"}`;
+  const currentContext = useRef(context);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    currentContext.current = context;
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, [context]);
+  const operationLock = useRef(false);
   const [confirming, setConfirming] = useState<Confirming>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [newLink, setNewLink] = useState<string | null>(null);
   const [linkPending, setLinkPending] = useState(false);
-  const withdraw = useActorBoundSend((requestId: string, actorId: string) =>
-    withdrawApprovalRequest(orgId, projectSlug, requestId, actorId),
+  const [rotationUncertain, setRotationUncertain] = useState(false);
+  const withdraw = useActorBoundSend(
+    (requestId: string, actorId: string) => withdrawApprovalRequest(orgId, projectSlug, requestId, actorId),
+    { scope: `${context}|withdraw`, actorId: meId },
   );
   const busy = withdraw.pending || linkPending;
 
@@ -54,33 +65,56 @@ export function RequestActions({
       return onStale("This request changed since the page loaded. It was read again.");
     }
     if (outcome.status === "conflict" && outcome.code === "AUTH_ACTOR_MISMATCH") {
-      return setMessage("The signed-in account changed. Reload the page before trying again.");
+      return setMessage("The signed-in account changed. Check the signed-in account before trying again.");
     }
     setMessage(outcome.status === "unavailable" ? UNCONFIRMED_LINK_MESSAGE : outcome.message);
+  }
+
+  async function confirmAction() {
+    const action = confirming;
+    const actorId = meId;
+    const startedIn = context;
+    if (!action || !actorId || busy || operationLock.current) return;
+    operationLock.current = true;
+    setMessage(null);
+    setConfirming(null);
+    // Any outstanding capability is unsafe once a rotation or withdrawal starts.
+    setNewLink(null);
+
+    try {
+      if (action === "withdraw") {
+        const outcome = await withdraw.send(request.id, actorId);
+        if (!mounted.current || currentContext.current !== startedIn || !outcome || outcome.status === "unavailable") return;
+        if (outcome.status === "success") return onChanged(outcome.data.request);
+        return fail(outcome);
+      }
+
+      setLinkPending(true);
+      setRotationUncertain(false);
+      const outcome = await replaceApprovalLink(orgId, projectSlug, request.id, actorId);
+      if (!mounted.current || currentContext.current !== startedIn) return;
+      setLinkPending(false);
+      if (outcome.status === "success" && outcome.data.link) {
+        setRotationUncertain(false);
+        setNewLink(outcome.data.link);
+        return onChanged(outcome.data.request);
+      }
+      if (outcome.status === "success" || outcome.status === "unavailable") {
+        setRotationUncertain(true);
+        setMessage("The rotation may have succeeded. The link shown earlier may no longer work. Make another link to get one you can safely share.");
+        return;
+      }
+      fail(outcome);
+    } finally {
+      operationLock.current = false;
+      if (mounted.current && currentContext.current === startedIn) setLinkPending(false);
+    }
   }
 
   function withdrawn(outcome: Awaited<ReturnType<typeof withdraw.send>>) {
     if (!outcome || outcome.status === "unavailable") return;
     if (outcome.status === "conflict" && outcome.code === "AUTH_ACTOR_MISMATCH") return;
-    if (outcome.status === "success") {
-      setConfirming(null);
-      return onChanged(outcome.data.request);
-    }
-    fail(outcome);
-  }
-
-  async function makeLink() {
-    if (!meId || busy) return;
-    setLinkPending(true);
-    setMessage(null);
-    const outcome = await replaceApprovalLink(orgId, projectSlug, request.id, meId);
-    setLinkPending(false);
-    if (outcome.status === "success" && outcome.data.link) {
-      setConfirming(null);
-      setNewLink(outcome.data.link);
-      return onChanged(outcome.data.request);
-    }
-    if (outcome.status === "success") return setMessage(UNCONFIRMED_LINK_MESSAGE);
+    if (outcome.status === "success") return onChanged(outcome.data.request);
     fail(outcome);
   }
 
@@ -106,8 +140,14 @@ export function RequestActions({
             New link ready. <strong className="font-semibold">It won’t be shown again.</strong> The previous link no
             longer works. This one works until {formatDateTime(request.expiresAt)}.
           </p>
-          <LinkReveal id={request.id} link={newLink} />
+          <LinkReveal key={newLink} id={request.id} link={newLink} />
         </div>
+      ) : null}
+
+      {rotationUncertain ? (
+        <button type="button" disabled={busy || !meId} onClick={() => setConfirming("link")} className={`${primaryButton} h-11`}>
+          Make another link
+        </button>
       ) : null}
 
       {confirming ? (
@@ -116,11 +156,12 @@ export function RequestActions({
           <p className="text-sm leading-6 text-foreground">
             {confirming === "withdraw"
               ? `Withdraw this request? ${request.approverName} won’t be able to approve or ask for changes.`
-              : `Make a new link? The link ${request.approverName} has now stops working.`}
+              : rotationUncertain
+                ? "The last rotation may have invalidated the earlier link. Make another link to get a link you can share."
+                : `Make a new link? The link ${request.approverName} has now stops working.`}
           </p>
           <div className="flex flex-col gap-2 sm:flex-row">
-            <button type="button" disabled={busy || !meId} aria-busy={busy} className={dangerButton}
-              onClick={() => (confirming === "withdraw" ? void withdraw.send(request.id, meId ?? "").then(withdrawn) : void makeLink())}>
+            <button type="button" disabled={busy || !meId} aria-busy={busy} className={dangerButton} onClick={() => void confirmAction()}>
               {busy ? "Working…" : confirming === "withdraw" ? "Withdraw request" : "Make a new link"}
             </button>
             <button type="button" disabled={busy} onClick={() => setConfirming(null)} className={`${secondaryButton} sm:w-auto`}>
@@ -130,10 +171,12 @@ export function RequestActions({
         </div>
       ) : (
         <div className="flex flex-col gap-2 sm:flex-row">
-          <button type="button" onClick={() => { setMessage(null); setConfirming("link"); }} className={`${primaryButton} h-11`}>
-            Make a new link
-          </button>
-          <button type="button" onClick={() => { setMessage(null); setConfirming("withdraw"); }} className={`${secondaryButton} sm:w-auto`}>
+          {!rotationUncertain ? (
+            <button type="button" disabled={busy} onClick={() => { setMessage(null); setConfirming("link"); }} className={`${primaryButton} h-11`}>
+              Make a new link
+            </button>
+          ) : null}
+          <button type="button" disabled={busy} onClick={() => { setMessage(null); setConfirming("withdraw"); }} className={`${secondaryButton} sm:w-auto`}>
             Withdraw request
           </button>
         </div>

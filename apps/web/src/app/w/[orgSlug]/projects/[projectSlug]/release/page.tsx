@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ApprovalLinkOnce } from "@/components/approvals/approval-link-once";
 import { ApprovalRequestList } from "@/components/approvals/approval-request-list";
 import { ReadinessPanel } from "@/components/approvals/readiness-panel";
@@ -14,6 +14,7 @@ import { useEnvironmentDeployments } from "@/components/issues/verification/use-
 import { FormAlert } from "@/components/ui/form-alert";
 import { SelectField } from "@/components/ui/select-field";
 import type { ApprovalRequestDetail } from "@/lib/approvals/api";
+import type { FrozenApprovalSnapshot } from "@pinforth/shared";
 import { useAuth } from "@/lib/auth/context";
 import { formatDeploymentTime } from "@/lib/deployments/deployment-values";
 import { loadIssueWorkspace } from "@/lib/issues/issue-loading";
@@ -34,6 +35,7 @@ export default function ReleasePage() {
 
 function ReleaseSection({ organization, projectSlug }: { organization: OrganizationSummary; projectSlug: string }) {
   const router = useRouter();
+  const { user } = useAuth();
   const workspace = useGuardedLoad(`${organization.id}|${projectSlug}`, () => loadIssueWorkspace(organization.id, projectSlug));
   const projectHref = `/w/${organization.slug}/projects/${projectSlug}`;
 
@@ -66,7 +68,7 @@ function ReleaseSection({ organization, projectSlug }: { organization: Organizat
           <Link href={projectHref} className="font-medium text-foreground underline underline-offset-4">Go to the project</Link>
         </p>
       ) : (
-        <EnvironmentRelease organization={organization} project={project} />
+        <EnvironmentRelease key={user?.id ?? "signed-out"} organization={organization} project={project} />
       )}
     </div>
   );
@@ -74,6 +76,7 @@ function ReleaseSection({ organization, projectSlug }: { organization: Organizat
 
 function EnvironmentRelease({ organization, project }: { organization: OrganizationSummary; project: ProjectDetail }) {
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const { user, checkSignedInUser } = useAuth();
   const requested = searchParams.get("environment");
@@ -81,7 +84,11 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
     project.environments.find((environment) => environment.id === requested)?.id ?? project.environments[0].id,
   );
   const [chosenDeploymentId, setDeploymentId] = useState<string | null>(null);
-  const [mode, setMode] = useState<"view" | "form" | { request: ApprovalRequestDetail; link: string | null }>("view");
+  const [mode, setMode] = useState<"view" | "form" | {
+    request: ApprovalRequestDetail;
+    link: string | null;
+    provisionalSnapshot: FrozenApprovalSnapshot | null;
+  }>("view");
   const [notice, setNotice] = useState<string | null>(null);
 
   const deployments = useEnvironmentDeployments(organization.id, project.slug, environmentId);
@@ -92,10 +99,17 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
   const base = `/w/${organization.slug}/projects/${project.slug}`;
   const requestHref = (id: string) => `${base}/release/requests/${id}`;
 
-  const sessionOver = [deployments.state, data.readiness.state, data.requests.state].some((state) => state.kind === "login");
+  const sessionOver = [deployments.state, data.readiness.state, data.requests.state, data.openRequests].some((state) => state.kind === "login");
   useEffect(() => {
     if (sessionOver) router.replace("/login");
   }, [sessionOver, router]);
+
+  const lastPath = useRef(pathname);
+  useEffect(() => {
+    if (lastPath.current === pathname) return;
+    lastPath.current = pathname;
+    if (pathname === `${base}/release`) void data.refresh();
+  }, [pathname, base, data]);
 
   function choose(change: () => void) {
     change();
@@ -134,7 +148,7 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
             No deployments recorded on this environment yet. Record one on the project page first.
           </p>
         ) : typeof mode === "object" ? (
-          <ApprovalLinkOnce request={mode.request} link={mode.link} requestHref={requestHref(mode.request.id)}
+          <ApprovalLinkOnce request={mode.request} link={mode.link} provisionalSnapshot={mode.provisionalSnapshot} requestHref={requestHref(mode.request.id)}
             onDone={() => setMode("view")} />
         ) : !readiness ? (
           data.readiness.state.kind === "unavailable" || data.readiness.state.kind === "forbidden" || data.readiness.state.kind === "not-found" ? (
@@ -143,16 +157,22 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
             <InlineLoading label="Checking readiness…" />
           )
         ) : mode === "form" ? (
-          <RequestApprovalForm
-            key={`${environmentId}|${deploymentId}`}
-            orgId={organization.id} projectSlug={project.slug} projectName={project.name}
-            readiness={readiness} openRequest={data.openRequest} meId={user?.id ?? null} refreshing={data.refreshing}
-            onCheckActor={async () => (await checkSignedInUser())?.id ?? null}
-            onCreated={(created) => { setMode(created); void data.refresh(); }}
-            onCancel={() => setMode("view")}
-            onStale={(message) => { setNotice(message); void data.refresh(); }}
-            onLogin={() => router.replace("/login")}
-          />
+          data.openRequests.kind !== "ready" ? (
+            data.openRequests.kind === "loading" ? <InlineLoading label="Checking for an open request…" /> : (
+              <RetryAlert message="We couldn’t confirm whether this environment already has an open request. Try again before creating another." onRetry={data.retryOpenRequests} />
+            )
+          ) : (
+            <RequestApprovalForm
+              key={`${user?.id ?? "signed-out"}|${environmentId}|${deploymentId}`}
+              orgId={organization.id} projectSlug={project.slug} projectName={project.name}
+              readiness={readiness} openRequest={data.openRequest} meId={user?.id ?? null} refreshing={data.refreshing}
+              onCheckActor={async () => (await checkSignedInUser())?.id ?? null}
+              onCreated={(created) => { setMode(created); void data.refresh(); }}
+              onCancel={() => setMode("view")}
+              onStale={(message) => { setNotice(message); void data.refresh(); }}
+              onLogin={() => router.replace("/login")}
+            />
+          )
         ) : (
           <>
             <ReadinessPanel readiness={readiness} issuesHref={`${base}/issues`} />
@@ -170,7 +190,17 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
       <section aria-labelledby="requests-heading" className="space-y-3">
         <h2 id="requests-heading" className="text-lg font-semibold tracking-tight text-foreground">Approval requests</h2>
         {data.requests.state.kind === "ready" ? (
-          <ApprovalRequestList requests={data.requests.state.data} requestHref={requestHref} />
+          <>
+            <ApprovalRequestList requests={data.requests.state.data.requests} requestHref={requestHref} />
+            {data.requests.state.data.nextCursor ? (
+              <div className="space-y-2">
+                {data.moreError ? <RetryAlert message={data.moreError} onRetry={() => void data.loadMore()} /> : null}
+                <button type="button" disabled={data.loadingMore} onClick={() => void data.loadMore()} className={primaryButton}>
+                  {data.loadingMore ? "Loading requests…" : "Load more"}
+                </button>
+              </div>
+            ) : null}
+          </>
         ) : data.requests.state.kind === "loading" || data.requests.state.kind === "login" ? (
           <InlineLoading label="Loading requests…" />
         ) : (
