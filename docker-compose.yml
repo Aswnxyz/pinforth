@@ -2,7 +2,10 @@ name: pinforth
 
 services:
   minio:
-    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    image: pinforth-minio-source:2025-04-22
+    pull_policy: build
+    build: &minio-build
+      context: ./infra/minio
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-pinforth-local}
@@ -13,16 +16,20 @@ services:
     volumes:
       - miniodata:/data
   minio-init:
-    image: quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z
+    image: pinforth-minio-source:2025-04-22
+    pull_policy: build
+    build: *minio-build
     depends_on:
-      - minio
+      minio:
+        condition: service_healthy
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-pinforth-local}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-pinforth-local-storage-password}
       STORAGE_BUCKET: ${STORAGE_BUCKET:-pinforth-attachments}
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - 'until mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"; do sleep 2; done; mc mb --ignore-existing "local/$${STORAGE_BUCKET}" && mc anonymous set none "local/$${STORAGE_BUCKET}"'
+    entrypoint: ["/usr/local/bin/init-bucket"]
+    command: []
+    healthcheck:
+      disable: true
   postgres:
     image: postgres:17-alpine
     container_name: pinforth-postgres

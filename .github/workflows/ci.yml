@@ -19,7 +19,7 @@ jobs:
   validate:
     name: Validate
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
 
     services:
       postgres:
@@ -79,6 +79,9 @@ jobs:
       - name: Run API tests
         run: pnpm test:api
 
+      - name: Build pinned upstream MinIO and mc from source
+        run: docker build --tag pinforth-minio-ci:source infra/minio
+
       - name: Start isolated MinIO for attachment smoke test
         env:
           MINIO_ROOT_USER: pinforth_ci_storage
@@ -87,7 +90,7 @@ jobs:
           docker run --detach --name pinforth-ci-minio \
             --publish 127.0.0.1:9000:9000 \
             --env MINIO_ROOT_USER --env MINIO_ROOT_PASSWORD \
-            quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
+            pinforth-minio-ci:source server /data
           for attempt in {1..30}; do
             if curl --fail --silent --max-time 2 http://127.0.0.1:9000/minio/health/ready; then
               exit 0
@@ -96,6 +99,21 @@ jobs:
           done
           docker logs pinforth-ci-minio
           exit 1
+
+      - name: Initialize a private MinIO bucket
+        env:
+          MINIO_ROOT_USER: pinforth_ci_storage
+          MINIO_ROOT_PASSWORD: pinforth_ci_storage_test_only_password
+          MINIO_ENDPOINT: http://127.0.0.1:9000
+          STORAGE_BUCKET: pinforth-ci-init
+        run: |
+          docker run --rm --network container:pinforth-ci-minio \
+            --env MINIO_ROOT_USER --env MINIO_ROOT_PASSWORD \
+            --env MINIO_ENDPOINT --env STORAGE_BUCKET \
+            --entrypoint /usr/local/bin/init-bucket pinforth-minio-ci:source
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --max-time 5 http://127.0.0.1:9000/pinforth-ci-init/private-probe)
+          test "$status" = 403
 
       - name: Run and verify live attachment storage smoke test
         env:

@@ -185,6 +185,24 @@ The database listens on `localhost:5432`; connect using `DATABASE_URL` from `.en
 
 Credentials are read only when the volume is first created. After changing `POSTGRES_USER`, `POSTGRES_PASSWORD` or `POSTGRES_DB`, run `pnpm db:reset`.
 
+### Local attachment storage
+
+MinIO and its bucket initializer are built from checksum-verified, pinned
+upstream source because the upstream container images have been withdrawn.
+The first build requires internet access and several minutes; no host Go
+installation is needed.
+
+```bash
+docker compose up -d --build minio
+docker compose run --rm minio-init
+```
+
+The initializer waits for MinIO health, creates the configured bucket and
+disables anonymous access. Ports 9000 (API) and 9001 (console) bind to localhost;
+objects persist in `miniodata`. Use the storage settings in `.env.example`.
+See [MinIO setup and source pins](infra/minio/README.md) for prerequisites,
+credentials, rebuilding and the mandatory live CI smoke test.
+
 ### Prisma Database Setup
 
 Pinforth uses Prisma ORM with PostgreSQL for type-safe database access.
