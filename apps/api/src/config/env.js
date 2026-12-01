@@ -13,6 +13,14 @@ const envSchema = z.object({
     .enum(["development", "test", "production"])
     .default("development"),
   PORT: z.coerce.number().int().positive().default(4000),
+  STORAGE_ENDPOINT: z.url().optional(),
+  STORAGE_REGION: z.string().min(1).default("auto"),
+  STORAGE_BUCKET: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/).optional(),
+  STORAGE_ACCESS_KEY_ID: z.string().min(1).optional(),
+  STORAGE_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  STORAGE_FORCE_PATH_STYLE: z.enum(["true", "false"]).default("false").transform(v => v === "true"),
+  ATTACHMENT_SIGNING_SECRET: z.string().min(32).optional(),
+  API_PUBLIC_URL: z.url().default("http://localhost:4000"),
   DATABASE_URL: z.url(),
   // Comma-separated list of origins allowed to call the API with credentials.
   WEB_ORIGIN: z
@@ -55,6 +63,15 @@ const envSchema = z.object({
 });
 
 const parsed = envSchema
+  .refine(v => ![v.STORAGE_ENDPOINT, v.STORAGE_BUCKET, v.STORAGE_ACCESS_KEY_ID, v.STORAGE_SECRET_ACCESS_KEY].some(Boolean)
+    || [v.STORAGE_ENDPOINT, v.STORAGE_BUCKET, v.STORAGE_ACCESS_KEY_ID, v.STORAGE_SECRET_ACCESS_KEY, v.ATTACHMENT_SIGNING_SECRET].every(Boolean),
+    { message: "Storage requires endpoint, bucket, credentials and attachment signing secret" })
+  .refine(v => v.NODE_ENV !== "production" || (!!v.STORAGE_ENDPOINT && !!v.ATTACHMENT_SIGNING_SECRET && v.API_PUBLIC_URL.startsWith("https://")),
+    { message: "Production requires configured private storage, signing secret and HTTPS API_PUBLIC_URL" })
+  .refine(v => v.NODE_ENV !== "production" || (!v.ATTACHMENT_SIGNING_SECRET?.startsWith("replace-me")
+    && !v.STORAGE_ACCESS_KEY_ID?.startsWith("pinforth-local") && !v.STORAGE_SECRET_ACCESS_KEY?.startsWith("pinforth-local")
+    && v.STORAGE_ENDPOINT?.startsWith("https://")),
+    { message: "Production storage requires HTTPS and non-placeholder credentials/secrets" })
   .refine(
     (value) => value.NODE_ENV !== "production" || !value.JWT_ACCESS_SECRET.startsWith("replace-me"),
     { path: ["JWT_ACCESS_SECRET"], message: "still set to the .env.example placeholder" }

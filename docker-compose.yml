@@ -1,6 +1,28 @@
 name: pinforth
 
 services:
+  minio:
+    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-pinforth-local}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-pinforth-local-storage-password}
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - miniodata:/data
+  minio-init:
+    image: quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z
+    depends_on:
+      - minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-pinforth-local}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-pinforth-local-storage-password}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-pinforth-attachments}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - 'until mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"; do sleep 2; done; mc mb --ignore-existing "local/$${STORAGE_BUCKET}" && mc anonymous set none "local/$${STORAGE_BUCKET}"'
   postgres:
     image: postgres:17-alpine
     container_name: pinforth-postgres
@@ -35,4 +57,5 @@ services:
       - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
 
 volumes:
+  miniodata:
   pgdata:

@@ -1,3 +1,4 @@
+import { attachmentIdsSchema, type Attachment } from "./attachments.js";
 import { z } from "zod";
 
 export const issueTypeSchema = z.enum(["BUG", "DESIGN", "CONTENT", "SUGGESTION"]);
@@ -43,6 +44,7 @@ const closeNoteSchema = z
 
 export const createIssueSchema = z
   .object({
+    attachmentIds: attachmentIdsSchema.optional(),
     title: z
       .string()
       .trim()
@@ -197,6 +199,7 @@ export interface IssueSummary {
 }
 
 export interface IssueDetail extends IssueSummary {
+  attachments?: Attachment[];
   description: string | null;
   projectId: string;
   pageUrl: string | null;

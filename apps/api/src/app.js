@@ -1,3 +1,4 @@
+import { deliveryRouter } from "./modules/attachments/attachments.routes.js";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -38,6 +39,7 @@ app.use(
   })
 );
 
+app.use("/api/v1/attachment-files", deliveryRouter);
 app.use(requireTrustedOrigin);
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());

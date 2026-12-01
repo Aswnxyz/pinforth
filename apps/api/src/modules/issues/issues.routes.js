@@ -50,7 +50,7 @@ function parseCommentId(commentIdParamValue) {
   return parsed.data;
 }
 
-router.post("/", requireVerifiedEmail, async (req, res) => {
+router.post("/", (req, res, next) => req.body?.attachmentIds?.length ? requireExpectedActor(req, res, next) : next(), requireVerifiedEmail, async (req, res) => {
   const input = createIssueSchema.parse(req.body);
   const issue = await createIssue(
     getMembership(req).organizationId,

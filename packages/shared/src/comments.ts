@@ -29,6 +29,8 @@ export const updateCommentSchema = z
 export type UpdateCommentInput = z.infer<typeof updateCommentSchema>;
 
 export const issueActivityTypeSchema = z.enum([
+  "ATTACHMENT_ADDED",
+  "ATTACHMENT_REMOVED",
   "ISSUE_CREATED",
   "STATUS_CHANGED",
   "PRIORITY_CHANGED",

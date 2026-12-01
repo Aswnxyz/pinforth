@@ -2,7 +2,12 @@ import { Router, json } from "express";
 import { createWidgetIssueSchema, widgetExchangeSchema } from "@pinforth/shared";
 import { notFound, unauthorized } from "../../lib/errors.js";
 import { clientIp, limiter } from "../auth/rate-limit.js";
-import { createWidgetIssue, exchangeWidgetHandoff } from "./widget.service.js";
+import { authenticateWidgetSession, createWidgetIssue, exchangeWidgetHandoff } from "./widget.service.js";
+import { uploadFieldsSchema } from "@pinforth/shared";
+import { z } from "zod";
+import { readMultipart, processFile } from "../attachments/files.js";
+import { uploadAttachment } from "../attachments/attachments.service.js";
+import { uploadIpLimiter, uploadIdentityLimiter, uploadGuestSessionLimiter, uploadCapacity } from "../attachments/attachments.routes.js";
 
 const router = Router();
 
@@ -63,6 +68,23 @@ router.post("/sessions/exchange", widgetExchangeLimiter, async (req, res) => {
   const { allowedOrigin: _ignored, ...data } = result;
 
   res.status(200).json({ success: true, data });
+});
+
+router.post("/uploads", uploadIpLimiter, async (req, _res, next) => {
+  req.widgetSession = await authenticateWidgetSession(getBearerToken(req), req.get("origin"));
+  next();
+}, uploadIdentityLimiter, uploadGuestSessionLimiter, uploadCapacity, async (req, res) => {
+  const input = await readMultipart(req, true);
+  z.object({ clientUploadId: z.string() }).strict().parse(input.fields);
+  const fields = uploadFieldsSchema.parse({ ...input.fields, purpose: "ISSUE" });
+  const file = await processFile(input, true);
+  const session = req.widgetSession;
+  const round = session.guestLink.reviewRound;
+  const result = await uploadAttachment({ organizationId: round.project.organizationId, projectId: round.projectId,
+    guestSessionId: session.id, guestLinkId: session.guestLinkId, environmentId: round.environmentId,
+    reviewRoundId: round.id }, fields, file, input.bytes, false,
+    tx => authenticateWidgetSession(getBearerToken(req), req.get("origin"), tx, true));
+  res.status(result.created ? 201 : 200).json({ success: true, data: { attachment: result.attachment } });
 });
 
 router.post("/issues", widgetIssueLimiter, async (req, res) => {
