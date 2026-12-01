@@ -1,0 +1,168 @@
+import {
+  approvalClientStates,
+  approvalDestinationUrl,
+  createApprovalRequestSchema,
+  readinessGroups,
+  type ApprovalRequestStatus,
+  type CreateApprovalRequestInput,
+  type FrozenApprovalSnapshot,
+  type ReadinessGroup,
+} from "@pinforth/shared";
+import type { ApprovalField, ApprovalFieldErrors, ReadinessIssue, ReadinessResponse } from "./api";
+
+/** The pure rules behind release readiness and asking a client to approve. */
+
+export const READINESS_GROUP_LABELS: Record<ReadinessGroup, { title: string; hint: string }> = {
+  VERIFIED_ON_DEPLOYMENT: { title: "Verified on this version", hint: "Passed a retest on this exact deployment." },
+  NEEDS_REVERIFICATION: {
+    title: "Needs retesting on this version",
+    hint: "Fixed, but its passing test was on another deployment, or it has no valid pass.",
+  },
+  AWAITING_VERIFICATION: { title: "Waiting for a retest", hint: "A fix is submitted and nobody has tested it yet." },
+  UNRESOLVED: { title: "Not fixed yet", hint: "New or in progress." },
+  CLOSED_WITHOUT_RESOLUTION: { title: "Closed without a fix", hint: "Won’t fix, duplicate, not a bug or other." },
+};
+
+export type ClientState = FrozenApprovalSnapshot["issues"][number]["state"];
+
+/** What the client reads for each state: plain words, no QA vocabulary. */
+export const CLIENT_STATE_LABELS: Record<ClientState, string> = {
+  VERIFIED: "Fixed and checked",
+  NEEDS_RETEST: "Fixed, being checked again",
+  WAITING_FOR_RETEST: "Fixed, waiting to be checked",
+  OPEN: "Still being worked on",
+  CLOSED: "Not changing",
+};
+
+export const CLIENT_STATE_TONES: Record<ClientState, string> = {
+  VERIFIED: "border-status-qa-verified/40 bg-status-qa-verified/10 text-status-qa-verified-foreground",
+  NEEDS_RETEST: "border-status-qa-pending/40 bg-status-qa-pending-bg text-status-qa-pending-foreground",
+  WAITING_FOR_RETEST: "border-status-qa-pending/40 bg-status-qa-pending-bg text-status-qa-pending-foreground",
+  OPEN: "border-status-in-progress/40 bg-status-in-progress/10 text-status-in-progress-foreground",
+  CLOSED: "border-border bg-surface-muted text-muted-foreground",
+};
+
+export const REQUEST_STATUS_LABELS: Record<ApprovalRequestStatus, string> = {
+  OPEN: "Waiting for the client",
+  APPROVED: "Approved",
+  CHANGES_REQUESTED: "Changes requested",
+  WITHDRAWN: "Withdrawn",
+  SUPERSEDED: "Replaced",
+};
+
+export const REQUEST_STATUS_TONES: Record<ApprovalRequestStatus, string> = {
+  OPEN: "border-status-qa-pending/40 bg-status-qa-pending-bg text-status-qa-pending-foreground",
+  APPROVED: "border-status-qa-verified/40 bg-status-qa-verified/10 text-status-qa-verified-foreground",
+  CHANGES_REQUESTED: "border-status-blocked/40 bg-status-blocked/10 text-status-blocked-foreground",
+  WITHDRAWN: "border-border bg-surface-muted text-muted-foreground",
+  SUPERSEDED: "border-border bg-surface-muted text-muted-foreground",
+};
+
+/** Issues the request covers: those on the environment, in the API's group order. */
+export function scopedIssues(readiness: ReadinessResponse): ReadinessIssue[] {
+  return readinessGroups.flatMap((group) => readiness.groups[group]);
+}
+
+/**
+ * The provisional client copy, built the way the API freezes it (contract
+ * "Frontend handover"). The returned `request.snapshot` is the real one.
+ */
+export function previewSnapshot(
+  readiness: ReadinessResponse,
+  projectName: string,
+  message: string,
+  hidden: ReadonlySet<string>,
+): FrozenApprovalSnapshot {
+  const { environment, deployment } = readiness;
+  return {
+    version: 1,
+    projectName,
+    environmentName: environment.name,
+    deployment: {
+      label: deployment.label,
+      url: approvalDestinationUrl(deployment.url ?? environment.url),
+      recordedAt: deployment.createdAt,
+    },
+    message: message.trim() || null,
+    issues: readinessGroups.flatMap((group) =>
+      readiness.groups[group]
+        .filter((issue) => !hidden.has(issue.id))
+        .map(({ number, title }) => ({ number, title, state: approvalClientStates[group] })),
+    ),
+    hasBlockers: readiness.totalBlockingIssues > 0,
+    createdAt: readiness.calculatedAt,
+  };
+}
+
+export interface RequestValues {
+  message: string;
+  acknowledged: boolean;
+  blockerNote: string;
+  hiddenIssueIds: ReadonlySet<string>;
+  approverName: string;
+  approverEmail: string;
+}
+
+export const EMPTY_REQUEST_VALUES: RequestValues = {
+  message: "",
+  acknowledged: false,
+  blockerNote: "",
+  hiddenIssueIds: new Set(),
+  approverName: "",
+  approverEmail: "",
+};
+
+export type RequestErrors = ApprovalFieldErrors & { acknowledged?: string };
+
+/** Checks the form and builds what is sent; blockers need a tick and an internal note. */
+export function prepareRequest(
+  values: RequestValues,
+  target: { environmentId: string; deploymentId: string; blocking: number; supersedeRequestId: string | null },
+  clientMutationId: string,
+): { input: CreateApprovalRequestInput } | { errors: RequestErrors } {
+  const errors: RequestErrors = {};
+  const hasBlockers = target.blocking > 0;
+  if (hasBlockers && !values.acknowledged) errors.acknowledged = "Confirm you want to send it with blockers open.";
+  if (hasBlockers && !values.blockerNote.trim()) errors.blockerNote = "Say why it can go to the client with blockers open.";
+
+  const input: CreateApprovalRequestInput = {
+    environmentId: target.environmentId,
+    deploymentId: target.deploymentId,
+    message: values.message,
+    blockersAcknowledged: hasBlockers && values.acknowledged,
+    blockerNote: hasBlockers ? values.blockerNote : null,
+    hiddenIssueIds: [...values.hiddenIssueIds].sort(),
+    approverName: values.approverName,
+    approverEmail: values.approverEmail,
+    clientMutationId,
+    supersedeRequestId: target.supersedeRequestId,
+  };
+
+  const parsed = createApprovalRequestSchema.safeParse(input);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      const field = String(issue.path[0] ?? "") as ApprovalField;
+      if (field === "approverName") errors.approverName ??= "Enter the approver’s name (up to 160 characters).";
+      else if (field === "approverEmail") errors.approverEmail ??= "Enter a valid email address.";
+      else if (field === "message" || field === "blockerNote") errors[field] ??= "Keep it under 5,000 characters.";
+    }
+  }
+  return Object.keys(errors).length > 0 ? { errors } : { input };
+}
+
+/** Same request and same id: what was sent stays what is resent. */
+export function sameRequest(a: CreateApprovalRequestInput, b: CreateApprovalRequestInput): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+export const isExpired = (expiresAt: string, now = Date.now()) => Date.parse(expiresAt) <= now;
+
+export const formatDateTime = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+export const UNCONFIRMED_REQUEST_MESSAGE =
+  "We couldn’t confirm the request was created. Send it again: it won’t be created twice.";
+export const UNCONFIRMED_LINK_MESSAGE =
+  "We couldn’t confirm a new link was made. If it was, the previous link no longer works. Make a new link to get one you can share.";
+export const ACTOR_CHANGED_MESSAGE =
+  "The signed-in account changed. Sign in with the original account, then check your session before sending again.";

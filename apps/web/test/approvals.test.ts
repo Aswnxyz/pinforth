@@ -1,0 +1,205 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createApprovalRequest,
+  getApprovalCount,
+  getApprovalRequest,
+  getReadiness,
+  replaceApprovalLink,
+  withdrawApprovalRequest,
+} from "@/lib/approvals/api";
+import { EMPTY_REQUEST_VALUES, isExpired, prepareRequest, previewSnapshot, scopedIssues } from "@/lib/approvals/approval-values";
+
+/** Pins docs/contracts/approvals-v1.md for the team screens. */
+
+const ORG_ID = "57c5dac9-50f1-4ff3-b0e4-4c9ec25cb761";
+const BASE = `/api/v1/organizations/${ORG_ID}/projects/website`;
+const ENV_ID = "f88bfd7e-ecc8-42f7-9282-f9bdd1b75086";
+const DEP_ID = "645b21c1-7566-4d3f-a72d-ce99c14b3b8c";
+const ACTOR = "a8db7d04-35bf-4ff0-aa24-f111d5749a45";
+const REQUEST_ID = "dd581034-a64c-465a-98eb-0e31d938ba37";
+
+const environment = { id: ENV_ID, name: "Staging", slug: "staging", url: "https://staging.example.com/?preview=1#x" };
+const deployment = (over = {}) => ({
+  id: DEP_ID, environmentId: ENV_ID, label: "v1", url: null, createdAt: "2026-11-29T10:30:00.000Z", ...over,
+});
+const issue = (number: number, group: string, over = {}) => ({
+  id: `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`,
+  number, title: `Issue ${number}`, environmentId: ENV_ID, status: "NEW", priority: "LOW",
+  closeReason: null, group, blocking: false, latestAttempt: null, ...over,
+});
+const emptyGroups = () => ({
+  VERIFIED_ON_DEPLOYMENT: [] as unknown[], NEEDS_REVERIFICATION: [] as unknown[], AWAITING_VERIFICATION: [] as unknown[],
+  UNRESOLVED: [] as unknown[], CLOSED_WITHOUT_RESOLUTION: [] as unknown[],
+});
+
+function readiness(over: Record<string, unknown> = {}) {
+  const groups = emptyGroups();
+  groups.UNRESOLVED = [issue(3, "UNRESOLVED", { priority: "HIGH", blocking: true })];
+  groups.VERIFIED_ON_DEPLOYMENT = [issue(1, "VERIFIED_ON_DEPLOYMENT", {
+    status: "VERIFIED",
+    latestAttempt: { id: "f-1", attemptNumber: 1, deploymentId: DEP_ID, withdrawnAt: null, verification: { id: "v-1", result: "PASS", deploymentId: DEP_ID } },
+  })];
+  groups.CLOSED_WITHOUT_RESOLUTION = [issue(2, "CLOSED_WITHOUT_RESOLUTION", { status: "CLOSED", closeReason: "WONT_FIX" })];
+  return {
+    environment, deployment: deployment(), latestDeployment: deployment(), hasNewerDeployment: false, groups,
+    counts: { VERIFIED_ON_DEPLOYMENT: 1, NEEDS_REVERIFICATION: 0, AWAITING_VERIFICATION: 0, UNRESOLVED: 1, CLOSED_WITHOUT_RESOLUTION: 1 },
+    unscopedIssues: [issue(9, "UNRESOLVED", { environmentId: null, priority: "CRITICAL", blocking: true })],
+    totalBlockingIssues: 2,
+    blockingIssues: [{ id: "b-3", number: 3, environmentId: ENV_ID }, { id: "b-9", number: 9, environmentId: null }],
+    calculatedAt: "2026-11-30T07:00:00.000Z",
+    ...over,
+  };
+}
+
+const snapshot = {
+  version: 1, projectName: "Client Website", environmentName: "Staging",
+  deployment: { label: "v1", url: "https://staging.example.com/", recordedAt: "2026-11-29T10:30:00.000Z" },
+  message: null, issues: [{ number: 1, title: "Issue 1", state: "VERIFIED" }], hasBlockers: true,
+  createdAt: "2026-11-30T07:00:00.000Z",
+};
+const detail = (over = {}) => ({
+  id: REQUEST_ID, projectId: "p-1", status: "OPEN", environment, deployment: deployment(),
+  approverName: "Client Reviewer", approverEmail: "reviewer@example.com", expiresAt: "2026-12-07T07:00:00.000Z",
+  createdAt: "2026-11-30T07:00:00.000Z", decision: null, message: null, blockersAcknowledged: true,
+  blockerNote: "Investigating", hiddenIssueIds: [], snapshot, createdById: ACTOR, withdrawnAt: null, withdrawnById: null,
+  supersededAt: null, supersededByRequestId: null, supersededById: null, linkRotations: [], ...over,
+});
+
+function stubFetch(body: unknown, status = 200) {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  }));
+  return calls;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("readiness", () => {
+  it("reads the five groups and asks for one deployment", async () => {
+    const calls = stubFetch({ success: true, data: readiness() });
+    const outcome = await getReadiness(ORG_ID, "website", ENV_ID, DEP_ID);
+    expect(outcome.status).toBe("success");
+    expect(calls[0].url).toContain(`${BASE}/environments/${ENV_ID}/readiness?deploymentId=${DEP_ID}`);
+  });
+
+  it("treats a missing group as unavailable, never as empty", async () => {
+    const broken = readiness();
+    delete (broken.groups as Record<string, unknown>).NEEDS_REVERIFICATION;
+    stubFetch({ success: true, data: broken });
+    expect((await getReadiness(ORG_ID, "website", ENV_ID, DEP_ID)).status).toBe("unavailable");
+  });
+
+  it("lists only the environment's issues as in scope", () => {
+    const data = readiness() as never;
+    expect(scopedIssues(data).map((item: { number: number }) => item.number)).toEqual([1, 3, 2]);
+  });
+});
+
+describe("client preview", () => {
+  it("maps groups to client states in group order, drops hidden rows and keeps the blocker warning", () => {
+    const data = readiness() as never;
+    const hidden = new Set([issue(3, "UNRESOLVED").id]);
+    const preview = previewSnapshot(data, "Client Website", "  Please review  ", hidden);
+    expect(preview.issues).toEqual([
+      { number: 1, title: "Issue 1", state: "VERIFIED" },
+      { number: 2, title: "Issue 2", state: "CLOSED" },
+    ]);
+    // Hidden and unscoped blockers still raise the warning.
+    expect(preview.hasBlockers).toBe(true);
+    expect(preview.message).toBe("Please review");
+  });
+
+  it("uses the environment address without its query or fragment when the deployment has none", () => {
+    const preview = previewSnapshot(readiness() as never, "Client Website", "", new Set());
+    expect(preview.deployment.url).toBe("https://staging.example.com/");
+    expect(preview.message).toBeNull();
+  });
+});
+
+describe("request form", () => {
+  const target = { environmentId: ENV_ID, deploymentId: DEP_ID, blocking: 2, supersedeRequestId: null };
+  const filled = { ...EMPTY_REQUEST_VALUES, approverName: "Client Reviewer", approverEmail: "reviewer@example.com" };
+
+  it("needs the tick and an internal note when blockers are open", () => {
+    expect(prepareRequest(filled, target, "m-1")).toEqual({
+      errors: { acknowledged: expect.any(String), blockerNote: expect.any(String) },
+    });
+  });
+
+  it("sends the acknowledgement, sorted hidden ids and the request it replaces", () => {
+    const prepared = prepareRequest(
+      { ...filled, acknowledged: true, blockerNote: "Investigating", hiddenIssueIds: new Set(["b", "a"]) },
+      { ...target, supersedeRequestId: REQUEST_ID },
+      "m-1",
+    );
+    expect(prepared).toMatchObject({
+      input: { blockersAcknowledged: true, blockerNote: "Investigating", hiddenIssueIds: ["a", "b"], supersedeRequestId: REQUEST_ID, clientMutationId: "m-1" },
+    });
+  });
+
+  it("drops the blocker fields when nothing blocks", () => {
+    const prepared = prepareRequest({ ...filled, acknowledged: true, blockerNote: "stale" }, { ...target, blocking: 0 }, "m-1");
+    expect(prepared).toMatchObject({ input: { blockersAcknowledged: false, blockerNote: null } });
+  });
+
+  it("checks the approver", () => {
+    const prepared = prepareRequest({ ...EMPTY_REQUEST_VALUES, approverEmail: "nope" }, { ...target, blocking: 0 }, "m-1");
+    expect(prepared).toEqual({ errors: { approverName: expect.any(String), approverEmail: expect.any(String) } });
+  });
+});
+
+describe("team writes", () => {
+  it("binds create to the signed-in actor and tells a new link from a replay", async () => {
+    const calls = stubFetch({ success: true, data: { request: detail(), link: "https://app/approve#token=x" } }, 201);
+    const created = await createApprovalRequest(ORG_ID, "website", { clientMutationId: "m-1" } as never, ACTOR);
+    expect(created).toMatchObject({ status: "success", created: true });
+    expect(new Headers(calls[0].init.headers).get("X-Pinforth-Expected-Actor")).toBe(ACTOR);
+
+    stubFetch({ success: true, data: { request: detail(), link: null } }, 200);
+    expect(await createApprovalRequest(ORG_ID, "website", {} as never, ACTOR)).toMatchObject({
+      status: "success", created: false, data: { link: null },
+    });
+  });
+
+  it("keeps the conflict code for the replace and blocker flows", async () => {
+    stubFetch({ success: false, code: "APPROVAL_ALREADY_OPEN", message: "An open approval request already exists" }, 409);
+    expect(await createApprovalRequest(ORG_ID, "website", {} as never, ACTOR)).toMatchObject({
+      status: "conflict", code: "APPROVAL_ALREADY_OPEN",
+    });
+  });
+
+  it("posts withdraw and new link with an empty body", async () => {
+    const calls = stubFetch({ success: true, data: { request: detail({ status: "WITHDRAWN" }) } });
+    expect((await withdrawApprovalRequest(ORG_ID, "website", REQUEST_ID, ACTOR)).status).toBe("success");
+    expect(calls[0].url).toContain(`${BASE}/approval-requests/${REQUEST_ID}/withdraw`);
+    expect(calls[0].init.body).toBe("{}");
+
+    stubFetch({ success: true, data: { request: detail(), link: "https://app/approve#token=y" } });
+    expect(await replaceApprovalLink(ORG_ID, "website", REQUEST_ID, ACTOR)).toMatchObject({ status: "success" });
+  });
+
+  it("reads the detail with its comparison and rejects a snapshot that isn't the frozen shape", async () => {
+    const comparison = { changedIssues: [], newIssues: [], removedIssues: [], latestDeployment: deployment(), hasNewerDeployment: false };
+    stubFetch({ success: true, data: { request: detail(), comparison } });
+    expect((await getApprovalRequest(ORG_ID, "website", REQUEST_ID)).status).toBe("success");
+
+    stubFetch({ success: true, data: { request: detail({ snapshot: { ...snapshot, baseline: [] } }), comparison } });
+    expect((await getApprovalRequest(ORG_ID, "website", REQUEST_ID)).status).toBe("unavailable");
+  });
+
+  it("reads the workspace count", async () => {
+    const calls = stubFetch({ success: true, data: { awaitingApprovalCount: 2 } });
+    expect(await getApprovalCount(ORG_ID)).toMatchObject({ status: "success", data: { awaitingApprovalCount: 2 } });
+    expect(calls[0].url).toContain(`/api/v1/organizations/${ORG_ID}/approval-count`);
+  });
+});
+
+it("treats a link as expired from its expiry time on", () => {
+  expect(isExpired("2026-12-07T07:00:00.000Z", Date.parse("2026-12-07T07:00:00.000Z"))).toBe(true);
+  expect(isExpired("2026-12-07T07:00:00.000Z", Date.parse("2026-12-07T06:59:59.000Z"))).toBe(false);
+});
