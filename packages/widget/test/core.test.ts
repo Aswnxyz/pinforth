@@ -177,6 +177,7 @@ describe("widget API client", () => {
     expect(await submitIssue("http://api.test", session.token, input)).toEqual({
       status: "rejected",
       message: "Request validation failed",
+      code: null,
       fields: { title: "Title is required" },
     });
   });
