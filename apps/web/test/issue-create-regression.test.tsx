@@ -18,6 +18,7 @@ vi.mock("@/lib/issues/api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/issues/api")>("@/lib/issues/api");
   return { ...actual, createIssue: mocks.createIssue };
 });
+vi.mock("@/lib/auth/context", () => ({ useAuth: () => ({ user: { id: "user-1" } }) }));
 vi.mock("@/lib/issues/use-guarded-load", () => ({
   useGuardedLoad: () => ({
     state: { kind: "ready", data: { project: { name: "Qzen", environments: [] }, members: [] } },

@@ -17,6 +17,7 @@ import {
   type VerificationWrite,
 } from "@/lib/issues/verification-api";
 import { canWithdraw, testAccess, UNCONFIRMED_FIX_MESSAGE, UNCONFIRMED_TEST_MESSAGE } from "@/lib/issues/verification-values";
+import { EvidenceList } from "@/components/attachments/evidence-list";
 import { AttemptHistory } from "./attempt-history";
 import { PendingFixSummary, VerifiedSummary } from "./fix-summaries";
 import { primaryButton } from "./styles";
@@ -228,7 +229,12 @@ export function IssueVerification({
       {issue.verifiedOn ? <VerifiedSummary verified={issue.verifiedOn} /> : null}
 
       {issue.attemptCount > 0 ? (
-        <AttemptHistory state={attempts.state} pendingFixId={pending?.id ?? null} onRetry={attempts.retry} />
+        <AttemptHistory
+          state={attempts.state}
+          pendingFixId={pending?.id ?? null}
+          onRetry={attempts.retry}
+          renderEvidence={(files) => <EvidenceList orgId={orgId} projectSlug={projectSlug} files={files} onLogin={onLogin} />}
+        />
       ) : null}
     </section>
   );

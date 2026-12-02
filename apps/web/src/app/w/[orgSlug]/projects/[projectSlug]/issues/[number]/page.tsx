@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CloseIssueCard, IssueClosedSummary } from "@/components/issues/close-issue-card";
 import { IssueStatusBadge, IssuePriorityBadge } from "@/components/issues/issue-badges";
+import { IssueFiles } from "@/components/attachments/issue-files";
 import { IssueContext } from "@/components/issues/issue-context";
 import { IssueDeleteCard } from "@/components/issues/issue-delete-card";
 import { IssueFieldsPanel } from "@/components/issues/issue-fields-panel";
@@ -342,6 +343,17 @@ function IssueDetailSection({
             />
           ) : null}
 
+          <IssueFiles
+            orgId={organization.id}
+            projectSlug={projectSlug}
+            issueNumber={issue.number}
+            attachments={issue.attachments ?? []}
+            meId={meId}
+            locked={parentLocked || session.confirmingDelete}
+            onChanged={() => void resync()}
+            onLogin={() => router.replace("/login")}
+          />
+
           <IssueVerification
             orgId={organization.id}
             projectSlug={projectSlug}
@@ -378,9 +390,11 @@ function IssueDetailSection({
             onLogin={() => router.replace("/login")}
           />
 
-          {/* Fix and test history is permanent (contract §5.5). */}
-          {canManageProjects(organization.role) && issue.attemptCount > 0 ? (
-            <p className="text-sm text-muted-foreground">Issues with fix history can’t be deleted. Close it instead.</p>
+          {/* Fix, test and file history is permanent (verification §5.5, attachments contract). */}
+          {canManageProjects(organization.role) && (issue.attemptCount > 0 || (issue.attachments?.length ?? 0) > 0) ? (
+            <p className="text-sm text-muted-foreground">
+              Issues with fix history or files can’t be deleted. Close it instead.
+            </p>
           ) : canManageProjects(organization.role) ? (
             session.confirmingDelete ? (
               <IssueDeleteCard

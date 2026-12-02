@@ -91,6 +91,12 @@ function deploymentIn(value: unknown): string {
   return typeof deployment === "string" && deployment ? deployment : "a deployment";
 }
 
+/** The original file name snapshotted into attachment payloads. */
+function fileIn(value: unknown): string {
+  const name = field(value, "originalFilename");
+  return typeof name === "string" && name ? `the file “${name}”` : "a file";
+}
+
 /** The sentence after the actor's name, e.g. "changed status from New to In progress". */
 export function describeActivity(entry: ActivityEntry): string {
   const { oldValue, newValue } = entry;
@@ -134,6 +140,10 @@ export function describeActivity(entry: ActivityEntry): string {
       return "reopened this issue";
     case "ISSUE_CREATED":
       return "opened this issue";
+    case "ATTACHMENT_ADDED":
+      return `added ${fileIn(newValue)}`;
+    case "ATTACHMENT_REMOVED":
+      return `removed ${fileIn(newValue)}`;
     default:
       return "updated this issue";
   }

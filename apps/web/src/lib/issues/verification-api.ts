@@ -5,6 +5,7 @@ import type {
   FixSubmission,
   Verification,
 } from "@pinforth/shared";
+import { isAttachmentList } from "@/lib/attachments/api";
 import { apiFetch, type ApiResult } from "@/lib/auth/api";
 import { isActor, isFixDeployment, isIssue, type Issue } from "./api";
 
@@ -23,7 +24,8 @@ export type VerificationFieldErrors = Partial<Record<VerificationField, string>>
 
 export type VerificationApiOutcome<Data> =
   | { status: "success"; data: Data }
-  | { status: "rejected"; message: string; fields?: VerificationFieldErrors }
+  /** `code` tells INVALID_ATTACHMENT (evidence used or expired) from field errors. */
+  | { status: "rejected"; message: string; code?: string; fields?: VerificationFieldErrors }
   | { status: "unauthorized" }
   /** `code` tells SELF_VERIFICATION_NOT_ALLOWED and EMAIL_NOT_VERIFIED apart. */
   | { status: "forbidden"; message: string; code: string | null }
@@ -72,7 +74,8 @@ export function isVerification(value: unknown): value is Verification {
     (value.result === "PASS" || value.result === "FAIL") &&
     isNullableString(value.note) &&
     typeof value.selfVerified === "boolean" &&
-    isString(value.createdAt)
+    isString(value.createdAt) &&
+    (value.evidence === undefined || isAttachmentList(value.evidence))
   );
 }
 
@@ -118,7 +121,7 @@ function mapOutcome<Data>(
   if (res.status === 0 || res.status >= 500) return { status: "unavailable", message: res.message };
 
   const fields = fieldErrorsFrom(res.details);
-  return { status: "rejected", message: res.message, ...(fields ? { fields } : {}) };
+  return { status: "rejected", message: res.message, ...(res.code ? { code: res.code } : {}), ...(fields ? { fields } : {}) };
 }
 
 const issuePath = (orgId: string, projectSlug: string, number: number) =>

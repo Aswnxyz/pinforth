@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { formatDeploymentTime } from "@/lib/deployments/deployment-values";
 import type { LoadState } from "@/lib/issues/issue-loading";
+import type { Attachment } from "@/lib/attachments/api";
 import type { Attempt } from "@/lib/issues/verification-api";
 import { actorName, attemptState, type AttemptState } from "@/lib/issues/verification-values";
 import { linkButton } from "./styles";
@@ -24,10 +25,13 @@ export function AttemptHistory({
   state,
   pendingFixId,
   onRetry,
+  renderEvidence,
 }: {
   state: LoadState<Attempt[]>;
   pendingFixId: string | null;
   onRetry: () => void;
+  /** Shows a test's evidence files under its result. */
+  renderEvidence?: (files: readonly Attachment[]) => ReactNode;
 }) {
   return (
     <section aria-labelledby="attempts-heading" className="space-y-3">
@@ -46,7 +50,7 @@ export function AttemptHistory({
       {state.kind === "ready" ? (
         <ol className="space-y-3">
           {state.data.map((attempt) => (
-            <AttemptRow key={attempt.fix.id} attempt={attempt} state={attemptState(attempt, pendingFixId)} />
+            <AttemptRow key={attempt.fix.id} attempt={attempt} state={attemptState(attempt, pendingFixId)} renderEvidence={renderEvidence} />
           ))}
         </ol>
       ) : null}
@@ -54,7 +58,15 @@ export function AttemptHistory({
   );
 }
 
-function AttemptRow({ attempt, state }: { attempt: Attempt; state: AttemptState }) {
+function AttemptRow({
+  attempt,
+  state,
+  renderEvidence,
+}: {
+  attempt: Attempt;
+  state: AttemptState;
+  renderEvidence?: (files: readonly Attachment[]) => ReactNode;
+}) {
   const { fix, verification } = attempt;
   return (
     <li className="space-y-2 rounded-lg border border-border bg-surface p-3 text-sm">
@@ -86,6 +98,8 @@ function AttemptRow({ attempt, state }: { attempt: Attempt; state: AttemptState 
           by {actorName(verification.verifiedBy)} · {formatDeploymentTime(verification.createdAt)}
         </Line>
       ) : null}
+
+      {verification?.evidence?.length && renderEvidence ? renderEvidence(verification.evidence) : null}
     </li>
   );
 }
