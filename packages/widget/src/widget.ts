@@ -1,7 +1,8 @@
-import { submitIssue, type ExchangeOutcome, type FieldName, type IssueContext } from "./api";
+import { submitIssue, uploadImage, type ExchangeOutcome, type FieldName, type IssueContext } from "./api";
 import { captureContext, describeElement, reportablePageUrl } from "./capture";
 import { clearSession, sessionExpired, type WidgetSession } from "./session";
 import { h, raise } from "./ui/dom";
+import { checkImage, imageField, MAX_IMAGES, namePasted, type ImageItem } from "./ui/images";
 import { startPicker, type Picker } from "./ui/picker";
 import { applyStyles } from "./ui/styles";
 import { alert, EMPTY_DRAFT, header, icon, PIN_ICON, reportForm, validateDraft, type Draft } from "./ui/views";
@@ -65,9 +66,81 @@ export function mountWidget({
   let context: IssueContext | null = null;
   let mutation: { key: string; id: string } | null = null;
   let picker: Picker | null = null;
+  let images: ImageItem[] = [];
+  // Updated in place as uploads finish, so a reviewer typing keeps focus.
+  let imageBox: HTMLElement | null = null;
+  let submitButton: HTMLButtonElement | null = null;
   const titleId = "pf-panel-title";
 
   const isOwn = (element: Element) => element === host || host.contains(element);
+
+  const uploading = () => images.some((item) => item.status === "uploading");
+
+  function refreshImages() {
+    const pending = view.kind === "form" && view.pending;
+    imageBox?.replaceChildren(
+      imageField({ items: images, disabled: pending, onFiles: addImages, onRemove: removeImage, onRetry: (key) => void uploadOne(key) }),
+    );
+    if (submitButton && view.kind === "form" && !pending) {
+      submitButton.disabled = uploading();
+      submitButton.textContent = uploading() ? "Waiting for images…" : view.retry ? "Try again" : "Send";
+    }
+  }
+
+  function patchImage(key: string, change: Partial<ImageItem>) {
+    images = images.map((item) => (item.key === key ? { ...item, ...change } : item));
+    refreshImages();
+  }
+
+  function addImages(files: File[]) {
+    for (const file of files) {
+      const kept = images.filter((item) => item.status !== "failed").length;
+      const problem = checkImage(file) ?? (kept >= MAX_IMAGES ? "You can add up to three images." : null);
+      const item: ImageItem = {
+        key: newId(), file, preview: URL.createObjectURL(file), clientUploadId: newId(),
+        status: problem ? "failed" : "uploading", id: null, error: problem, retryable: false,
+      };
+      images = [...images, item];
+      if (!problem) void uploadOne(item.key);
+    }
+    refreshImages();
+  }
+
+  async function uploadOne(key: string) {
+    const item = images.find((row) => row.key === key);
+    if (!item || !session) return;
+    patchImage(key, { status: "uploading", error: null });
+    const outcome = await uploadImage(apiBase, session.token, item.file, item.clientUploadId);
+    if (!images.some((row) => row.key === key)) return;
+    if (outcome.status === "uploaded") return patchImage(key, { status: "ready", id: outcome.id });
+    if (outcome.status === "ended") return endSession("ended", outcome.message);
+    patchImage(key, { status: "failed", error: outcome.message, retryable: outcome.status === "unavailable" });
+  }
+
+  function removeImage(key: string) {
+    const item = images.find((row) => row.key === key);
+    if (!item || item.status === "uploading") return;
+    URL.revokeObjectURL(item.preview);
+    images = images.filter((row) => row.key !== key);
+    refreshImages();
+  }
+
+  /** Forgets every image; held uploads that are never sent expire on their own. */
+  function clearImages() {
+    for (const item of images) URL.revokeObjectURL(item.preview);
+    images = [];
+  }
+
+  function endSession(kind: "ended" | "closed", message: string) {
+    clearSession();
+    session = null;
+    clearImages();
+    setView({
+      kind: "ended",
+      title: kind === "ended" ? "Your review session has ended" : "This review has ended",
+      message: kind === "ended" ? ENDED_MESSAGE : message,
+    });
+  }
 
   function setView(next: View) {
     view = next;
@@ -120,7 +193,7 @@ export function mountWidget({
   }
 
   async function send() {
-    if (!session || view.kind !== "form" || view.pending) return;
+    if (!session || view.kind !== "form" || view.pending || uploading()) return;
 
     const fields = validateDraft(draft);
     if (Object.keys(fields).length > 0) {
@@ -129,12 +202,14 @@ export function mountWidget({
     }
 
     const description = draft.description.trim();
+    const attachmentIds = images.flatMap((item) => (item.status === "ready" && item.id ? [item.id] : [])).sort();
     const payload = {
       title: draft.title.trim(),
       ...(description ? { description } : {}),
       type: draft.type,
       priority: draft.priority,
       pageUrl: reportablePageUrl(window.location.href),
+      ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
     };
     // The API treats a repeated id with identical fields as the same report,
     // so a retry after an unknown outcome reuses it; an edited report doesn't.
@@ -155,20 +230,21 @@ export function mountWidget({
         picked = null;
         context = null;
         mutation = null;
+        clearImages();
         setView({ kind: "sent", number: outcome.number });
         return;
       case "ended":
       case "closed":
-        clearSession();
-        session = null;
-        setView({
-          kind: "ended",
-          title: outcome.status === "ended" ? "Your review session has ended" : "This review has ended",
-          message: outcome.status === "ended" ? ENDED_MESSAGE : outcome.message,
-        });
+        endSession(outcome.status, outcome.message);
         return;
       case "rejected":
-        setView({ kind: "form", pending: false, message: outcome.message, fields: outcome.fields ?? {}, retry: false });
+        setView({
+          kind: "form",
+          pending: false,
+          message: outcome.code === "INVALID_ATTACHMENT" ? "An image expired or was already used. Remove it, add it again, then send." : outcome.message,
+          fields: outcome.fields ?? {},
+          retry: false,
+        });
         return;
       case "conflict":
         mutation = null;
@@ -239,16 +315,16 @@ export function mountWidget({
         ];
       }
 
-      case "form":
-        return [
-          header("Report an issue", subtitle(), close, titleId),
-          reportForm({
+      case "form": {
+        imageBox = h("div");
+        const form = reportForm({
             draft,
             picked: picked?.label ?? null,
             pending: view.pending,
             message: view.message,
             fields: view.fields,
             submitLabel: view.retry ? "Try again" : "Send",
+            extra: imageBox,
             onRepick: pick,
             onSubmit: () => void send(),
             onCancel: () => {
@@ -256,10 +332,14 @@ export function mountWidget({
               picked = null;
               context = null;
               mutation = null;
+              clearImages();
               setView({ kind: "home" });
             },
-          }),
-        ];
+          });
+        submitButton = form.querySelector<HTMLButtonElement>("button[type=submit]");
+        refreshImages();
+        return [header("Report an issue", subtitle(), close, titleId), form];
+      }
 
       case "sent":
         return [
@@ -286,6 +366,13 @@ export function mountWidget({
         { className: "panel", role: "dialog", "aria-labelledby": titleId },
         ...panelBody(),
       );
+      // A screenshot pasted anywhere in the report form is added as an image.
+      panel.addEventListener("paste", (event) => {
+        const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith("image/"));
+        if (view.kind !== "form" || view.pending || files.length === 0) return;
+        event.preventDefault();
+        addImages(files.map((file) => namePasted(file)));
+      });
       panel.addEventListener("keydown", (event) => {
         if (event.key === "Escape" && !(view.kind === "form" && view.pending)) {
           event.stopPropagation();
@@ -315,6 +402,7 @@ export function mountWidget({
     setView,
     destroy: () => {
       picker?.stop();
+      clearImages();
       host.remove();
     },
   };
