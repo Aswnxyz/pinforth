@@ -42,7 +42,7 @@ export function ApprovalLinkOnce({
             <h2 className="text-base font-semibold text-foreground">Approval link ready</h2>
             <p className="mt-0.5 text-sm leading-6 text-muted-foreground">
               Review the final copy below before sharing it with {request.approverName}.{" "}
-              <strong className="font-semibold text-foreground">It wonâ€™t be shown again.</strong>{" "}
+              <strong className="font-semibold text-foreground">It won’t be shown again.</strong>{" "}
               It works until {formatDateTime(request.expiresAt)}.
             </p>
           </div>
