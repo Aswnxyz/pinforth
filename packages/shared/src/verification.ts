@@ -1,3 +1,4 @@
+import { attachmentIdsSchema, type Attachment } from "./attachments.js";
 import { z } from "zod";
 import type { IssueDetail } from "./issues.js";
 
@@ -40,6 +41,7 @@ export type CreateFixSubmissionInput = z.infer<typeof createFixSubmissionSchema>
 
 export const createVerificationSchema = z
   .object({
+    evidenceIds: attachmentIdsSchema.optional(),
     fixSubmissionId: z.string().uuid("Invalid fix submission ID"),
     result: verificationResultSchema,
     note: noteSchema(VERIFICATION_NOTE_MAX_LENGTH, "Note"),
@@ -81,6 +83,7 @@ export interface FixSubmission {
 }
 
 export interface Verification {
+  evidence?: Attachment[];
   id: string;
   issueId: string;
   fixSubmissionId: string;

@@ -84,6 +84,8 @@ enum CommentVisibility {
 }
 
 enum IssueActivityType {
+  ATTACHMENT_ADDED
+  ATTACHMENT_REMOVED
   ISSUE_CREATED
   STATUS_CHANGED
   PRIORITY_CHANGED
@@ -129,6 +131,8 @@ model User {
   approvalsWithdrawn  ApprovalRequest[]    @relation("ApprovalWithdrawer")
   approvalsSuperseded ApprovalRequest[]    @relation("ApprovalSuperseder")
   approvalRotations   ApprovalLinkRotation[]
+  attachmentsUploaded Attachment[] @relation("AttachmentUploader")
+  attachmentsDeleted  Attachment[] @relation("AttachmentDeleter")
 }
 
 // One row per refresh token. Rotation creates a new row in the same family;
@@ -241,6 +245,8 @@ model Project {
   reviewRounds ReviewRound[]
   approvalRequests ApprovalRequest[]
 
+  attachments Attachment[]
+
   @@unique([organizationId, slug])
 }
 
@@ -330,6 +336,7 @@ model GuestSession {
   updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
 
   guestLink GuestAccessLink @relation(fields: [guestLinkId], references: [id], onDelete: Cascade)
+  uploads Attachment[]
 
   @@index([guestLinkId])
 }
@@ -368,6 +375,8 @@ model Issue {
   reviewRound    ReviewRound?        @relation(fields: [reviewRoundId], references: [id], onDelete: SetNull)
   guestLink      GuestAccessLink?    @relation(fields: [guestLinkId], references: [id], onDelete: SetNull)
   closedBy       User?               @relation("IssueCloser", fields: [closedById], references: [id], onDelete: SetNull)
+  attachments    Attachment[] @relation("AttachmentIssue")
+  intendedAttachments Attachment[] @relation("AttachmentTarget")
   comments       IssueComment[]
   activities     IssueActivity[]
   fixSubmissions FixSubmission[]
@@ -493,6 +502,8 @@ model Verification {
   deployment    Deployment    @relation(fields: [deploymentId], references: [id], onDelete: Restrict)
   verifiedBy    User?         @relation("Verifier", fields: [verifiedById], references: [id], onDelete: SetNull)
 
+  evidence Attachment[]
+
   @@unique([issueId, verifiedById, clientMutationId])
   @@index([issueId, createdAt])
   @@index([deploymentId])
@@ -569,4 +580,48 @@ model ApprovalLinkRotation {
   rotatedBy       User?           @relation(fields: [rotatedById], references: [id], onDelete: SetNull)
 
   @@index([approvalRequestId, createdAt, id])
+}
+
+// Durable upload intent, ownership record and deletion retry queue.
+model Attachment {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  projectId String @db.Uuid
+  issueId String? @db.Uuid
+  verificationId String? @db.Uuid
+  intendedIssueId String? @db.Uuid
+  purpose String @db.VarChar(20)
+  uploaderId String? @db.Uuid
+  guestSessionId String? @db.Uuid
+  guestLinkId String? @db.Uuid
+  environmentId String? @db.Uuid
+  reviewRoundId String? @db.Uuid
+  uploaderKey String @db.VarChar(80)
+  storageKey String @unique @db.VarChar(255)
+  thumbnailKey String? @db.VarChar(255)
+  contentType String @db.VarChar(40)
+  size Int
+  originalFilename String @db.VarChar(180)
+  width Int?
+  height Int?
+  clientUploadId String @db.VarChar(128)
+  fingerprint String @db.Char(64)
+  state String @db.VarChar(20)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime? @db.Timestamptz(3)
+  deletedAt DateTime? @db.Timestamptz(3)
+  deletedById String? @db.Uuid
+  purgedAt DateTime? @db.Timestamptz(3)
+  project Project @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  issue Issue? @relation("AttachmentIssue", fields: [issueId], references: [id], onDelete: Restrict)
+  verification Verification? @relation(fields: [verificationId], references: [id], onDelete: Restrict)
+  intendedIssue Issue? @relation("AttachmentTarget", fields: [intendedIssueId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "Attachment_target_fkey")
+  uploader User? @relation("AttachmentUploader", fields: [uploaderId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "Attachment_uploader_fkey")
+  deletedBy User? @relation("AttachmentDeleter", fields: [deletedById], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "Attachment_deleter_fkey")
+  guestSession GuestSession? @relation(fields: [guestSessionId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "Attachment_session_fkey")
+  @@unique([projectId, uploaderKey, clientUploadId])
+  @@index([issueId, deletedAt])
+  @@index([verificationId])
+  @@index([state, expiresAt])
+  @@index([state, createdAt])
 }

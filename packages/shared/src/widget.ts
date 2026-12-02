@@ -1,3 +1,4 @@
+import { attachmentIdsSchema } from "./attachments.js";
 import { z } from "zod";
 import { issuePrioritySchema, issueTypeSchema } from "./issues.js";
 
@@ -67,6 +68,7 @@ export type WidgetIssueContext = z.infer<typeof widgetIssueContextSchema>;
 
 export const createWidgetIssueSchema = z
   .object({
+    attachmentIds: attachmentIdsSchema.refine(ids => ids.length <= 3, "At most three images").optional(),
     title: z
       .string()
       .trim()

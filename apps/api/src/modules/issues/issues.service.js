@@ -1,3 +1,4 @@
+import { attachmentSelect, toAttachment, consumeAttachments, authorizeAttachmentMember } from "../attachments/attachments.service.js";
 import { AppError, forbidden, notFound } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { lockOrganizationMembership } from "../organizations/members.service.js";
@@ -70,6 +71,7 @@ const fixSelect = {
 };
 
 const verificationSelect = {
+  evidence: { select: attachmentSelect, orderBy: { id: "asc" } },
   id: true,
   issueId: true,
   fixSubmissionId: true,
@@ -84,6 +86,7 @@ const verificationSelect = {
 // Detail adds verification state without changing the summary shape used by
 // the list. `_count.fixSubmissions` is the stable attempt count.
 const issueSelectDetail = {
+  attachments: { where: { deletedAt: null, verificationId: null, state: "READY" }, select: attachmentSelect, orderBy: { createdAt: "asc" } },
   ...issueSelectSummary,
   description: true,
   projectId: true,
@@ -140,6 +143,7 @@ const toFix = (fix) => ({
 });
 
 const toVerification = (verification) => ({
+  evidence: verification.evidence.map(toAttachment),
   id: verification.id,
   issueId: verification.issueId,
   fixSubmissionId: verification.fixSubmissionId,
@@ -218,6 +222,7 @@ const toIssueDetail = (issue) => {
 
   return {
     ...toIssueSummary(issue),
+    attachments: (issue.attachments ?? []).map(toAttachment),
     description: issue.description,
     projectId: issue.projectId,
     pageUrl: issue.pageUrl,
@@ -426,6 +431,7 @@ export async function createIssue(organizationId, projectId, reporterId, input) 
   await assertEnvironmentInProject(projectId, input.environmentId);
 
   return prisma.$transaction(async (tx) => {
+    if (input.attachmentIds?.length) await authorizeAttachmentMember(tx, { organizationId, uploaderId: reporterId });
     const [counter] = await tx.$queryRaw`
       UPDATE "Project"
       SET "lastIssueNumber" = "lastIssueNumber" + 1
@@ -456,7 +462,10 @@ export async function createIssue(organizationId, projectId, reporterId, input) 
       data: { issueId: issue.id, actorId: reporterId, type: "ISSUE_CREATED" },
     });
 
-    return toIssueDetail(issue);
+    await consumeAttachments(tx, input.attachmentIds, {
+      organizationId, projectId, uploaderId: reporterId, purpose: "ISSUE",
+    }, { issueId: issue.id });
+    return toIssueDetail(await loadIssueDetail(tx, projectId, nextNumber));
   });
 }
 
@@ -845,7 +854,8 @@ export async function createVerification(organizationId, projectId, number, acto
       const sameDeployment =
         existingVerification.deployment.id === (input.deploymentId ?? fix.deploymentId);
 
-      if (!sameFix || !sameResult || !sameNote || !sameDeployment) {
+      const sameEvidence = JSON.stringify(existingVerification.evidence.map(e => e.id).sort()) === JSON.stringify([...(input.evidenceIds ?? [])].sort());
+      if (!sameFix || !sameResult || !sameNote || !sameDeployment || !sameEvidence) {
         throw idempotencyKeyReused();
       }
 
@@ -901,11 +911,12 @@ export async function createVerification(organizationId, projectId, number, acto
       select: verificationSelect,
     });
 
+    verification.evidence = await consumeAttachments(tx, input.evidenceIds, {
+      organizationId, projectId, uploaderId: actorId, purpose: "VERIFICATION", intendedIssueId: issue.id,
+    }, { issueId: issue.id, verificationId: verification.id });
     await tx.issue.update({
       where: { id: issue.id },
-      data: {
-        status: input.result === "PASS" ? "VERIFIED" : "IN_PROGRESS",
-      },
+      data: { status: input.result === "PASS" ? "VERIFIED" : "IN_PROGRESS" },
     });
 
     await tx.issueActivity.create({
@@ -977,6 +988,9 @@ export async function deleteIssue(projectId, number) {
       );
     }
 
+    if (await tx.attachment.count({ where: { OR: [{ issueId: existing.id }, { intendedIssueId: existing.id }] } })) {
+      throw new AppError(409, "ISSUE_HAS_ATTACHMENT_HISTORY", "Issues with attachment history cannot be deleted");
+    }
     await tx.issue.delete({ where: { id: existing.id } });
 
     return { deleted: true, number };

@@ -1,3 +1,4 @@
+import attachmentRoutes from "../attachments/attachments.routes.js";
 import { Router } from "express";
 import { getMembership, requireMembershipRole } from "../../middleware/require-org-role.js";
 import { getProject, requireProject } from "../../middleware/require-project.js";
@@ -74,6 +75,7 @@ router.get("/:projectSlug/environments/:environmentId/guest-links", requireProje
   res.status(200).json({ success: true, data: { guestLinks } });
 });
 
+router.use("/:projectSlug", requireProject, attachmentRoutes);
 router.use("/:projectSlug/issues", requireProject, issueRoutes);
 router.use("/:projectSlug/review-rounds", requireProject, reviewRoundRoutes);
 router.use("/:projectSlug/environments/:environmentId/deployments", requireProject, deploymentRoutes);

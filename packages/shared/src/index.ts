@@ -7,3 +7,5 @@ export * from "./comments.js";
 export * from "./deployments.js";
 export * from "./verification.js";
 export * from "./approvals.js";
+
+export * from "./attachments.js";

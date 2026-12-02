@@ -1,9 +1,11 @@
+import { attachmentSelect, toAttachment, consumeAttachments } from "../attachments/attachments.service.js";
 import { randomBytes } from "node:crypto";
 import { badRequest, conflict, forbidden, unauthorized } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { hashToken } from "../auth/tokens.js";
 
 const widgetIssueSelect = {
+  attachments: { where: { guestSessionId: { not: null }, verificationId: null }, select: { ...attachmentSelect, guestSessionId: true, deletedAt: true }, orderBy: { id: "asc" } },
   id: true,
   number: true,
   title: true,
@@ -53,6 +55,7 @@ const widgetIssueSelect = {
 
 export function toWidgetIssueResponse(issue) {
   return {
+    attachments: (issue.attachments ?? []).filter(a => !a.deletedAt).map(toAttachment),
     id: issue.id,
     number: issue.number,
     title: issue.title,
@@ -100,7 +103,8 @@ export function matchesExistingIssue(existing, input) {
   const typeMatches = existing.type === (input.type ?? "BUG");
   const priorityMatches = existing.priority === (input.priority ?? "MEDIUM");
   const pageMatches = existing.pageUrl === input.pageUrl;
-  return titleMatches && descMatches && typeMatches && priorityMatches && pageMatches;
+  const attachmentsMatch = JSON.stringify((existing.attachments ?? []).map(a => a.id).sort()) === JSON.stringify([...(input.attachmentIds ?? [])].sort());
+  return titleMatches && descMatches && typeMatches && priorityMatches && pageMatches && attachmentsMatch;
 }
 
 export function extractOrigin(urlStr) {
@@ -205,14 +209,14 @@ export async function exchangeWidgetHandoff(rawHandoffCode, origin, { ipAddress,
   };
 }
 
-export async function createWidgetIssue(rawSessionToken, origin, input) {
+export async function authenticateWidgetSession(rawSessionToken, origin, db = prisma, lock = false) {
   if (!rawSessionToken) {
     throw unauthorized("Bearer session token is required");
   }
 
   const tokenHash = hashToken(rawSessionToken);
 
-  const session = await prisma.guestSession.findUnique({
+  const session = await db.guestSession.findUnique({
     where: { tokenHash },
     include: {
       guestLink: {
@@ -228,6 +232,10 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
     },
   });
 
+  if (lock && session) {
+    await db.$queryRaw`SELECT s.id FROM "GuestSession" s JOIN "GuestAccessLink" g ON g.id=s."guestLinkId" JOIN "ReviewRound" r ON r.id=g."reviewRoundId" WHERE s.id=${session.id}::uuid FOR SHARE OF s,g,r`;
+    return authenticateWidgetSession(rawSessionToken, origin, db);
+  }
   if (!session) {
     throw unauthorized("Invalid or expired session token");
   }
@@ -257,6 +265,12 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
     throw forbidden("Origin not allowed for this environment");
   }
 
+  return session;
+}
+
+export async function createWidgetIssue(rawSessionToken, origin, input) {
+  const session = await authenticateWidgetSession(rawSessionToken, origin);
+  const expectedOrigin = extractOrigin(session.guestLink.reviewRound.environment.url);
   const pageOrigin = extractOrigin(input.pageUrl);
   if (!pageOrigin || (expectedOrigin && pageOrigin !== expectedOrigin)) {
     throw badRequest("Page URL origin must match the review environment origin");
@@ -276,7 +290,7 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
     });
 
     if (existing) {
-      if (!matchesExistingIssue(existing, input)) {
+      if (!matchesExistingIssue(existing, input) || existing.attachments.some(a => a.guestSessionId !== session.id)) {
         throw conflict(
           "Idempotency conflict: clientMutationId was previously used with different request parameters"
         );
@@ -295,6 +309,7 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
   let issue;
   try {
     issue = await prisma.$transaction(async (tx) => {
+      await authenticateWidgetSession(rawSessionToken, origin, tx, true);
       const [counter] = await tx.$queryRaw`
         UPDATE "Project"
         SET "lastIssueNumber" = "lastIssueNumber" + 1
@@ -332,7 +347,12 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
         data: { issueId: created.id, actorId: null, type: "ISSUE_CREATED" },
       });
 
-      return created;
+      await consumeAttachments(tx, input.attachmentIds, {
+        organizationId: session.guestLink.reviewRound.project.organizationId, projectId, purpose: "ISSUE",
+        guestSessionId: session.id, guestLinkId: session.guestLinkId,
+        environmentId: session.guestLink.reviewRound.environmentId, reviewRoundId: session.guestLink.reviewRoundId,
+      }, { issueId: created.id });
+      return tx.issue.findUnique({ where: { id: created.id }, select: widgetIssueSelect });
     });
   } catch (err) {
     if (err?.code === "P2002" && input.clientMutationId) {
@@ -349,7 +369,7 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
       });
 
       if (existing) {
-        if (!matchesExistingIssue(existing, input)) {
+        if (!matchesExistingIssue(existing, input) || existing.attachments.some(a => a.guestSessionId !== session.id)) {
           throw conflict(
             "Idempotency conflict: clientMutationId was previously used with different request parameters"
           );
