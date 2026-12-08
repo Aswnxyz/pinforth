@@ -30,7 +30,7 @@ export function HeldFiles({
   return (
     <div className="space-y-2">
       <p className="text-sm font-medium text-foreground">{label}</p>
-      <UploadList items={queue.items} showDone onRetry={queue.retry} onRemove={queue.remove} />
+      <UploadList items={queue.items} showDone disabled={disabled} onRetry={(key) => queue.retry(key, MAX_FILES)} onRemove={queue.remove} />
       {held < MAX_FILES ? (
         <FilePicker label="Add files" hint={hint} disabled={disabled} onFiles={(files) => queue.add(files, MAX_FILES)} />
       ) : (

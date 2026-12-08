@@ -10,12 +10,15 @@ const action =
 export function UploadList({
   items,
   showDone,
+  disabled = false,
   onRetry,
   onRemove,
 }: {
   items: readonly QueueItem[];
   /** Keep finished files listed (held uploads) or drop them (attached ones show elsewhere). */
   showDone: boolean;
+  /** Locks Retry and Remove while the form they belong to is being sent. */
+  disabled?: boolean;
   onRetry: (key: string) => void;
   onRemove: (key: string) => void;
 }) {
@@ -34,12 +37,12 @@ export function UploadList({
                 : item.status === "done" ? "Ready" : "Not added"}
             </span>
             {item.status === "failed" && item.retryable ? (
-              <button type="button" onClick={() => onRetry(item.key)} className={action}>
+              <button type="button" disabled={disabled} onClick={() => onRetry(item.key)} className={action}>
                 Retry<span className="sr-only"> {item.file.name}</span>
               </button>
             ) : null}
             {item.status !== "uploading" ? (
-              <button type="button" onClick={() => onRemove(item.key)} className={action}>
+              <button type="button" disabled={disabled} onClick={() => onRemove(item.key)} className={action}>
                 Remove<span className="sr-only"> {item.file.name}</span>
               </button>
             ) : null}

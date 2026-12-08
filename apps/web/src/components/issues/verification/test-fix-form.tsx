@@ -74,6 +74,7 @@ export function TestFixForm({
   const [message, setMessage] = useState<string | null>(null);
   const { user } = useAuth();
   const evidence = useUploadQueue({
+    scope: user ? `${user.id}|${orgId}|${projectSlug}|${issueNumber}|${fix.id}` : null,
     send: (file, clientUploadId, onProgress) =>
       uploadPendingFile(orgId, projectSlug, { purpose: "VERIFICATION", issueNumber }, file, clientUploadId, user?.id ?? "", onProgress),
     onLogin,

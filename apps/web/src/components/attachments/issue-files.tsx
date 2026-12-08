@@ -40,6 +40,7 @@ export function IssueFiles({
   const [removing, setRemoving] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const queue = useUploadQueue({
+    scope: meId ? `${meId}|${orgId}|${projectSlug}|${issueNumber}` : null,
     send: (file, clientUploadId, onProgress) =>
       uploadIssueFile(orgId, projectSlug, issueNumber, file, clientUploadId, meId ?? "", onProgress),
     onUploaded: onChanged,
@@ -105,7 +106,7 @@ export function IssueFiles({
         </ul>
       ) : null}
 
-      <UploadList items={queue.items} showDone={false} onRetry={queue.retry} onRemove={queue.remove} />
+      <UploadList items={queue.items} showDone={false} disabled={locked} onRetry={(key) => queue.retry(key, room)} onRemove={queue.remove} />
 
       {room > 0 ? (
         <FilePicker

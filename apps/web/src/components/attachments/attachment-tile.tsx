@@ -31,12 +31,16 @@ export function AttachmentTile({
   const [viewing, setViewing] = useState(false);
   const kind = kindOfType(attachment.contentType);
   const live = useRef(true);
+  // One fresh link per tile when a thumbnail fails; after that, show the type badge.
+  const thumbnailRetried = useRef(false);
+  const [thumbnailFailed, setThumbnailFailed] = useState(false);
   useEffect(() => {
     live.current = true;
     return () => { live.current = false; };
   }, []);
 
-  async function load(): Promise<AttachmentDetails | null> {
+  /** Fresh links. A failure marks the tile unless the viewer asked, so an open viewer stays open. */
+  async function load(markFailure = true): Promise<AttachmentDetails | null> {
     const outcome = await getAttachmentDetails(orgId, projectSlug, attachment.id);
     if (!live.current) return null;
     if (outcome.status === "success") {
@@ -44,7 +48,7 @@ export function AttachmentTile({
       return outcome.data;
     }
     if (outcome.status === "unauthorized") onLogin();
-    setLinks({ kind: "failed" });
+    if (markFailure) setLinks({ kind: "failed" });
     return null;
   }
 
@@ -62,7 +66,13 @@ export function AttachmentTile({
     if (details) setViewing(true);
   }
 
-  const thumbnail = links.kind === "ready" ? links.details.thumbnailUrl : null;
+  const thumbnail = links.kind === "ready" && !thumbnailFailed ? links.details.thumbnailUrl : null;
+
+  function thumbnailError() {
+    if (thumbnailRetried.current) return setThumbnailFailed(true);
+    thumbnailRetried.current = true;
+    void load();
+  }
 
   return (
     <li className="flex flex-col overflow-hidden rounded-md border border-border bg-surface">
@@ -74,7 +84,7 @@ export function AttachmentTile({
         {thumbnail ? (
           // Signed, short-lived and private: next/image can't optimise or cache it.
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={thumbnail} alt="" className="h-full w-full object-cover" onError={() => void load()} />
+          <img src={thumbnail} alt="" className="h-full w-full object-cover" onError={thumbnailError} />
         ) : (
           <span className="rounded-md border border-border bg-surface px-2 py-1 text-xs font-semibold uppercase text-muted-foreground">
             {links.kind === "loading" ? "…" : kind === "document" ? "PDF" : kind === "video" ? "Video" : "Image"}
@@ -93,7 +103,7 @@ export function AttachmentTile({
         {removeAction}
       </div>
       {viewing && links.kind === "ready" ? (
-        <AttachmentViewer details={links.details} onClose={() => setViewing(false)} />
+        <AttachmentViewer details={links.details} refresh={() => load(false)} onClose={() => setViewing(false)} />
       ) : null}
     </li>
   );

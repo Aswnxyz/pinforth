@@ -62,6 +62,7 @@ function NewIssueSection({
   const { user } = useAuth();
   const meId = user?.id ?? null;
   const files = useUploadQueue({
+    scope: meId ? `${meId}|${organization.id}|${projectSlug}|new` : null,
     send: (file, clientUploadId, onProgress) =>
       uploadPendingFile(organization.id, projectSlug, { purpose: "ISSUE" }, file, clientUploadId, meId ?? "", onProgress),
     onLogin: () => router.replace("/login"),

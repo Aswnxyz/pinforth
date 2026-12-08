@@ -39,6 +39,7 @@ import {
   UNCONFIRMED_SAVE_MESSAGE,
 } from "@/lib/issues/issue-values";
 import { issueReference, ISSUE_TYPE_LABELS } from "@/lib/issues/labels";
+import { createRefreshCoordinator } from "@/lib/issues/refresh-coordinator";
 import { useGuardedLoad } from "@/lib/issues/use-guarded-load";
 
 export default function IssueDetailPage() {
@@ -115,6 +116,7 @@ function IssueDetailSection({
   const currentSession = useRef<Session | null>(null);
   const session = stored && stored.key === issueLoad.key ? stored : idle(issueLoad.key);
   const key = issueLoad.key;
+  const [refreshes] = useState(createRefreshCoordinator);
   const getSession = () => currentSession.current?.key === key ? currentSession.current : idle(key);
   const sender = useRetrySafeSend(
     meId,
@@ -153,7 +155,21 @@ function IssueDetailSection({
     return !current.pending && !current.unconfirmed && !sender.isLocked();
   }
 
-  async function save(changes: UpdateIssueInput) {
+  /** Marks a save, delete or check as running, so file refreshes wait for it. */
+  async function tracked(run: () => Promise<unknown>) {
+    refreshes.saveStarted();
+    try {
+      await run();
+    } finally {
+      if (refreshes.saveFinished()) void refreshFiles();
+    }
+  }
+
+  function save(changes: UpdateIssueInput) {
+    return tracked(() => saveNow(changes));
+  }
+
+  async function saveNow(changes: UpdateIssueInput) {
     if (!canChangeIssue()) return;
     // Nothing was edited, so there is no PATCH to send.
     if (Object.keys(changes).length === 0) {
@@ -190,6 +206,21 @@ function IssueDetailSection({
     if (outcome.status === "conflict" || outcome.status === "forbidden") void resync();
   }
 
+  /**
+   * Re-reads the issue after a file was added or removed. It has its own
+   * sequence instead of the shared guard, so it can't cancel a save in flight.
+   */
+  async function refreshFiles() {
+    const token = refreshes.begin();
+    if (!token) return;
+    const outcome = await getIssue(organization.id, projectSlug, issueNumber);
+    const next = refreshes.settle(token);
+    if (next === "again") return void refreshFiles();
+    if (next === "drop") return;
+    if (outcome.status === "success") issueLoad.update(key, () => outcome.data);
+    else if (outcome.status === "unauthorized") router.replace("/login");
+  }
+
   /** Re-reads the issue in place, keeping whatever message is shown. */
   async function resync() {
     const token = issueLoad.guard.start();
@@ -200,7 +231,11 @@ function IssueDetailSection({
     else if (outcome.status === "not-found") issueLoad.retry();
   }
 
-  async function remove() {
+  function remove() {
+    return tracked(removeNow);
+  }
+
+  async function removeNow() {
     if (!canChangeIssue()) return;
 
     const token = issueLoad.guard.start();
@@ -226,7 +261,11 @@ function IssueDetailSection({
   }
 
   /** Re-reads the issue after an unknown outcome; the change is never resent. */
-  async function refresh() {
+  function refresh() {
+    return tracked(refreshNow);
+  }
+
+  async function refreshNow() {
     const { pending, unconfirmed: submitted } = getSession();
     if (pending || !submitted || sender.isLocked()) return;
     const token = issueLoad.guard.start();
@@ -350,7 +389,7 @@ function IssueDetailSection({
             attachments={issue.attachments ?? []}
             meId={meId}
             locked={parentLocked || session.confirmingDelete}
-            onChanged={() => void resync()}
+            onChanged={() => void refreshFiles()}
             onLogin={() => router.replace("/login")}
           />
 
