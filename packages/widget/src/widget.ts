@@ -1,8 +1,8 @@
-import { submitIssue, uploadImage, type ExchangeOutcome, type FieldName, type IssueContext } from "./api";
+import { releaseImage, submitIssue, uploadImage, type ExchangeOutcome, type FieldName, type IssueContext } from "./api";
 import { captureContext, describeElement, reportablePageUrl } from "./capture";
 import { clearSession, sessionExpired, type WidgetSession } from "./session";
 import { h, raise } from "./ui/dom";
-import { checkImage, imageField, MAX_IMAGES, namePasted, type ImageItem } from "./ui/images";
+import { checkImage, holdsSlot, imageField, MAX_IMAGES, namePasted, type ImageItem } from "./ui/images";
 import { startPicker, type Picker } from "./ui/picker";
 import { applyStyles } from "./ui/styles";
 import { alert, EMPTY_DRAFT, header, icon, PIN_ICON, reportForm, validateDraft, type Draft } from "./ui/views";
@@ -79,7 +79,7 @@ export function mountWidget({
   function refreshImages() {
     const pending = view.kind === "form" && view.pending;
     imageBox?.replaceChildren(
-      imageField({ items: images, disabled: pending, onFiles: addImages, onRemove: removeImage, onRetry: (key) => void uploadOne(key) }),
+      imageField({ items: images, disabled: pending, onFiles: addImages, onRemove: (key) => void removeImage(key), onRetry: retryImage }),
     );
     if (submitButton && view.kind === "form" && !pending) {
       submitButton.disabled = uploading();
@@ -94,11 +94,10 @@ export function mountWidget({
 
   function addImages(files: File[]) {
     for (const file of files) {
-      const kept = images.filter((item) => item.status !== "failed").length;
-      const problem = checkImage(file) ?? (kept >= MAX_IMAGES ? "You can add up to three images." : null);
+      const problem = checkImage(file) ?? (images.filter(holdsSlot).length >= MAX_IMAGES ? "You can add up to three images." : null);
       const item: ImageItem = {
         key: newId(), file, preview: URL.createObjectURL(file), clientUploadId: newId(),
-        status: problem ? "failed" : "uploading", id: null, error: problem, retryable: false,
+        status: problem ? "failed" : "uploading", id: null, error: problem, retryable: false, sent: false, held: false,
       };
       images = [...images, item];
       if (!problem) void uploadOne(item.key);
@@ -109,7 +108,7 @@ export function mountWidget({
   async function uploadOne(key: string) {
     const item = images.find((row) => row.key === key);
     if (!item || !session) return;
-    patchImage(key, { status: "uploading", error: null });
+    patchImage(key, { status: "uploading", error: null, sent: true });
     const outcome = await uploadImage(apiBase, session.token, item.file, item.clientUploadId);
     if (!images.some((row) => row.key === key)) return;
     if (outcome.status === "uploaded") return patchImage(key, { status: "ready", id: outcome.id });
@@ -117,12 +116,32 @@ export function mountWidget({
     patchImage(key, { status: "failed", error: outcome.message, retryable: outcome.status === "unavailable" });
   }
 
-  function removeImage(key: string) {
+  /** Retrying never takes more than the three places adding allows. */
+  function retryImage(key: string) {
+    if (images.filter((row) => row.key !== key && holdsSlot(row)).length >= MAX_IMAGES) {
+      return patchImage(key, { error: "You can add up to three images. Remove one first." });
+    }
+    void uploadOne(key);
+  }
+
+  function dropImage(key: string) {
     const item = images.find((row) => row.key === key);
-    if (!item || item.status === "uploading") return;
-    URL.revokeObjectURL(item.preview);
+    if (item) URL.revokeObjectURL(item.preview);
     images = images.filter((row) => row.key !== key);
     refreshImages();
+  }
+
+  /** Releases a sent image on the server first, so its place can be reused. */
+  async function removeImage(key: string) {
+    const item = images.find((row) => row.key === key);
+    if (!item || !session || item.status === "uploading" || item.status === "removing") return;
+    if (!item.sent) return dropImage(key);
+    patchImage(key, { status: "removing", error: null });
+    const outcome = await releaseImage(apiBase, session.token, item.clientUploadId);
+    if (!images.some((row) => row.key === key)) return;
+    if (outcome.status === "released") return dropImage(key);
+    if (outcome.status === "ended") return endSession("ended", outcome.message);
+    patchImage(key, { status: "failed", error: outcome.message, retryable: false, held: true });
   }
 
   /** Forgets every image; held uploads that are never sent expire on their own. */

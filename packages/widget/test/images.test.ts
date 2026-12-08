@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { uploadImage } from "../src/api";
+import { releaseImage, uploadImage } from "../src/api";
 import { checkImage, namePasted } from "../src/ui/images";
 import type { WidgetSession } from "../src/session";
 import { mountWidget, type WidgetController } from "../src/widget";
@@ -189,5 +189,144 @@ describe("screenshots in the report form", () => {
     expect(text).toContain("You can add up to three images.");
     expect(text).toContain("That’s the most images for one report (3).");
     expect(button("Add image")).toBeUndefined();
+  });
+
+  /** Answers uploads in order, records releases, and lets a release be refused. */
+  function routes({ uploads, releaseStatus = 200 }: { uploads: Array<() => Promise<Response> | Response>; releaseStatus?: number }) {
+    const released: string[] = [];
+    const reports: Array<Record<string, unknown>> = [];
+    let next = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === "DELETE") {
+        released.push(decodeURIComponent(url.split("/").pop()!));
+        return json(releaseStatus === 200 ? { success: true, data: { released: true } } : { success: false, message: "down" }, releaseStatus);
+      }
+      if (url.endsWith("/widget/uploads")) return uploads[Math.min(next++, uploads.length - 1)]();
+      reports.push(JSON.parse(String(init.body)));
+      return json({ success: true, data: { issue: { number: 22 } } }, 201);
+    }));
+    return { released, reports };
+  }
+
+  const uploadIds = () => (fetch as unknown as { mock: { calls: Array<[string, RequestInit]> } }).mock.calls
+    .filter(([url, init]) => url.endsWith("/widget/uploads") && init.method === "POST")
+    .map(([, init]) => String((init.body as FormData).get("clientUploadId")));
+
+  it("W01: removing an image releases its place on the server, so another can be added", async () => {
+    const { released } = routes({ uploads: [() => uploaded("6f1a6f8b-7c01-4f4e-9a88-b4a5a0a1aa01"), () => uploaded("6f1a6f8b-7c01-4f4e-9a88-b4a5a0a1aa02"), () => uploaded("6f1a6f8b-7c01-4f4e-9a88-b4a5a0a1aa03"), () => uploaded("6f1a6f8b-7c01-4f4e-9a88-b4a5a0a1aa04")] });
+    openForm();
+    choose(png("a.png"), png("b.png"), png("c.png"));
+    await flush();
+    expect(button("Add image")).toBeUndefined();
+
+    button("Remove b.png")!.click();
+    await flush();
+    expect(released).toEqual([uploadIds()[1]]);
+    expect(shadow().querySelector(".images")?.textContent).not.toContain("b.png");
+    expect(button("Add image")).toBeDefined();
+
+    choose(png("d.png"));
+    await flush();
+    expect([...shadow().querySelectorAll(".image-name")].map((n) => n.textContent)).toEqual(["a.png", "c.png", "d.png"]);
+    expect(shadow().querySelector(".images")?.textContent).not.toContain("Not added");
+  });
+
+  it("W01: an image the server couldn't release keeps its place and is not sent", async () => {
+    const { reports } = routes({ uploads: [() => uploaded()], releaseStatus: 503 });
+    openForm();
+    fillTitle("Logo");
+    choose(png("a.png"));
+    await flush();
+    button("Remove a.png")!.click();
+    await flush();
+    expect(shadow().querySelector(".image-field")?.textContent).toContain("This image couldn’t be removed. Try again.");
+    shadow().querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flush();
+    expect(reports[0]).not.toHaveProperty("attachmentIds");
+  });
+
+  it("W02: a failed upload still takes one of the three places, so Retry can't go past the limit", async () => {
+    routes({ uploads: [() => uploaded("6f1a6f8b-7c01-4f4e-9a88-b4a5a0a1aa01"), () => uploaded("6f1a6f8b-7c01-4f4e-9a88-b4a5a0a1aa02"), () => Promise.reject(new TypeError("Failed to fetch")), () => uploaded("6f1a6f8b-7c01-4f4e-9a88-b4a5a0a1aa03")] });
+    openForm();
+    choose(png("a.png"), png("b.png"), png("c.png"));
+    await flush();
+    expect(button("Add image")).toBeUndefined();
+    choose(png("d.png"));
+    await flush();
+    expect(shadow().querySelector(".image-field")?.textContent).toContain("You can add up to three images.");
+
+    button("Retry c.png")!.click();
+    await flush();
+    const ready = [...shadow().querySelectorAll(".images li")].filter((li) => li.textContent?.includes("Ready"));
+    expect(ready).toHaveLength(3);
+    expect(uploadIds()).toHaveLength(4);
+  });
+
+  it("W03: a stalled upload times out, then can be removed, and the report still sends", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // The upload never answers; only the widget's own timeout ends it.
+      const stalled = (init: RequestInit) => new Promise<Response>((_, reject) =>
+        init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+      const released: string[] = [];
+      const reports: Array<Record<string, unknown>> = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+        if (init.method === "DELETE") {
+          released.push(decodeURIComponent(url.split("/").pop()!));
+          return json({ success: true, data: { released: true } }, 200);
+        }
+        if (url.endsWith("/widget/uploads")) return stalled(init);
+        reports.push(JSON.parse(String(init.body)));
+        return json({ success: true, data: { issue: { number: 23 } } }, 201);
+      }));
+      openForm();
+      fillTitle("Stalled");
+      choose(png("slow.png"));
+      expect(submit().disabled).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(shadow().querySelector(".image-field")?.textContent).toContain("The upload took too long.");
+      expect(submit().disabled).toBe(false);
+      expect(button("Retry slow.png")).toBeDefined();
+
+      button("Remove slow.png")!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(released).toHaveLength(1);
+      expect(shadow().querySelector(".images")).toBeNull();
+
+      shadow().querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reports[0]).toMatchObject({ title: "Stalled" });
+      expect(reports[0]).not.toHaveProperty("attachmentIds");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("releasing an image", () => {
+  it("addresses the widget's own upload id with the session and no cookies", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return json({ success: true, data: { released: true } }, 200);
+    }));
+    expect(await releaseImage("http://api.test", session.token, "id with/slash")).toEqual({ status: "released" });
+    expect(calls[0].url).toBe("http://api.test/api/v1/widget/uploads/id%20with%2Fslash");
+    expect(calls[0].init).toMatchObject({ method: "DELETE", credentials: "omit" });
+    expect(new Headers(calls[0].init.headers).get("Authorization")).toBe(`Bearer ${session.token}`);
+  });
+
+  it("keeps the place when the server is still finishing or the session ended", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ success: false, code: "UPLOAD_IN_PROGRESS", message: "wait" }, 409)));
+    expect(await releaseImage("http://api.test", "t", "u")).toMatchObject({ status: "unavailable", message: expect.stringMatching(/still finishing/) });
+    vi.stubGlobal("fetch", vi.fn(async () => json({ success: false, message: "expired" }, 401)));
+    expect((await releaseImage("http://api.test", "t", "u")).status).toBe("ended");
+  });
+
+  it("times out a stalled upload instead of waiting for ever", async () => {
+    vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) =>
+      new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))))));
+    expect(await uploadImage("http://api.test", "t", png(), "u", 20)).toMatchObject({ status: "unavailable", message: expect.stringMatching(/took too long/) });
   });
 });

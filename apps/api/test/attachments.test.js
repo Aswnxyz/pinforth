@@ -309,4 +309,44 @@ describe("attachment storage and issue API", () => {
     await prisma.guestAccessLink.update({ where: { id: link.id }, data: { revokedAt: new Date() } });
     expect((await uploadGuest()).status).toBe(401);
   });
+
+  it("releases a removed guest image so its slot can be reused, and never revives it", async () => {
+    const { owner, base, project, image } = await setup();
+    const environment = (await owner.as("post", `${base}/environments`).send({ name: "Review", url: "https://guest.example.com" })).body.data.environment;
+    const round = await prisma.reviewRound.create({ data: { projectId: project.id, environmentId: environment.id, name: "Review" } });
+    const link = await prisma.guestAccessLink.create({ data: { reviewRoundId: round.id, tokenHash: hashToken("review-link"), expiresAt: new Date(Date.now()+3600000) } });
+    for (const raw of ["pf_ws_test", "other-guest"]) await prisma.guestSession.create({ data: { guestLinkId: link.id, tokenHash: hashToken(raw), expiresAt: new Date(Date.now()+3600000) } });
+    const guest = (method, path, auth = "pf_ws_test") => request(app)[method](`/api/v1/widget${path}`).set("Origin", "https://guest.example.com").set("Authorization", `Bearer ${auth}`);
+    const uploadGuest = id => guest("post", "/uploads").field("clientUploadId", id).attach("file", image, "photo.jpg");
+    const release = (id, auth) => guest("delete", `/uploads/${encodeURIComponent(id)}`, auth);
+
+    const preflight = await request(app).options("/api/v1/widget/uploads/x").set("Origin", "https://guest.example.com");
+    expect(preflight.headers["access-control-allow-methods"]).toContain("DELETE");
+    expect((await release("anything", "invalid")).status).toBe(401);
+    expect((await release("anything").set("Origin", "https://evil.example.com")).status).toBe(403);
+
+    const ids = ["one", "two", "three"];
+    const uploaded = [];
+    for (const id of ids) uploaded.push((await uploadGuest(id)).body.data.attachment.id);
+    expect((await uploadGuest("four")).body.code).toBe("ATTACHMENT_LIMIT");
+
+    // Another session can't release this one's upload; its id simply matches nothing there.
+    expect((await release("three", "other-guest")).body.data).toEqual({ released: true });
+    expect((await uploadGuest("four")).body.code).toBe("ATTACHMENT_LIMIT");
+
+    const released = await release("three");
+    expect(released.status, JSON.stringify(released.body)).toBe(200);
+    expect(released.body.data).toEqual({ released: true });
+    expect((await release("three")).status).toBe(200);
+    expect((await release("never-uploaded")).body.data).toEqual({ released: true });
+    expect((await uploadGuest("four")).status).toBe(201);
+    expect((await uploadGuest("three")).body.code).toBe("INVALID_ATTACHMENT");
+
+    const body = { title: "Guest feedback", pageUrl: "https://guest.example.com/page", context: { viewport: { width: 1000, height: 800 } }, clientMutationId: "with-released" };
+    expect((await guest("post", "/issues").send({ ...body, attachmentIds: [uploaded[2]] })).body.code).toBe("INVALID_ATTACHMENT");
+    const created = await guest("post", "/issues").send({ ...body, clientMutationId: "with-kept", attachmentIds: [uploaded[0]] });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect((await release("one")).body.code).toBe("ATTACHMENT_IN_USE");
+    expect(await prisma.attachment.count({ where: { id: uploaded[0], deletedAt: null } })).toBe(1);
+  });
 });

@@ -135,6 +135,33 @@ export async function consumeAttachments(tx, ids = [], scope, owner) {
   return rows;
 }
 
+const lockBusy = err => /55P03|could not obtain lock/i.test(`${err?.meta?.code ?? ""} ${err?.message ?? ""}`);
+
+// Releases an unused upload by the uploader's own id, so its slot frees up at
+// once. Unknown ids succeed: an upload whose answer never arrived may not exist.
+export async function releasePendingUpload(scope, clientUploadId) {
+  return prisma.$transaction(async tx => {
+    const found = await tx.attachment.findUnique({ where: { projectId_uploaderKey_clientUploadId: {
+      projectId: scope.projectId, uploaderKey: uploaderKey(scope), clientUploadId,
+    } }, select: { id: true } });
+    if (!found) return { released: true };
+    try {
+      // A finalizing upload holds this lock; never wait on its storage write.
+      await tx.$queryRaw`SELECT id FROM "Attachment" WHERE id = ${found.id}::uuid FOR UPDATE NOWAIT`;
+    } catch (err) {
+      if (lockBusy(err)) throw error(409, "UPLOAD_IN_PROGRESS", "Upload is in progress; retry shortly");
+      throw err;
+    }
+    const row = await tx.attachment.findUnique({ where: { id: found.id } });
+    if (row.issueId || row.verificationId) throw error(409, "ATTACHMENT_IN_USE", "This upload is already part of a submission");
+    // An abandoned UPLOADING intent fails finalization once marked; cleanup purges objects.
+    if (row.state === "READY" || row.state === "UPLOADING") {
+      await tx.attachment.update({ where: { id: row.id }, data: { state: "DELETING", deletedAt: new Date() } });
+    }
+    return { released: true };
+  });
+}
+
 export async function removeAttachment(projectId, number, id, actorId, role) {
   return prisma.$transaction(async tx => {
     const project = await tx.project.findUnique({ where: { id: projectId } });

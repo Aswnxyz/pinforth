@@ -194,6 +194,9 @@ export type UploadOutcome =
   /** Unknown outcome: resending the same file under the same id is safe. */
   | { status: "unavailable"; message: string };
 
+/** Long enough for 10 MB on a slow connection, short enough not to strand a report. */
+export const UPLOAD_TIMEOUT_MS = 60_000;
+
 const UPLOAD_REFUSALS: Record<string, string> = {
   INVALID_FILE: "This isn’t a JPEG, PNG or WebP image Pinforth can read.",
   PAYLOAD_TOO_LARGE: "This image is too large (up to 10 MB).",
@@ -210,10 +213,14 @@ export async function uploadImage(
   token: string,
   file: File,
   clientUploadId: string,
+  timeoutMs = UPLOAD_TIMEOUT_MS,
 ): Promise<UploadOutcome> {
   const form = new FormData();
   form.append("clientUploadId", clientUploadId);
   form.append("file", file, file.name);
+  // A stalled upload must not hold the report hostage; the same id can be resent.
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
   let res: Response_;
   try {
     const raw = await fetch(`${apiBase}/api/v1/widget/uploads`, {
@@ -221,11 +228,17 @@ export async function uploadImage(
       credentials: "omit",
       headers: { Authorization: `Bearer ${token}` },
       body: form,
+      signal: abort.signal,
     });
     const json: unknown = await raw.json().catch(() => null);
     res = { status: raw.status, body: isRecord(json) ? json : null };
   } catch {
-    return { status: "unavailable", message: NETWORK_MESSAGE };
+    return {
+      status: "unavailable",
+      message: abort.signal.aborted ? "The upload took too long. Retry it, or send the report without it." : NETWORK_MESSAGE,
+    };
+  } finally {
+    clearTimeout(timer);
   }
 
   if (res.status === 200 || res.status === 201) {
@@ -241,4 +254,36 @@ export async function uploadImage(
   }
   // 409 UPLOAD_IN_PROGRESS, 429, 503 UPLOAD_BUSY and outages: worth sending again.
   return { status: "unavailable", message: res.status === 429 ? "Too many uploads. Wait a few minutes, then retry." : messageOf(res, NETWORK_MESSAGE) };
+}
+
+export type ReleaseOutcome =
+  | { status: "released" }
+  | { status: "ended"; message: string }
+  /** Still finishing on the server, or unreachable: the slot stays held for now. */
+  | { status: "unavailable"; message: string };
+
+/**
+ * Frees a removed image's place among the three (contract attachments-v1,
+ * widget uploads). Addressed by the widget's own id, so it also works for an
+ * upload whose answer never arrived.
+ */
+export async function releaseImage(apiBase: string, token: string, clientUploadId: string): Promise<ReleaseOutcome> {
+  let res: Response_;
+  try {
+    const raw = await fetch(`${apiBase}/api/v1/widget/uploads/${encodeURIComponent(clientUploadId)}`, {
+      method: "DELETE",
+      credentials: "omit",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const json: unknown = await raw.json().catch(() => null);
+    res = { status: raw.status, body: isRecord(json) ? json : null };
+  } catch {
+    return { status: "unavailable", message: "This image couldn’t be removed. Check your connection and try again." };
+  }
+  if (res.status === 200) return { status: "released" };
+  if (res.status === 401) return { status: "ended", message: messageOf(res, "Your review session has ended.") };
+  if (res.body?.code === "UPLOAD_IN_PROGRESS") {
+    return { status: "unavailable", message: "This image is still finishing. Try removing it again in a moment." };
+  }
+  return { status: "unavailable", message: "This image couldn’t be removed. Try again." };
 }

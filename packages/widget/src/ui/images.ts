@@ -12,11 +12,19 @@ export interface ImageItem {
   preview: string;
   /** Kept for every resend of this image, so it is stored once. */
   clientUploadId: string;
-  status: "uploading" | "ready" | "failed";
+  status: "uploading" | "ready" | "removing" | "failed";
   id: string | null;
   error: string | null;
   retryable: boolean;
+  /** An upload was attempted, so the server may hold it until it is released. */
+  sent: boolean;
+  /** Removal failed: the server may still count it among the three. */
+  held: boolean;
 }
+
+/** Whether an image takes one of the three places, here or on the server. */
+export const holdsSlot = (item: ImageItem) =>
+  item.status !== "failed" || item.retryable || item.held;
 
 /** Refuses what the API certainly would, before spending an upload on it. */
 export function checkImage(file: { name: string; size: number }): string | null {
@@ -53,7 +61,7 @@ export function imageField({
     if (files.length > 0) onFiles(files);
   });
 
-  const kept = items.filter((item) => item.status !== "failed").length;
+  const kept = items.filter(holdsSlot).length;
   const list = items.length
     ? h(
         "ul",
@@ -70,7 +78,8 @@ export function imageField({
               h(
                 "span",
                 { className: item.status === "failed" ? "err" : "sub" },
-                item.status === "uploading" ? "Uploading…" : item.status === "ready" ? "Ready" : item.error ?? "Not added",
+                item.status === "uploading" ? "Uploading…" : item.status === "removing" ? "Removing…"
+                  : item.status === "ready" ? "Ready" : item.error ?? "Not added",
               ),
               h(
                 "span",
@@ -78,7 +87,7 @@ export function imageField({
                 item.status === "failed" && item.retryable
                   ? h("button", { type: "button", className: "link", disabled, onClick: () => onRetry(item.key) }, "Retry", h("span", { className: "sr" }, ` ${item.file.name}`))
                   : null,
-                item.status !== "uploading"
+                item.status !== "uploading" && item.status !== "removing"
                   ? h("button", { type: "button", className: "link", disabled, onClick: () => onRemove(item.key) }, "Remove", h("span", { className: "sr" }, ` ${item.file.name}`))
                   : null,
               ),

@@ -14,6 +14,7 @@ Let P = /organizations/:orgId/projects/:projectSlug.
 | POST | P/issues/:number/attachments | multipart file, clientUploadId | 201 new / 200 replay; data.attachment |
 | POST | P/uploads | multipart file, clientUploadId, purpose (ISSUE or VERIFICATION), optional issueNumber (required for VERIFICATION) | same |
 | POST | /widget/uploads | multipart file, clientUploadId | same; pending image |
+| DELETE | /widget/uploads/:clientUploadId | none | data.released |
 | GET | P/attachments/:id | none | data.attachment with fileUrl, thumbnailUrl, linksExpireAt |
 | DELETE | P/issues/:number/attachments/:id | none | data.deleted |
 | GET | /attachment-files/:token | signed capability | safe streamed bytes |
@@ -34,7 +35,7 @@ JPEG, PNG, WebP, PDF, MP4 and WebM only. Guests: images only. File content and f
 
 The API admits at most four concurrent multipart uploads per process (503 UPLOAD_BUSY with Retry-After on saturation).
 
-At most 10 active files per issue and 10 per verification, enforced under database locks; widget submissions at most 3. Widget JSON remains 64 KiB; binaries always use multipart uploads. Pending uploads expire after 24 hours. Rate limits apply before file processing: IP and authenticated uploader/project (guest session and review link).
+At most 10 active files per issue and 10 per verification, enforced under database locks; widget submissions at most 3. Widget JSON remains 64 KiB; binaries always use multipart uploads. Pending uploads expire after 24 hours. A guest who removes an image releases it with DELETE /widget/uploads/:clientUploadId, addressed by the widget's own upload ID so an upload whose response never arrived can also be released. It marks an unconsumed upload of the same session for deletion, freeing its place among the three at once; an unknown ID succeeds, an upload being finalized returns 409 UPLOAD_IN_PROGRESS, and one already attached to an issue returns 409 ATTACHMENT_IN_USE. A released upload cannot be attached or revived. Rate limits apply before file processing: IP and authenticated uploader/project (guest session and review link).
 
 ## Ownership, idempotency and transactions
 
@@ -44,7 +45,7 @@ clientUploadId is required, trimmed, max 128 characters. It is unique per projec
 
 ## Errors
 
-400 VALIDATION_ERROR / INVALID_MULTIPART / INVALID_FILE / INVALID_ATTACHMENT; 401 UNAUTHORIZED; 403 FORBIDDEN; 404 NOT_FOUND; 409 AUTH_ACTOR_MISMATCH / IDEMPOTENCY_KEY_REUSED / UPLOAD_IN_PROGRESS / ATTACHMENT_LIMIT / IMMUTABLE_EVIDENCE; 413 PAYLOAD_TOO_LARGE; 429 TOO_MANY_REQUESTS; 503 STORAGE_UNAVAILABLE / UPLOAD_BUSY. Existing verification and issue errors remain unchanged. Internal storage diagnostics are never returned.
+400 VALIDATION_ERROR / INVALID_MULTIPART / INVALID_FILE / INVALID_ATTACHMENT; 401 UNAUTHORIZED; 403 FORBIDDEN; 404 NOT_FOUND; 409 AUTH_ACTOR_MISMATCH / IDEMPOTENCY_KEY_REUSED / UPLOAD_IN_PROGRESS / ATTACHMENT_LIMIT / ATTACHMENT_IN_USE / IMMUTABLE_EVIDENCE; 413 PAYLOAD_TOO_LARGE; 429 TOO_MANY_REQUESTS; 503 STORAGE_UNAVAILABLE / UPLOAD_BUSY. Existing verification and issue errors remain unchanged. Internal storage diagnostics are never returned.
 
 Issue DELETE additionally returns 409 ISSUE_HAS_ATTACHMENT_HISTORY when attachments or intended uploads retain ownership/audit history. Upload retries after expiry or deletion return 400 INVALID_ATTACHMENT. Pending member uploads are capped at 30 per uploader/project and pending guest uploads at 3 per session/project, in addition to the final owner count limits. Every upload route shares a 120-request/IP/15-minute limit and a 30-request/member-or-review-link/project/15-minute limit; widget uploads also have a 15-request/session/15-minute limit.
 
