@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../src/app.js";
@@ -107,6 +108,38 @@ async function createComment(as, issuesPath, number, body = "A comment", visibil
 async function getTimeline(as, issuesPath, number, query = "") {
   return as("get", `${issuesPath}/${number}/timeline${query}`);
 }
+
+async function createGuestLink(projectId, reviewRoundId) {
+  if (!reviewRoundId) {
+    const environment = await prisma.environment.create({
+      data: { projectId, name: "Staging", slug: "staging", url: "https://staging.example.com" },
+    });
+    const round = await prisma.reviewRound.create({
+      data: { projectId, environmentId: environment.id, name: "Client review" },
+    });
+    reviewRoundId = round.id;
+  }
+
+  return prisma.guestAccessLink.create({
+    data: {
+      reviewRoundId,
+      tokenHash: randomUUID().replaceAll("-", "").repeat(2),
+      reviewerName: "Alice Client",
+      reviewerEmail: "alice@example.com",
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+}
+
+const guestReplyData = (issue, link) => ({
+  issueId: issue.id,
+  authorKind: "GUEST",
+  guestLinkId: link.id,
+  guestName: link.reviewerName,
+  guestEmail: link.reviewerEmail,
+  clientMutationId: "reply-1",
+  body: "It also happens on iPad.",
+});
 
 const FAIL_TRIGGER = "test_fail_activity";
 
@@ -352,6 +385,7 @@ describe("POST issue comments", () => {
     expect(res.body.data.comment).toMatchObject({
       issueId: issue.id,
       author: { id: t.member.userId, name: "member" },
+      guest: null,
       body: "The login button is not working on Safari.",
       visibility: "PUBLIC",
       editedAt: null,
@@ -398,6 +432,12 @@ describe("POST issue comments", () => {
       .as("post", `${t.issuesPath}/${issue.number}/comments`)
       .send({ body: "Hello", authorId: t.outsider.userId });
     expect(forgedAuthor.status).toBe(400);
+
+    const forgedGuest = await t.owner
+      .as("post", `${t.issuesPath}/${issue.number}/comments`)
+      .send({ body: "Hello", authorKind: "GUEST", guestName: "Alice" });
+    expect(forgedGuest.status).toBe(400);
+    expect(forgedGuest.body.code).toBe("VALIDATION_ERROR");
   });
 
   it("rejects empty, whitespace-only, and over-length bodies", async () => {
@@ -931,6 +971,140 @@ describe("Issue list commentsCount", () => {
     expect(JSON.stringify(list.body)).not.toContain("SECRET INTERNAL TEXT");
     expect(JSON.stringify(detail.body)).not.toContain("SECRET INTERNAL TEXT");
     expect(list.body.data.issues[0].commentsCount).toBe(1);
+  });
+});
+
+describe("Guest reply authorship", () => {
+  it("keeps the guest snapshot and distinguishes a deleted member after both references are removed", async () => {
+    const t = await setupTeam();
+    const issue = await createIssue(t.owner.as, t.issuesPath);
+    const link = await createGuestLink(t.project.id);
+    const reply = await prisma.issueComment.create({ data: guestReplyData(issue, link) });
+    const memberComment = await createComment(t.member.as, t.issuesPath, issue.number);
+    expect(memberComment.status).toBe(201);
+    const memberCommentId = memberComment.body.data.comment.id;
+
+    const guestEntry = {
+      id: reply.id,
+      type: "COMMENT",
+      issueId: issue.id,
+      author: null,
+      guest: { name: "Alice Client", email: "alice@example.com" },
+      body: reply.body,
+      visibility: "PUBLIC",
+      createdAt: reply.createdAt.toISOString(),
+      editedAt: null,
+      deletedAt: null,
+    };
+
+    const before = await getTimeline(t.member.as, t.issuesPath, issue.number);
+    expect(before.status).toBe(200);
+    expect(before.body.data.timeline.find(({ id }) => id === reply.id)).toEqual(guestEntry);
+
+    await prisma.guestAccessLink.delete({ where: { id: link.id } });
+    await prisma.user.delete({ where: { id: t.member.userId } });
+
+    const after = await getTimeline(t.owner.as, t.issuesPath, issue.number);
+    expect(after.status).toBe(200);
+    expect(after.body.data.timeline.find(({ id }) => id === reply.id)).toEqual(guestEntry);
+    expect(after.body.data.timeline.find(({ id }) => id === memberCommentId)).toMatchObject({
+      author: null, guest: null, body: "A comment",
+    });
+    const detail = await t.owner.as("get", `${t.issuesPath}/${issue.number}`);
+    expect(detail.body.data.issue.commentsCount).toBe(2);
+    const stored = await prisma.issueComment.findUniqueOrThrow({ where: { id: reply.id } });
+    expect(stored).toMatchObject({ authorKind: "GUEST", guestLinkId: null });
+  });
+
+  it("rejects guest edits and deletes for every member role, even for an anonymous guest", async () => {
+    const t = await setupTeam();
+    const issue = await createIssue(t.owner.as, t.issuesPath);
+    const link = await createGuestLink(t.project.id);
+    const reply = await prisma.issueComment.create({
+      data: { ...guestReplyData(issue, link), guestName: null, guestEmail: null },
+    });
+    const path = `${t.issuesPath}/${issue.number}/comments/${reply.id}`;
+
+    for (const actor of [t.owner, t.admin, t.member]) {
+      const edit = await actor.as("patch", path).send({ body: "Replacement" });
+      expect(edit.status).toBe(403);
+      expect(edit.body.code).toBe("FORBIDDEN");
+      const remove = await actor.as("delete", path);
+      expect(remove.status).toBe(403);
+      expect(remove.body.code).toBe("FORBIDDEN");
+    }
+
+    const timeline = await getTimeline(t.owner.as, t.issuesPath, issue.number);
+    expect(timeline.body.data.timeline.find(({ id }) => id === reply.id)).toMatchObject({
+      author: null,
+      guest: { name: null, email: null },
+      body: reply.body,
+      editedAt: null,
+      deletedAt: null,
+    });
+  });
+
+  it("enforces the guest author and visibility check in PostgreSQL", async () => {
+    const t = await setupTeam();
+    const issue = await createIssue(t.owner.as, t.issuesPath);
+    const link = await createGuestLink(t.project.id);
+    const data = guestReplyData(issue, link);
+
+    await expect(prisma.issueComment.create({ data: { ...data, visibility: "INTERNAL" } }))
+      .rejects.toThrow("IssueComment_guest_author_check");
+    await expect(prisma.issueComment.create({ data: { ...data, authorId: t.member.userId } }))
+      .rejects.toThrow("IssueComment_guest_author_check");
+    await expect(prisma.issueComment.count({ where: { issueId: issue.id } })).resolves.toBe(0);
+  });
+
+  it("allows one row per link and mutation ID across issues, including concurrent inserts", async () => {
+    const t = await setupTeam();
+    const issue = await createIssue(t.owner.as, t.issuesPath);
+    const otherIssue = await createIssue(t.owner.as, t.issuesPath);
+    const link = await createGuestLink(t.project.id);
+    const otherLink = await createGuestLink(t.project.id, link.reviewRoundId);
+    const outcomes = await Promise.allSettled([
+      prisma.issueComment.create({ data: guestReplyData(issue, link) }),
+      prisma.issueComment.create({ data: guestReplyData(otherIssue, link) }),
+    ]);
+    expect(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.find(({ status }) => status === "rejected")?.reason).toMatchObject({
+      code: "P2002",
+    });
+    await expect(prisma.issueComment.count({ where: { guestLinkId: link.id } })).resolves.toBe(1);
+    await expect(prisma.issueComment.create({ data: guestReplyData(issue, otherLink) }))
+      .resolves.toMatchObject({ guestLinkId: otherLink.id });
+  });
+
+  it("keeps guest replies within the issue's project and organization", async () => {
+    const t = await setupTeam();
+    const issue = await createIssue(t.owner.as, t.issuesPath);
+    const link = await createGuestLink(t.project.id);
+    const reply = await prisma.issueComment.create({ data: guestReplyData(issue, link) });
+    const project = await t.owner.as("post", `/organizations/${t.orgId}/projects`)
+      .send({ name: "Second Website" });
+    expect(project.status).toBe(201);
+    const otherPath = `/organizations/${t.orgId}/projects/${project.body.data.project.slug}/issues`;
+    const otherIssue = await createIssue(t.owner.as, otherPath);
+    expect(otherIssue.number).toBe(issue.number);
+    const rivalIssue = await createIssue(t.outsider.as, t.otherIssuesPath);
+
+    for (const [actor, path, number] of [
+      [t.owner, otherPath, otherIssue.number],
+      [t.outsider, t.otherIssuesPath, rivalIssue.number],
+    ]) {
+      const timeline = await getTimeline(actor.as, path, number);
+      expect(timeline.status).toBe(200);
+      expect(timeline.body.data.timeline).not.toContainEqual(expect.objectContaining({ id: reply.id }));
+      const commentPath = `${path}/${number}/comments/${reply.id}`;
+      const edit = await actor.as("patch", commentPath).send({ body: "Out of scope" });
+      expect(edit.status).toBe(404);
+      const remove = await actor.as("delete", commentPath);
+      expect(remove.status).toBe(404);
+    }
+
+    const crossTenant = await getTimeline(t.outsider.as, t.issuesPath, issue.number);
+    expect(crossTenant.status).toBe(404);
   });
 });
 

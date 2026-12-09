@@ -38,6 +38,7 @@ const plainComment = (over: Partial<IssueComment> = {}): IssueComment => ({
   id: "c-1",
   issueId: "issue-1",
   author: { id: ME, name: "Priya" },
+  guest: null,
   body: "Broken on Safari.",
   visibility: "PUBLIC",
   createdAt: "2026-11-16T09:20:00.000Z",
