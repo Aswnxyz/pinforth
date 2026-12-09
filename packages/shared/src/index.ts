@@ -9,3 +9,5 @@ export * from "./verification.js";
 export * from "./approvals.js";
 
 export * from "./attachments.js";
+export * from "./ai-assist.js";
+export * from "./agent-access.js";
