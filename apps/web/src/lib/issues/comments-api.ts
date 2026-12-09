@@ -1,9 +1,12 @@
 import { apiFetch, type ApiResult } from "@/lib/auth/api";
+import type { IssueComment } from "@pinforth/shared";
 import type { IssueApiOutcome } from "./api";
+
+export type { IssueComment };
 
 /**
  * Comments and the activity timeline of one issue.
- * Mirrors docs/contracts/issue-comments-timeline-v1.md.
+ * Mirrors the issue timeline and client progress API contracts.
  */
 
 export const COMMENT_VISIBILITIES = ["PUBLIC", "INTERNAL"] as const;
@@ -12,18 +15,6 @@ export type CommentVisibility = (typeof COMMENT_VISIBILITIES)[number];
 export interface TimelineActor {
   id: string;
   name: string | null;
-}
-
-export interface IssueComment {
-  id: string;
-  issueId: string;
-  author: TimelineActor | null;
-  /** Null once deleted: the entry stays as a tombstone. */
-  body: string | null;
-  visibility: CommentVisibility;
-  createdAt: string;
-  editedAt: string | null;
-  deletedAt: string | null;
 }
 
 export interface CommentEntry extends IssueComment {
@@ -69,6 +60,13 @@ export function isComment(value: unknown): value is IssueComment {
     isString(value.id) &&
     isString(value.issueId) &&
     (value.author === null || isActor(value.author)) &&
+    (value.guest === null || (
+      value.author === null &&
+      value.visibility === "PUBLIC" &&
+      isRecord(value.guest) &&
+      isNullableString(value.guest.name) &&
+      isNullableString(value.guest.email)
+    )) &&
     isNullableString(value.body) &&
     (COMMENT_VISIBILITIES as readonly unknown[]).includes(value.visibility) &&
     isString(value.createdAt) &&
@@ -76,6 +74,10 @@ export function isComment(value: unknown): value is IssueComment {
     isNullableString(value.deletedAt)
   );
 }
+
+// API versions predating guest replies omitted this field on member comments.
+const normalizeComment = (value: unknown): unknown =>
+  isRecord(value) && !("guest" in value) ? { ...value, guest: null } : value;
 
 function isEntry(value: unknown): value is TimelineEntry {
   if (!isRecord(value)) return false;
@@ -90,14 +92,18 @@ function isEntry(value: unknown): value is TimelineEntry {
 }
 
 function toPage(data: unknown): TimelinePage | null {
-  if (!isRecord(data) || !Array.isArray(data.timeline) || !data.timeline.every(isEntry)) return null;
+  if (!isRecord(data) || !Array.isArray(data.timeline)) return null;
+  const entries = data.timeline.map((entry: unknown) =>
+    isRecord(entry) && entry.type === "COMMENT" ? normalizeComment(entry) : entry,
+  );
+  if (!entries.every(isEntry)) return null;
   const pagination = data.pagination;
   if (!isRecord(pagination) || typeof pagination.hasMore !== "boolean") return null;
   if (!isNullableString(pagination.nextCursor)) return null;
   // A "more" page without a cursor could never be fetched.
   if (pagination.hasMore && !pagination.nextCursor) return null;
   return {
-    entries: data.timeline,
+    entries,
     nextCursor: pagination.nextCursor as string | null,
     hasMore: pagination.hasMore,
   };
@@ -123,8 +129,10 @@ function mapOutcome<Data>(res: ApiResult<unknown>, read: (data: unknown) => Data
   return { status: "rejected", message: bodyMessage(res.details) ?? res.message };
 }
 
-const readComment = (data: unknown) =>
-  isRecord(data) && isComment(data.comment) ? data.comment : null;
+function readComment(data: unknown): IssueComment | null {
+  const comment = isRecord(data) ? normalizeComment(data.comment) : null;
+  return isComment(comment) ? comment : null;
+}
 
 const issuePath = (orgId: string, projectSlug: string, number: number) =>
   `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(projectSlug)}/issues/${number}`;
