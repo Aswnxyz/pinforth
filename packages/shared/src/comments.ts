@@ -56,6 +56,8 @@ export interface IssueComment {
   id: string;
   issueId: string;
   author: TimelineActor | null;
+  /** Present on guest replies even when both reviewer fields are null. */
+  guest: { name: string | null; email: string | null } | null;
   /** Null once the comment is soft-deleted. */
   body: string | null;
   visibility: CommentVisibility;

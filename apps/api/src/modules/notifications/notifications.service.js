@@ -1,7 +1,8 @@
 import { env } from "../../config/env.js";
 import { NotificationKind } from "../../generated/prisma/index.js";
-import { renderEmail, sendMail } from "../../lib/mailer.js";
+import { MAIL_SEND_TIMEOUT_SECONDS, renderEmail, sendMail, sendMailWithDeadline, trackPendingMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
+import { notificationHandlers, withoutCapabilities } from "./notification-handlers.js";
 import {
   claimFeedbackBatch,
   claimIndividual,
@@ -14,7 +15,6 @@ import {
 
 export { enqueueNotifications } from "./notification-queue.repository.js";
 
-const SEND_TIMEOUT_SECONDS = 10;
 const RETRY_MINUTES = [1, 5, 15, 60];
 const SMTP_ERROR_NAMES = new Set(["Error", "TypeError", "TimeoutError", "AbortError"]);
 const SMTP_ERROR_CODES = new Set([
@@ -26,24 +26,6 @@ const FEEDBACK = NotificationKind.GUEST_FEEDBACK;
 function transportError(error) {
   const name = SMTP_ERROR_NAMES.has(error?.name) ? error.name : "TransportError";
   return SMTP_ERROR_CODES.has(error?.code) ? `${name}:${error.code}` : name;
-}
-
-async function sendWithinDeadline(send, message) {
-  const controller = new AbortController();
-  let timer;
-  const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const error = Object.assign(new Error(), { name: "TimeoutError", code: "ETIMEDOUT" });
-      reject(error);
-      controller.abort(error);
-    }, SEND_TIMEOUT_SECONDS * 1000);
-  });
-
-  try {
-    await Promise.race([send(message, { signal: controller.signal }), deadline]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function recipientSkipReason(recipient, membershipIds, organizationId) {
@@ -87,7 +69,7 @@ async function prepareClaim(rows, handler, skips) {
   }
   if (!entries.length) return null;
 
-  const { subject, paragraphs, action } = await handler.render({
+  const { subject, paragraphs, action, links } = await handler.render({
     recipient: { id: recipientUserId, name: recipient.name },
     entries,
   });
@@ -96,9 +78,11 @@ async function prepareClaim(rows, handler, skips) {
     to: recipient.email,
     subject,
     ...renderEmail({
-      greetingName: recipient.name,
-      paragraphs: [...paragraphs, `Manage email notifications: ${manageUrl}`],
+      greetingName: recipient.name ? withoutCapabilities(recipient.name) : undefined,
+      paragraphs,
       action,
+      links,
+      footer: `Manage email notifications: ${manageUrl}`,
     }),
   };
 }
@@ -114,7 +98,7 @@ function compareRows(a, b) {
   return a.createdAt - b.createdAt || a.id.localeCompare(b.id);
 }
 
-// BE-5 registers handlers by kind. A handler loads current subjects within
+// A handler loads current subjects within
 // each row's organization and renders one message for the surviving entries.
 // The sweep leaves unregistered kinds queued until their handlers are wired.
 export function createNotificationQueue({ handlers = {}, send = sendMail } = {}) {
@@ -131,9 +115,9 @@ export function createNotificationQueue({ handlers = {}, send = sendMail } = {})
     }
 
     if (message) {
-      if (!await hasSendTime(rows, SEND_TIMEOUT_SECONDS)) return;
+      if (!await hasSendTime(rows, MAIL_SEND_TIMEOUT_SECONDS)) return;
       try {
-        await sendWithinDeadline(send, message);
+        await sendMailWithDeadline(message, send);
       } catch (error) {
         lastError = transportError(error);
       }
@@ -200,5 +184,9 @@ export function createNotificationQueue({ handlers = {}, send = sendMail } = {})
   };
 }
 
-// The scheduler and future post-commit trigger integrations share this queue.
-export const notificationQueue = createNotificationQueue();
+// Scheduled sweeps and post-commit dispatch use the same handlers.
+export const notificationQueue = createNotificationQueue({ handlers: notificationHandlers });
+
+export function dispatchNotificationAfterCommit(event) {
+  trackPendingMail(notificationQueue.dispatchAfterCommit(event));
+}

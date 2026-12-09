@@ -83,6 +83,11 @@ enum CommentVisibility {
   INTERNAL
 }
 
+enum CommentAuthorKind {
+  MEMBER
+  GUEST
+}
+
 enum NotificationKind {
   APPROVAL_DECIDED
   GUEST_FEEDBACK
@@ -201,6 +206,7 @@ model Organization {
   projects    Project[]
   invitations Invitation[]
   notifications Notification[]
+  approvalLinkEmailAttempts ApprovalLinkEmailAttempt[]
 }
 
 // The subject is resolved by kind at send time and may already be deleted.
@@ -360,6 +366,7 @@ model GuestAccessLink {
   handoffCodes GuestHandoffCode[]
   sessions     GuestSession[]
   issues       Issue[]
+  comments     IssueComment[]
 
   @@index([reviewRoundId])
 }
@@ -445,23 +452,30 @@ model Issue {
   @@unique([guestLinkId, clientMutationId])
 }
 
-// A member conversation entry on an issue. Deletion is soft: the row and body
-// stay for audit, but deleted bodies are never serialized.
-// authorId is nullable so guest authorship can be added later via a guest link.
+// Member comments can be soft-deleted. Guest replies keep their identity
+// snapshot after link deletion. The guest author/visibility check lives in SQL.
 model IssueComment {
-  id         String            @id @default(uuid()) @db.Uuid
-  issueId    String            @db.Uuid
-  authorId   String?           @db.Uuid
-  body       String            @db.Text
-  visibility CommentVisibility @default(PUBLIC)
-  createdAt  DateTime          @default(now()) @db.Timestamptz(3)
-  editedAt   DateTime?         @db.Timestamptz(3)
-  deletedAt  DateTime?         @db.Timestamptz(3)
+  id               String            @id @default(uuid()) @db.Uuid
+  issueId          String            @db.Uuid
+  authorKind       CommentAuthorKind @default(MEMBER)
+  authorId         String?           @db.Uuid
+  guestLinkId      String?           @db.Uuid
+  guestName        String?           @db.VarChar(160)
+  guestEmail       String?           @db.VarChar(320)
+  clientMutationId String?           @db.VarChar(128)
+  body             String            @db.Text
+  visibility       CommentVisibility @default(PUBLIC)
+  createdAt        DateTime          @default(now()) @db.Timestamptz(3)
+  editedAt         DateTime?         @db.Timestamptz(3)
+  deletedAt        DateTime?         @db.Timestamptz(3)
 
-  issue  Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
-  author User? @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  issue     Issue            @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  author    User?            @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  guestLink GuestAccessLink? @relation(fields: [guestLinkId], references: [id], onDelete: SetNull)
 
+  @@unique([guestLinkId, clientMutationId])
   @@index([issueId, createdAt])
+  @@index([issueId, visibility, createdAt])
   @@index([authorId])
 }
 
@@ -598,6 +612,7 @@ model ApprovalRequest {
   supersedesRequest   ApprovalRequest?       @relation("ApprovalReplacement")
   decision            ApprovalDecision?
   linkRotations       ApprovalLinkRotation[]
+  linkEmailAttempts   ApprovalLinkEmailAttempt[]
 
   // The partial unique index on OPEN environment requests lives in SQL.
   @@unique([projectId, createdById, clientMutationId])
@@ -633,6 +648,20 @@ model ApprovalLinkRotation {
   rotatedBy       User?           @relation(fields: [rotatedById], references: [id], onDelete: SetNull)
 
   @@index([approvalRequestId, createdAt, id])
+}
+
+// A reserved direct email attempt, without the link or message contents.
+model ApprovalLinkEmailAttempt {
+  id                String   @id @default(uuid()) @db.Uuid
+  approvalRequestId String   @db.Uuid
+  organizationId    String   @db.Uuid
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Cascade)
+  organization    Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([approvalRequestId])
+  @@index([organizationId, createdAt])
 }
 
 // Durable upload intent, ownership record and deletion retry queue.

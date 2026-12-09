@@ -3,6 +3,7 @@ import {
   createComment,
   deleteComment,
   editComment,
+  isComment,
   listTimeline,
   type ActivityEntry,
   type CommentEntry,
@@ -38,6 +39,7 @@ const plainComment = (over: Partial<IssueComment> = {}): IssueComment => ({
   id: "c-1",
   issueId: "issue-1",
   author: { id: ME, name: "Priya" },
+  guest: null,
   body: "Broken on Safari.",
   visibility: "PUBLIC",
   createdAt: "2026-11-16T09:20:00.000Z",
@@ -93,6 +95,31 @@ describe("timeline client", () => {
     expect((await listTimeline(ORG_ID, "site", 7, null)).status).toBe("success");
   });
 
+  it("reads guest replies alongside member comments, including older responses without guest", async () => {
+    const guestReply = comment({ id: "guest", author: null, guest: { name: "Alice", email: "alice@example.com" } });
+    const anonymousReply = comment({ id: "anonymous", author: null, guest: { name: null, email: null } });
+    const deletedMember = comment({ id: "former-member", author: null });
+    stubFetch({
+      success: true,
+      data: {
+        timeline: [{ ...deletedMember, guest: undefined }, guestReply, anonymousReply],
+        pagination: { limit: 100, nextCursor: null, hasMore: false },
+      },
+    });
+    expect(await listTimeline(ORG_ID, "site", 7, null)).toEqual({
+      status: "success",
+      data: { entries: [deletedMember, guestReply, anonymousReply], nextCursor: null, hasMore: false },
+    });
+  });
+
+  it("rejects malformed guest identity and guest replies with member authors or internal visibility", () => {
+    const guestReply = plainComment({ author: null, guest: { name: "Alice", email: null } });
+    expect(isComment({ ...guestReply, guest: { name: "Alice" } })).toBe(false);
+    expect(isComment({ ...guestReply, guest: { name: null, email: 42 } })).toBe(false);
+    expect(isComment({ ...guestReply, author: { id: ME, name: "Priya" } })).toBe(false);
+    expect(isComment({ ...guestReply, visibility: "INTERNAL" })).toBe(false);
+  });
+
   it("treats a malformed page as unavailable", async () => {
     stubFetch({
       success: true,
@@ -110,8 +137,8 @@ describe("timeline client", () => {
     expect(await createComment(ORG_ID, "site", 7, { body: "Hi", visibility: "INTERNAL" })).toEqual({ status: "success", data: plain });
     expect(calls[0]).toMatchObject({ url: expect.stringContaining(`${BASE}/comments`), init: { method: "POST", body: '{"body":"Hi","visibility":"INTERNAL"}' } });
 
-    calls = stubFetch({ success: true, data: { comment: plain } });
-    await editComment(ORG_ID, "site", 7, "c-1", "Edited");
+    calls = stubFetch({ success: true, data: { comment: { ...plain, guest: undefined } } });
+    expect(await editComment(ORG_ID, "site", 7, "c-1", "Edited")).toEqual({ status: "success", data: plain });
     expect(calls[0]).toMatchObject({ url: expect.stringContaining(`${BASE}/comments/c-1`), init: { method: "PATCH", body: '{"body":"Edited"}' } });
 
     stubFetch({ success: true, data: { deleted: true, commentId: "c-1" } });

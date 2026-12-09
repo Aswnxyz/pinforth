@@ -1,9 +1,11 @@
 import { prisma } from "../src/lib/prisma.js";
+import { waitForPendingMail } from "../src/lib/mailer.js";
 import { assertTestDatabase } from "./database-url.js";
 
 // Empties every application table between tests. Leaves migration history intact.
 export async function resetDatabase() {
   assertTestDatabase(process.env.DATABASE_URL ?? "");
+  await waitForPendingMail();
 
   const tables = await prisma.$queryRaw`
     SELECT tablename FROM pg_tables

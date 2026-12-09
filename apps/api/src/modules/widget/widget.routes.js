@@ -1,9 +1,12 @@
 import { Router, json } from "express";
-import { createWidgetIssueSchema, widgetExchangeSchema } from "@pinforth/shared";
+import {
+  clientReportQuerySchema, clientReportsQuerySchema, createClientReplySchema,
+  createWidgetIssueSchema, uploadFieldsSchema, widgetExchangeSchema,
+} from "@pinforth/shared";
 import { notFound, unauthorized } from "../../lib/errors.js";
 import { clientIp, limiter } from "../auth/rate-limit.js";
 import { authenticateWidgetSession, createWidgetIssue, exchangeWidgetHandoff } from "./widget.service.js";
-import { uploadFieldsSchema } from "@pinforth/shared";
+import { createWidgetReply, getWidgetReport, listWidgetReports } from "./widget-reports.service.js";
 import { z } from "zod";
 import { readMultipart, processFile } from "../attachments/files.js";
 import { releasePendingUpload, uploadAttachment } from "../attachments/attachments.service.js";
@@ -20,7 +23,7 @@ router.use((req, res, next) => {
   }
 
   if (req.method === "OPTIONS") {
-    res.setHeader("Access-Control-Allow-Methods", "POST, DELETE, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
       "Content-Type, Authorization, X-Idempotency-Key"
@@ -30,6 +33,12 @@ router.use((req, res, next) => {
     return;
   }
 
+  next();
+});
+
+router.use("/reports", (_req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  res.locals.sensitiveWidgetReport = true;
   next();
 });
 
@@ -56,6 +65,37 @@ function getBearerToken(req) {
   return authHeader.slice(7).trim();
 }
 
+const reportWindow = 15 * 60 * 1000;
+const reportIpLimit = limiter({ windowMs: reportWindow, limit: 300, keyGenerator: clientIp });
+const replyIpLimit = limiter({ windowMs: reportWindow, limit: 60, keyGenerator: clientIp });
+const reportGuestKey = req => req.widgetSession.guestLinkId;
+const reportLinkLimit = limiter({ windowMs: reportWindow, limit: 150, keyGenerator: reportGuestKey });
+const replyLinkLimit = limiter({ windowMs: reportWindow, limit: 20, keyGenerator: reportGuestKey });
+const reportNumber = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().min(1).max(2147483647));
+
+async function requireWidgetSession(req, _res, next) {
+  req.widgetSession = await authenticateWidgetSession(getBearerToken(req), req.get("origin"));
+  next();
+}
+
+router.get("/reports", reportIpLimit, requireWidgetSession, reportLinkLimit, async (req, res) => {
+  const data = await listWidgetReports(req.widgetSession, clientReportsQuerySchema.parse(req.query));
+  res.json({ success: true, data });
+});
+
+router.get("/reports/:number", reportIpLimit, requireWidgetSession, reportLinkLimit, async (req, res) => {
+  const number = reportNumber.parse(req.params.number);
+  const data = await getWidgetReport(req.widgetSession, number, clientReportQuerySchema.parse(req.query));
+  res.json({ success: true, data });
+});
+
+router.post("/reports/:number/comments", replyIpLimit, requireWidgetSession, replyLinkLimit, async (req, res) => {
+  const number = reportNumber.parse(req.params.number);
+  const input = createClientReplySchema.parse(req.body);
+  const { created, comment } = await createWidgetReply(getBearerToken(req), req.get("origin"), number, input);
+  res.status(created ? 201 : 200).json({ success: true, data: { comment } });
+});
+
 router.post("/sessions/exchange", widgetExchangeLimiter, async (req, res) => {
   const input = widgetExchangeSchema.parse(req.body);
   const origin = req.get("origin");
@@ -70,10 +110,7 @@ router.post("/sessions/exchange", widgetExchangeLimiter, async (req, res) => {
   res.status(200).json({ success: true, data });
 });
 
-router.post("/uploads", uploadIpLimiter, async (req, _res, next) => {
-  req.widgetSession = await authenticateWidgetSession(getBearerToken(req), req.get("origin"));
-  next();
-}, uploadIdentityLimiter, uploadGuestSessionLimiter, uploadCapacity(async (req, res) => {
+router.post("/uploads", uploadIpLimiter, requireWidgetSession, uploadIdentityLimiter, uploadGuestSessionLimiter, uploadCapacity(async (req, res) => {
   const input = await readMultipart(req, true);
   z.object({ clientUploadId: z.string() }).strict().parse(input.fields);
   const fields = uploadFieldsSchema.parse({ ...input.fields, purpose: "ISSUE" });
@@ -89,10 +126,7 @@ router.post("/uploads", uploadIpLimiter, async (req, _res, next) => {
 
 // Frees a removed image's slot; addressed by the widget's own id, which it has
 // even when the upload's answer never arrived.
-router.delete("/uploads/:clientUploadId", uploadIpLimiter, async (req, _res, next) => {
-  req.widgetSession = await authenticateWidgetSession(getBearerToken(req), req.get("origin"));
-  next();
-}, uploadGuestSessionLimiter, async (req, res) => {
+router.delete("/uploads/:clientUploadId", uploadIpLimiter, requireWidgetSession, uploadGuestSessionLimiter, async (req, res) => {
   const clientUploadId = z.string().trim().min(1).max(128).parse(req.params.clientUploadId);
   const session = req.widgetSession;
   const data = await releasePendingUpload({ projectId: session.guestLink.reviewRound.projectId, guestSessionId: session.id }, clientUploadId);

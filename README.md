@@ -71,11 +71,12 @@ The key focus is not just reporting bugs, but ensuring that reported issues are 
 - Files live in a private S3-compatible bucket (MinIO locally, R2 in production). Images are re-encoded without metadata and get thumbnails; downloads use five-minute signed links.
 - Files are visible to the team only and never appear in client approval screens.
 
-## Planned Roadmap
-
 ### Client Progress & Notifications
-- A view where clients follow what happened to the feedback they sent, including public comments.
-- Notifications for the team when a client approves, requests changes or sends feedback.
+- The widget API lets a reviewer list their own reports, see public comments and post a reply during an active review. The widget report screens are pending.
+- The team timeline API returns guest replies with a reviewer identity snapshot. Every team role is barred from editing or deleting them. The frontend Client badge and action visibility are pending.
+- Team emails cover approval decisions, feedback batches and guest replies. Account notification settings and optional approval-link delivery are available through the API. Their frontend controls are pending.
+
+## Planned Roadmap
 
 ### AI-Assisted Workflows
 - Clarify unstructured client feedback into reproducible issues and acceptance criteria.
@@ -317,6 +318,7 @@ This builds the shared package and starts the frontend and backend concurrently.
 | `pnpm db:psql` | Open a `psql` shell in the database container |
 | `pnpm db:reset` | Reset PostgreSQL container volume and start fresh |
 | `pnpm mail:up` / `pnpm mail:down` | Start / stop local Mailpit SMTP server |
+| `pnpm --filter @pinforth/api notifications:send` | Send due team notifications and remove terminal queue rows older than 30 days |
 
 When running individual applications, build the shared package first. Changes to shared package source may require rebuilding it during development.
 
@@ -428,6 +430,12 @@ pnpm mail:down
 
 Tests don't use SMTP; they capture messages in memory.
 
+In production, set `APP_URL` to the public dashboard HTTPS origin, configure `MAIL_FROM` and a real SMTP server using `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, and credentials when needed. Give the scheduled worker the same production environment as the API. Run `pnpm --filter @pinforth/api notifications:send` every five minutes alongside `attachments:cleanup`. A non-zero worker exit indicates a send or sweep failure.
+
+- A first approval decision notifies the request creator if still a member, plus owners and admins. A widget report notifies the round creator, falling back to owners and admins. A guest reply notifies the assignee, then the round creator, then owners and admins.
+- Feedback batches per recipient and round wait for two minutes of quiet or 15 minutes from the oldest fresh report. Individual sends run after commit and are recovered by the sweep if needed. The queue retries after 1, 5, 15 and 60 minutes and marks a fifth failure terminal. SMTP delivery is at least once because a message can be accepted before the send acknowledgement reaches the database.
+- Before deploying Phase 7, run `pnpm --filter @pinforth/api exec prisma migrate deploy` against the intended production database and regenerate Prisma through the build. Apply `20261209000000_guest_comment_authorship`, `20261209010000_notification_queue`, and `20261209020000_approval_link_email_attempts` in order. Start the scheduler with the deployment.
+
 ## API Reference
 
 ### Authentication API
@@ -537,6 +545,15 @@ Base path: `/api/v1/widget`. CORS-enabled endpoints called by the embedded feedb
 | `POST /uploads` | Bearer session token | Multipart `file` and `clientUploadId`. Holds one guest image for the next report; at most three per session |
 | `DELETE /uploads/:clientUploadId` | Bearer session token | Releases a held image the guest removed, by the widget's own upload ID |
 | `POST /issues` | Bearer session token | Submit contextual feedback issue from staging website. Body: `{ title, description?, type?, priority?, pageUrl, context, clientMutationId, attachmentIds? }` |
+| `GET /reports?limit&cursor` | Bearer session token | The reviewer's reports newest first, with progress counts and pagination |
+| `GET /reports/:number?limit&cursor` | Bearer session token | A report and its visible public comments, oldest first |
+| `POST /reports/:number/comments` | Bearer session token | Post `{ body, clientMutationId }` (201), replay the original reply (200), or reject conflicting reuse (409) |
+
+Report access is restricted to the guest link and active review round. Report responses exclude internal descriptions, notes, files and verification evidence. See the [client progress contract](docs/contracts/client-progress-v1.md).
+
+### Notification Settings API
+
+Base path `/api/v1/account/notification-settings`. Both routes use the cookie session. `GET` returns `{ settings }` with all three kinds enabled by default. `PATCH` updates selected kinds for the signed-in user and requires `X-Pinforth-Expected-Actor`. A verified email is unnecessary to change preferences. Changes also apply to queue rows awaiting delivery. See the [notifications contract](docs/contracts/notifications-v1.md).
 
 ### Issues API
 
@@ -550,7 +567,7 @@ Base path: `/api/v1/organizations/:orgId/projects/:projectSlug/issues`. Every ro
 | `PATCH /:number` | member | `{ issue: IssueDetail }` (200) | Update issue. Body: `{ title?, description?, type?, priority?, status?, assigneeId?, environmentId? }` |
 | `DELETE /:number` | `OWNER`, `ADMIN` | `{ deleted: true, number }` (200) | Delete issue. Numbers are never reused. Issues with fix or file history can't be deleted |
 | `GET /:number/timeline` | member | comments and activity (200) | Comments, internal notes and change history, cursor-paginated |
-| `POST /:number/comments` | member | comment (201) | Add a public comment or internal note; `PATCH` and `DELETE /:number/comments/:commentId` edit or remove it |
+| `POST /:number/comments` | member | comment (201) | Add a public comment or internal note. Member comment edit and delete rules still apply. Guest replies are immutable for every role |
 | `POST /:number/fixes` | member (verified email) | fix and issue (201) | Submit a fix against a deployment. See [verification contract](docs/contracts/verification-v1.md) |
 | `POST /:number/verifications` | member (verified email) | verification and issue (201) | Record a pass or fail, with optional `evidenceIds` |
 | `GET /:number/attempts` | member | attempts (200) | Every fix and its test, newest first |
@@ -576,6 +593,8 @@ Team routes live under `/api/v1/organizations/:orgId/projects/:projectSlug`; cha
 | `GET /api/v1/organizations/:orgId/approval-count` | member | Open requests across the workspace |
 | `GET /api/v1/approvals/current` | approval Bearer token | The client's frozen copy and decision |
 | `POST /api/v1/approvals/current/decision` | approval Bearer token | Approve or request changes, confirmed by name and email |
+
+Create and replace-link accept optional `emailLink: true` to send the new link directly to the designated approver. Both return the one-time `link` and a `linkEmail` result of `SENT`, `FAILED`, `RATE_LIMITED` or `null`. Identical create replays return both fields as null. Delivery is capped at three attempts per approval request and twenty per organization in a rolling hour. The link remains available to copy if email fails or is rate-limited.
 
 ### Attachments API
 

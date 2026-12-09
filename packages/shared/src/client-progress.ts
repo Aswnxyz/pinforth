@@ -105,3 +105,53 @@ export interface ClientReportResponse {
 export interface ClientReplyResponse {
   comment: ClientReportComment;
 }
+
+const clientProgressSchema = z.strictObject({
+  state: clientProgressStateSchema,
+  reason: z.enum(["WONT_FIX", "DUPLICATE", "NOT_A_BUG"]).nullable(),
+}).refine(
+  ({ state, reason }) => (state === "NOT_CHANGING") === (reason !== null),
+  "A reason is required only for NOT_CHANGING",
+);
+
+const clientReportSummarySchema = z.strictObject({
+  number: z.int().positive(),
+  title: z.string(),
+  pageUrl: z.string().nullable(),
+  progress: clientProgressSchema,
+  createdAt: z.iso.datetime(),
+  publicCommentCount: z.int().nonnegative(),
+  lastTeamReplyAt: z.iso.datetime().nullable(),
+});
+
+const clientReportCommentSchema = z.strictObject({
+  id: z.uuid(),
+  author: z.strictObject({ kind: z.enum(["TEAM", "YOU"]), name: z.string().nullable() }),
+  body: z.string(),
+  createdAt: z.iso.datetime(),
+  editedAt: z.iso.datetime().nullable(),
+});
+
+const clientPaginationSchema = z.strictObject({
+  limit: z.int().min(1).max(100),
+  nextCursor: cursor.unwrap().nullable(),
+  hasMore: z.boolean(),
+});
+
+export const clientReportsResponseSchema = z.strictObject({
+  reports: z.array(clientReportSummarySchema),
+  counts: z.record(clientProgressStateSchema, z.int().nonnegative()),
+  pagination: clientPaginationSchema.extend({ limit: z.int().min(1).max(50) }),
+}) satisfies z.ZodType<ClientReportsResponse>;
+
+export const clientReportResponseSchema = z.strictObject({
+  report: clientReportSummarySchema,
+  comments: z.array(clientReportCommentSchema),
+  pagination: clientPaginationSchema,
+}) satisfies z.ZodType<ClientReportResponse>;
+
+export const clientReplyResponseSchema = z.strictObject({
+  comment: clientReportCommentSchema.extend({
+    author: clientReportCommentSchema.shape.author.extend({ kind: z.literal("YOU") }),
+  }),
+}) satisfies z.ZodType<ClientReplyResponse>;

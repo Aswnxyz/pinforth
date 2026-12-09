@@ -13,6 +13,8 @@ import { prisma } from "../../lib/prisma.js";
 import { generateOpaqueToken, hashToken } from "../auth/tokens.js";
 import { buildCursorWhere, decodeDeploymentCursor, encodeCursor } from "../deployments/deployments.service.js";
 import { lockOrganizationMembership } from "../organizations/members.service.js";
+import { enqueueApprovalDecision } from "../notifications/notification-events.js";
+import { dispatchNotificationAfterCommit } from "../notifications/notifications.service.js";
 import {
   deploymentSummarySelect,
   environmentSummarySelect,
@@ -157,7 +159,7 @@ async function lockRequest(tx, id, projectId) {
   if (!request) throw requestNotFound();
 }
 
-export async function createApprovalRequest({ id: projectId, organizationId }, actorId, input) {
+export async function createApprovalRequest({ id: projectId, organizationId }, actorId, { emailLink: _emailLink, ...input }) {
   const { supersedeRequestId, ...fields } = input;
   const createPayloadHash = hashToken(JSON.stringify(input));
   return runTransaction(async (tx) => {
@@ -367,11 +369,15 @@ export async function getPublicApproval(id, tokenHash) {
 }
 
 export async function recordPublicDecision(id, tokenHash, body, { ipAddress, userAgent }) {
-  return runTransaction(async (tx) => {
+  const { event, ...response } = await runTransaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "ApprovalRequest" WHERE id = ${id}::uuid FOR UPDATE`;
     const request = await tx.approvalRequest.findUnique({
       where: { id, tokenHash },
-      select: { status: true, expiresAt: true, approverEmail: true, decision: { select: decisionSelect } },
+      select: {
+        status: true, expiresAt: true, approverEmail: true, createdById: true,
+        project: { select: { organizationId: true } },
+        decision: { select: decisionSelect },
+      },
     });
     requireUnexpired(request);
     const input = publicApprovalDecisionSchema.parse(body);
@@ -398,11 +404,14 @@ export async function recordPublicDecision(id, tokenHash, body, { ipAddress, use
         userAgent: userAgent?.slice(0, 512) ?? null,
         createdAt: now,
       },
-      select: receiptSelect,
+      select: { ...receiptSelect, id: true },
     });
     await tx.approvalRequest.update({
       where: { id }, data: { status: input.decision }, select: { id: true },
     });
-    return { created: true, status: decision.decision, decision: toReceipt(decision) };
+    const event = await enqueueApprovalDecision(tx, request.project.organizationId, decision.id, request.createdById);
+    return { created: true, status: decision.decision, decision: toReceipt(decision), event };
   });
+  if (event) dispatchNotificationAfterCommit(event);
+  return response;
 }

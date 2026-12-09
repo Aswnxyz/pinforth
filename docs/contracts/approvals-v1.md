@@ -22,9 +22,9 @@ All paths below are under `/api/v1`. The project prefix is `/organizations/:orgI
 | GET project prefix + `/environments/:environmentId/readiness?deploymentId=UUID` | Organization member | Readiness (200) |
 | GET project prefix + `/approval-requests` | Organization member | `{ requests, nextCursor }` (200) |
 | GET project prefix + `/approval-requests/:id` | Organization member | `{ request, comparison }` (200) |
-| POST project prefix + `/approval-requests` | OWNER or ADMIN | `{ request, link }` (201), `{ request, link: null }` on replay (200) |
+| POST project prefix + `/approval-requests` | OWNER or ADMIN | `{ request, link, linkEmail }` (201), both link fields null on replay (200) |
 | POST project prefix + `/approval-requests/:id/withdraw` | OWNER or ADMIN | `{ request }` (200) |
-| POST project prefix + `/approval-requests/:id/link` | OWNER or ADMIN | `{ request, link }` (200) |
+| POST project prefix + `/approval-requests/:id/link` | OWNER or ADMIN | `{ request, link, linkEmail }` (200) |
 | GET `/organizations/:orgId/approval-count` | Organization member | `{ awaitingApprovalCount }` (200) |
 | GET `/approvals/current` | Approval Bearer token | Public current approval (200) |
 | POST `/approvals/current/decision` | Approval Bearer token | `{ status, decision }` (201), same receipt on replay (200) |
@@ -33,7 +33,9 @@ All success data is wrapped in `{ "success": true, "data": … }`. Team mutation
 
 ## Team requests and responses
 
-Create takes `{ environmentId, deploymentId, message?, blockersAcknowledged?, blockerNote?, hiddenIssueIds?, approverName, approverEmail, clientMutationId, supersedeRequestId? }`. Identifiers are UUIDs except the required opaque mutation ID. Acknowledgement defaults to false and hidden IDs default to an empty list. Acks require a nonempty blocker note when blockers exist. Replacing an OPEN request requires its exact ID in the same environment. Withdraw and replace-link accept an absent body or `{}`.
+Create takes `{ environmentId, deploymentId, message?, blockersAcknowledged?, blockerNote?, hiddenIssueIds?, approverName, approverEmail, clientMutationId, supersedeRequestId?, emailLink? }`. Identifiers are UUIDs except the required opaque mutation ID. Acknowledgement defaults to false and hidden IDs default to an empty list. Acks require a nonempty blocker note when blockers exist. Replacing an OPEN request requires its exact ID in the same environment. Withdraw accepts an absent body or `{}`. Replace-link also accepts `{ emailLink: boolean }`.
+
+`emailLink` defaults to false and is excluded from the create fingerprint. When true, the API tries direct delivery after the new link commits. `linkEmail` is `SENT`, `FAILED`, `RATE_LIMITED` or null when delivery was omitted or the create was replayed. The one-time `link` is still returned for copying on creation and rotation. See [notifications-v1](notifications-v1.md) for limits and delivery behavior.
 
 Each list row contains `id, projectId, status, environment, deployment, approverName, approverEmail, expiresAt, createdAt, decision`. Environment is `{ id, name, slug, url }`, deployment is `{ id, environmentId, label, url, createdAt }`, and decision summary is `{ decision, createdAt }` or null. Request details add `message, blockersAcknowledged, blockerNote, hiddenIssueIds, snapshot, createdById, withdrawnAt, withdrawnById, supersededAt, supersededByRequestId, supersededById, linkRotations` and the complete team decision record. Each rotation is `{ id, rotatedById, createdAt, expiresAt }`. Audit network metadata stays server-side. All dates are ISO 8601 strings and absent historical fields are null.
 
@@ -175,12 +177,13 @@ The examples use illustrative IDs, dates and a redacted link. The response shape
       "supersededById": null,
       "linkRotations": []
     },
-    "link": "https://dashboard.example.com/approve#token=REDACTED"
+    "link": "https://dashboard.example.com/approve#token=REDACTED",
+    "linkEmail": null
   }
 }
 ```
 
-An identical retry returns HTTP 200 with the same request representation and `"link": null`. A replacement request adds `"supersedeRequestId": "dd581034-a64c-465a-98eb-0e31d938ba37"` to a new create payload with a new mutation ID. List rows omit fields added by the detail shape. Detail returns the request plus `comparison`. A team decision record includes the receipt fields plus `id, approvalRequestId, confirmedEmail, clientMutationId`.
+An identical retry returns HTTP 200 with the same request representation and both `link` and `linkEmail` set to null. A replacement request adds `"supersedeRequestId": "dd581034-a64c-465a-98eb-0e31d938ba37"` to a new create payload with a new mutation ID. List rows omit fields added by the detail shape. Detail returns the request plus `comparison`. A team decision record includes the receipt fields plus `id, approvalRequestId, confirmedEmail, clientMutationId`.
 
 ### Open a link and confirm a decision
 

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { badRequest, conflict, forbidden, unauthorized } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { hashToken } from "../auth/tokens.js";
+import { enqueueGuestNotification } from "../notifications/notification-events.js";
 
 const widgetIssueSelect = {
   attachments: { where: { guestSessionId: { not: null }, verificationId: null }, select: { ...attachmentSelect, guestSessionId: true, deletedAt: true }, orderBy: { id: "asc" } },
@@ -233,7 +234,10 @@ export async function authenticateWidgetSession(rawSessionToken, origin, db = pr
   });
 
   if (lock && session) {
-    await db.$queryRaw`SELECT s.id FROM "GuestSession" s JOIN "GuestAccessLink" g ON g.id=s."guestLinkId" JOIN "ReviewRound" r ON r.id=g."reviewRoundId" WHERE s.id=${session.id}::uuid FOR SHARE OF s,g,r`;
+    // Link revocation locks the link before updating its sessions.
+    await db.$queryRaw`SELECT id FROM "GuestAccessLink" WHERE id = ${session.guestLinkId}::uuid FOR SHARE`;
+    await db.$queryRaw`SELECT id FROM "GuestSession" WHERE id = ${session.id}::uuid FOR SHARE`;
+    await db.$queryRaw`SELECT id FROM "ReviewRound" WHERE id = ${session.guestLink.reviewRoundId}::uuid FOR SHARE`;
     return authenticateWidgetSession(rawSessionToken, origin, db);
   }
   if (!session) {
@@ -309,7 +313,7 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
   let issue;
   try {
     issue = await prisma.$transaction(async (tx) => {
-      await authenticateWidgetSession(rawSessionToken, origin, tx, true);
+      const lockedSession = await authenticateWidgetSession(rawSessionToken, origin, tx, true);
       const [counter] = await tx.$queryRaw`
         UPDATE "Project"
         SET "lastIssueNumber" = "lastIssueNumber" + 1
@@ -352,6 +356,7 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
         guestSessionId: session.id, guestLinkId: session.guestLinkId,
         environmentId: session.guestLink.reviewRound.environmentId, reviewRoundId: session.guestLink.reviewRoundId,
       }, { issueId: created.id });
+      await enqueueGuestNotification(tx, lockedSession.guestLink.reviewRound, "GUEST_FEEDBACK", created.id);
       return tx.issue.findUnique({ where: { id: created.id }, select: widgetIssueSelect });
     });
   } catch (err) {

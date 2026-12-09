@@ -26,6 +26,14 @@ export interface NotificationSettingsResponse {
   settings: NotificationSettings;
 }
 
+export const notificationSettingsResponseSchema = z.strictObject({
+  settings: z.record(notificationKindSchema, z.boolean()),
+}) satisfies z.ZodType<NotificationSettingsResponse>;
+
+export const approvalLinkEmailOptionsSchema = z.strictObject({
+  emailLink: z.boolean().default(false),
+}).prefault({});
+
 // Outcome of the optional approval-link email; null when not requested or on replay.
 export const approvalLinkEmailStatusSchema = z.enum(["SENT", "FAILED", "RATE_LIMITED"]);
 export type ApprovalLinkEmailStatus = z.infer<typeof approvalLinkEmailStatusSchema>;
