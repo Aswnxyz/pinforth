@@ -1,0 +1,221 @@
+import {
+  aiRequestSchema, aiSuggestionKindSchema, aiSuggestionSchema,
+} from "@pinforth/shared";
+import { AppError, notFound, tooManyRequests } from "../../lib/errors.js";
+import { prisma } from "../../lib/prisma.js";
+import { assertExpectedActor } from "../../middleware/require-expected-actor.js";
+import { lockOrganizationMembership } from "../organizations/members.service.js";
+import { aiClient, AiClientFailure } from "./ai-client.js";
+import { aiUnavailable, groqProviderLimits, reserveProviderBudget, settleProviderBudget } from "./ai-provider-budget.js";
+import { normalizeAiResult } from "./ai-provider-result.js";
+import { aiIssueSelect, hashAiIssueFields, prepareAiInput } from "./ai-input.js";
+import { aiDatabaseTime, aiMonth, countAiMonth, requireVerifiedAiMember } from "./ai-workspace.js";
+
+export const AI_RUNNING_TIMEOUT_MS = 120_000;
+const MEMBER_WINDOW_MS = 15 * 60_000;
+const MEMBER_LIMIT = 20;
+const dtoSelect = {
+  id: true, issueId: true, kind: true, status: true, provider: true, model: true, errorCode: true,
+  output: true, appliedFields: true, createdAt: true, completedAt: true, decidedAt: true,
+  requestedBy: { select: { id: true, name: true } },
+};
+
+const notReady = () => new AppError(409, "AI_REQUEST_IN_PROGRESS", "This AI request is still running");
+const keyReused = () => new AppError(409, "IDEMPOTENCY_KEY_REUSED", "The mutation identifier was already used with different input");
+const timedOut = { status: "FAILED", errorCode: "TIMEOUT" };
+
+function toSuggestion(row) {
+  return aiSuggestionSchema.parse({
+    ...row,
+    createdAt: row.createdAt.toISOString(),
+    completedAt: row.completedAt?.toISOString() ?? null,
+    decidedAt: row.decidedAt?.toISOString() ?? null,
+  });
+}
+
+function modelOutcome(result, kind, input) {
+  const metadata = { model: result.model, ...result.usage };
+  if (result.failure) {
+    return { ...metadata, status: "FAILED", errorCode: result.failure === "NO_CREDENTIALS" ? "API_ERROR" : result.failure };
+  }
+  const output = result.output;
+  if (kind === "DUPLICATES") {
+    const numbers = new Set(input.candidates.map(candidate => candidate.number));
+    output.matches = output.matches.filter(match => numbers.has(match.number));
+  }
+  return { ...metadata, status: "READY", output };
+}
+
+// Keep query-validation errors with stored feedback out of route-level logs.
+async function safeStorage(work) {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(500, "INTERNAL_ERROR", "AI suggestion storage failed");
+  }
+}
+
+function cleanupStale(tx, scope, now) {
+  return tx.aiSuggestion.updateMany({
+    where: { ...scope, status: "RUNNING", createdAt: { lte: new Date(now.getTime() - AI_RUNNING_TIMEOUT_MS) } },
+    data: { ...timedOut, completedAt: now },
+  });
+}
+
+// Use for future scoped list reads as well as mutation replays.
+export function reconcileStaleAiSuggestions({ organizationId, issueId }) {
+  if (!organizationId) throw new TypeError("An organization is required to reconcile AI suggestions");
+  return safeStorage(() => prisma.$transaction(async (tx) => {
+    return cleanupStale(tx, { organizationId, issueId }, await aiDatabaseTime(tx));
+  }));
+}
+
+async function candidateIssues(tx, scope, issueId, ids) {
+  const ordered = [...new Set(ids)].filter(id => id !== issueId).slice(0, 15);
+  if (!ordered.length) return [];
+  const rows = await tx.issue.findMany({
+    where: { ...scope, id: { in: ordered } },
+    select: aiIssueSelect,
+  });
+  const byId = new Map(rows.map(row => [row.id, row]));
+  return ordered.flatMap(id => byId.has(id) ? [byId.get(id)] : []);
+}
+
+export function createAiSuggestionRunner({
+  client = aiClient,
+  clock = aiDatabaseTime,
+  deadlineMs = AI_RUNNING_TIMEOUT_MS,
+  providerLimits = groqProviderLimits,
+} = {}) {
+  async function reserve({ organizationId, projectId, issueId, actorId, expectedActorId, kind, clientMutationId, candidateIssueIds }, available) {
+    return prisma.$transaction(async (tx) => {
+      await lockOrganizationMembership(tx, organizationId);
+      await requireVerifiedAiMember(tx, organizationId, actorId);
+      assertExpectedActor(expectedActorId, actorId);
+      const scope = { projectId, project: { organizationId } };
+      const issue = await tx.issue.findFirst({ where: { id: issueId, ...scope }, select: aiIssueSelect });
+      if (!issue) throw notFound("Issue not found");
+      const settings = await tx.organization.findUniqueOrThrow({
+        where: { id: organizationId }, select: { aiEnabled: true, aiMonthlyLimit: true },
+      });
+      if (!settings.aiEnabled) throw new AppError(403, "AI_DISABLED", "AI is turned off for this workspace");
+      if (!available) throw aiUnavailable("NO_CREDENTIALS");
+
+      const now = await clock(tx);
+      const key = { organizationId_requestedById_clientMutationId: {
+        organizationId, requestedById: actorId, clientMutationId,
+      } };
+      const existing = await tx.aiSuggestion.findUnique({ where: key, select: dtoSelect });
+      if (existing) {
+        if (existing.issueId !== issueId || existing.kind !== kind) throw keyReused();
+        if (existing.status !== "RUNNING") return { created: false, suggestion: toSuggestion(existing) };
+        await cleanupStale(tx, { id: existing.id }, now);
+        const stale = await tx.aiSuggestion.findUniqueOrThrow({ where: key, select: dtoSelect });
+        if (stale.status === "RUNNING") throw notReady();
+        return { created: false, suggestion: toSuggestion(stale) };
+      }
+
+      const candidates = kind === "DUPLICATES"
+        ? await candidateIssues(tx, scope, issueId, candidateIssueIds)
+        : undefined;
+      if (candidates?.length === 0) return { created: false, suggestion: null, reason: "NO_CANDIDATES" };
+      const month = aiMonth(now);
+      if (await countAiMonth(tx, organizationId, month) >= settings.aiMonthlyLimit) {
+        throw new AppError(429, "AI_LIMIT_REACHED", "This workspace reached its monthly AI limit", {
+          resetsAt: month.end.toISOString(),
+        });
+      }
+      const recentCalls = await tx.aiSuggestion.count({ where: {
+        organizationId, projectId, requestedById: actorId,
+        createdAt: { gt: new Date(now.getTime() - MEMBER_WINDOW_MS), lte: now },
+      } });
+      if (recentCalls >= MEMBER_LIMIT) throw tooManyRequests("This project reached your 15-minute AI limit");
+
+      const input = prepareAiInput(issue, candidates);
+      const { id } = await tx.aiSuggestion.create({
+        data: {
+          organizationId, projectId, issueId, requestedById: actorId, clientMutationId, provider: client.provider,
+          kind, input, inputHash: hashAiIssueFields(issue), createdAt: now,
+        },
+        select: { id: true },
+      });
+      if (client.provider === "groq") {
+        await reserveProviderBudget(tx, {
+          provider: client.provider, tokens: BigInt(client.estimateTokens(kind, input)), limits: providerLimits,
+          clock, holdMs: AI_RUNNING_TIMEOUT_MS, id,
+        });
+      }
+      return { created: true, id, input };
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  function finish(id, outcome) {
+    return prisma.$transaction(async (tx) => {
+      const [locked] = await tx.$queryRaw`SELECT id FROM "AiSuggestion" WHERE id = ${id}::uuid FOR UPDATE`;
+      if (!locked) throw notFound("Suggestion not found");
+      const row = await tx.aiSuggestion.findUniqueOrThrow({ where: { id }, select: dtoSelect });
+      if (row.status !== "RUNNING") return toSuggestion(row);
+
+      const now = await clock(tx);
+      const result = now.getTime() - row.createdAt.getTime() >= AI_RUNNING_TIMEOUT_MS ? timedOut : outcome;
+      const finished = await tx.aiSuggestion.update({
+        where: { id },
+        data: { ...result, completedAt: now },
+        select: dtoSelect,
+      });
+      return toSuggestion(finished);
+    }, { isolationLevel: "ReadCommitted" });
+  }
+
+  return async function executeAiSuggestion({
+    organizationId, projectId, issueId, actorId, expectedActorId, kind, clientMutationId, candidateIssueIds = [],
+  }) {
+    const request = aiRequestSchema.parse({ clientMutationId });
+    const validKind = aiSuggestionKindSchema.parse(kind);
+    // Availability is an offline credential check. The model request happens
+    // only after reserve commits and releases the organization lock.
+    let available;
+    try { available = await client.isAvailable(); } catch { available = false; }
+    const reservation = await safeStorage(() => reserve({
+      organizationId, projectId, issueId, actorId, expectedActorId, kind: validKind,
+      clientMutationId: request.clientMutationId, candidateIssueIds,
+    }, available));
+    if (!reservation.created) return reservation;
+
+    const controller = new AbortController();
+    let timer;
+    let result;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new AiClientFailure("TIMEOUT"));
+        controller.abort();
+      }, deadlineMs);
+    });
+    try {
+      const response = await Promise.race([
+        client.generate({ kind: validKind, input: reservation.input, signal: controller.signal }),
+        deadline,
+      ]);
+      result = normalizeAiResult(client.provider, validKind, response);
+    } catch (error) {
+      const failure = error instanceof AiClientFailure ? error.reason : "API_ERROR";
+      result = normalizeAiResult(client.provider, validKind, { failure });
+    } finally {
+      clearTimeout(timer);
+    }
+    const retryAt = result.provider === "groq"
+      ? await safeStorage(() => prisma.$transaction(tx => settleProviderBudget(tx, { id: reservation.id, result, clock })))
+      : null;
+    const outcome = modelOutcome(result, validKind, reservation.input);
+    const suggestion = await safeStorage(() => finish(reservation.id, outcome));
+    if (suggestion.status === "FAILED") {
+      const reason = suggestion.errorCode === "API_ERROR" && result.failure === "NO_CREDENTIALS"
+        ? result.failure : suggestion.errorCode;
+      throw aiUnavailable(reason, reason === "RATE_LIMITED" ? retryAt : null);
+    }
+    return { created: true, suggestion };
+  };
+}
+
+export const executeAiSuggestion = createAiSuggestionRunner();

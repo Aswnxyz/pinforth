@@ -12,7 +12,9 @@ export const acceptanceCriteriaSchema = z.array(line).max(ACCEPTANCE_CRITERIA_MA
 
 export const aiSuggestionKindSchema = z.enum(["WRITE_UP", "DUPLICATES"]);
 export const aiSuggestionStatusSchema = z.enum(["RUNNING", "READY", "FAILED", "APPLIED", "DISMISSED"]);
-export const aiSuggestionErrorCodeSchema = z.enum(["TIMEOUT", "REFUSED", "INVALID_OUTPUT", "API_ERROR"]);
+export const aiSuggestionErrorCodeSchema = z.enum(["TIMEOUT", "REFUSED", "INVALID_OUTPUT", "API_ERROR", "RATE_LIMITED"]);
+export const aiProviderSchema = z.enum(["groq", "anthropic"]);
+export type AiProvider = z.infer<typeof aiProviderSchema>;
 export const aiConfidenceSchema = z.enum(["HIGH", "MEDIUM", "LOW"]);
 export const duplicateVerdictSchema = z.enum(["SAME_PROBLEM", "RELATED", "DIFFERENT"]);
 export type AiSuggestionKind = z.infer<typeof aiSuggestionKindSchema>;
@@ -60,7 +62,7 @@ export type UpdateAiSettingsInput = z.input<typeof updateAiSettingsSchema>;
 
 export interface AiSettingsResponse {
   enabled: boolean;
-  /** False when the server has no model credential. */
+  /** Whether the selected provider is configured on the server. */
   available: boolean;
   monthlyLimit: number;
   usedThisMonth: number;
@@ -72,6 +74,7 @@ interface AiSuggestionBase {
   issueId: string;
   status: AiSuggestionStatus;
   requestedBy: { id: string; name: string | null } | null;
+  provider: AiProvider;
   model: string | null;
   errorCode: AiSuggestionErrorCode | null;
   appliedFields: ApplicableWriteUpField[];
@@ -117,3 +120,52 @@ export interface SimilarIssue {
 export interface SimilarIssuesResponse {
   issues: SimilarIssue[];
 }
+
+export const aiSettingsResponseSchema = z.strictObject({
+  enabled: z.boolean(),
+  available: z.boolean(),
+  monthlyLimit: z.int().nonnegative(),
+  usedThisMonth: z.int().nonnegative(),
+  resetsAt: z.iso.datetime(),
+}) satisfies z.ZodType<AiSettingsResponse>;
+
+const aiSuggestionBaseSchema = z.strictObject({
+  id: z.uuid(),
+  issueId: z.uuid(),
+  status: aiSuggestionStatusSchema,
+  requestedBy: z.strictObject({ id: z.uuid(), name: z.string().nullable() }).nullable(),
+  provider: aiProviderSchema,
+  model: z.string().nullable(),
+  errorCode: aiSuggestionErrorCodeSchema.nullable(),
+  appliedFields: z.array(z.enum(["title", "type", "reproSteps", "acceptanceCriteria"])),
+  createdAt: z.iso.datetime(),
+  completedAt: z.iso.datetime().nullable(),
+  decidedAt: z.iso.datetime().nullable(),
+});
+
+const writeUpSuggestionSchema = aiSuggestionBaseSchema.extend({
+  kind: z.literal("WRITE_UP"),
+  output: writeUpOutputSchema.nullable(),
+}) satisfies z.ZodType<WriteUpSuggestion>;
+const duplicatesSuggestionSchema = aiSuggestionBaseSchema.extend({
+  kind: z.literal("DUPLICATES"),
+  output: duplicatesOutputSchema.nullable(),
+}) satisfies z.ZodType<DuplicatesSuggestion>;
+
+export const aiSuggestionSchema = z.discriminatedUnion("kind", [
+  writeUpSuggestionSchema,
+  duplicatesSuggestionSchema,
+]) satisfies z.ZodType<AiSuggestion>;
+
+export const aiSuggestionResponseSchema = z.strictObject({
+  suggestion: aiSuggestionSchema,
+}) satisfies z.ZodType<AiSuggestionResponse>;
+
+export const aiSuggestionListResponseSchema = z.strictObject({
+  suggestions: z.array(aiSuggestionSchema),
+}) satisfies z.ZodType<AiSuggestionListResponse>;
+
+export const aiDuplicatesResponseSchema = z.strictObject({
+  suggestion: duplicatesSuggestionSchema.nullable(),
+  reason: z.literal("NO_CANDIDATES").optional(),
+}) satisfies z.ZodType<AiDuplicatesResponse>;

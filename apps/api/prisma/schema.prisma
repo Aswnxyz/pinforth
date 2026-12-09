@@ -102,6 +102,32 @@ enum NotificationStatus {
   FAILED
 }
 
+enum AiSuggestionKind {
+  WRITE_UP
+  DUPLICATES
+}
+
+enum AiSuggestionStatus {
+  RUNNING
+  READY
+  FAILED
+  APPLIED
+  DISMISSED
+}
+
+enum AiSuggestionErrorCode {
+  TIMEOUT
+  REFUSED
+  INVALID_OUTPUT
+  API_ERROR
+  RATE_LIMITED
+}
+
+enum AiProvider {
+  groq
+  anthropic
+}
+
 enum IssueActivityType {
   ATTACHMENT_ADDED
   ATTACHMENT_REMOVED
@@ -154,6 +180,9 @@ model User {
   attachmentsDeleted  Attachment[] @relation("AttachmentDeleter")
   notifications       Notification[]
   notificationPreferences NotificationPreference[]
+  aiEnabledOrganizations Organization[] @relation("AiEnabledBy")
+  requestedAiSuggestions AiSuggestion[]  @relation("AiSuggestionRequester")
+  decidedAiSuggestions   AiSuggestion[]  @relation("AiSuggestionDecider")
 }
 
 // One row per refresh token. Rotation creates a new row in the same family;
@@ -201,12 +230,18 @@ model Organization {
   slug      String   @unique @db.VarChar(100)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  aiEnabled     Boolean   @default(false)
+  aiEnabledAt   DateTime? @db.Timestamptz(3)
+  aiEnabledById String?   @db.Uuid
+  aiMonthlyLimit Int     @default(300)
 
   members     OrganizationMember[]
   projects    Project[]
   invitations Invitation[]
   notifications Notification[]
   approvalLinkEmailAttempts ApprovalLinkEmailAttempt[]
+  aiEnabledBy User? @relation("AiEnabledBy", fields: [aiEnabledById], references: [id], onDelete: SetNull)
+  aiSuggestions AiSuggestion[]
 }
 
 // The subject is resolved by kind at send time and may already be deleted.
@@ -305,6 +340,7 @@ model Project {
   approvalRequests ApprovalRequest[]
 
   attachments Attachment[]
+  aiSuggestions AiSuggestion[]
 
   @@unique([organizationId, slug])
 }
@@ -441,6 +477,7 @@ model Issue {
   activities     IssueActivity[]
   fixSubmissions FixSubmission[]
   verifications  Verification[]
+  aiSuggestions  AiSuggestion[]
 
   @@unique([projectId, number])
   @@index([projectId, status])
@@ -450,6 +487,64 @@ model Issue {
   @@index([guestLinkId])
   @@index([closedById])
   @@unique([guestLinkId, clientMutationId])
+}
+
+model AiSuggestion {
+  id               String                 @id @default(uuid()) @db.Uuid
+  organizationId   String                 @db.Uuid
+  projectId        String                 @db.Uuid
+  issueId          String                 @db.Uuid
+  kind             AiSuggestionKind
+  status           AiSuggestionStatus     @default(RUNNING)
+  requestedById    String?                @db.Uuid
+  decidedById      String?                @db.Uuid
+  clientMutationId String                 @db.VarChar(128)
+  provider         AiProvider
+  model            String?                @db.VarChar(255)
+  input            Json                   @db.JsonB
+  inputHash        String                 @db.Char(64)
+  output           Json?                  @db.JsonB
+  appliedFields    String[]               @default([])
+  errorCode        AiSuggestionErrorCode?
+  inputTokens      Int?
+  outputTokens     Int?
+  cacheReadTokens  Int?
+  cacheWriteTokens Int?
+  createdAt        DateTime               @default(now()) @db.Timestamptz(3)
+  completedAt      DateTime?              @db.Timestamptz(3)
+  decidedAt        DateTime?              @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project      Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  issue        Issue        @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  requestedBy  User?        @relation("AiSuggestionRequester", fields: [requestedById], references: [id], onDelete: SetNull)
+  decidedBy    User?        @relation("AiSuggestionDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@unique([issueId, requestedById, clientMutationId])
+  @@unique([organizationId, requestedById, clientMutationId])
+  @@index([organizationId, createdAt])
+  @@index([organizationId, status, createdAt])
+  @@index([projectId, requestedById, createdAt])
+  @@index([issueId, createdAt, id])
+}
+
+// Provider-wide usage must survive deleting an issue or workspace. The ID
+// identifies a suggestion reservation without a cascading foreign key.
+model AiProviderUsage {
+  id           String     @id @db.Uuid
+  provider     AiProvider
+  requestedAt  DateTime   @db.Timestamptz(3)
+  tokensAt     DateTime   @db.Timestamptz(3)
+  tokens       BigInt
+  settledAt    DateTime?  @db.Timestamptz(3)
+
+  @@index([provider, requestedAt])
+  @@index([provider, tokensAt])
+}
+
+model AiProviderCooldown {
+  provider   AiProvider @id
+  retryAt    DateTime   @db.Timestamptz(3)
 }
 
 // Member comments can be soft-deleted. Guest replies keep their identity
