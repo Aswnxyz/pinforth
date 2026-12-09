@@ -1,0 +1,157 @@
+# Pinforth API Contract: Team Email Notifications (v1)
+
+**Status:** Ready for backend implementation
+**Version:** 1.0.0
+**Base Path:** `/api/v1`
+**Shared schemas:** `packages/shared/src/notifications.ts`
+
+## 1. Purpose and scope
+
+Team members find out by email when a client acts, without watching the dashboard. Approver emails let a manager send the approval link from Pinforth instead of copying it.
+
+In scope: three team email kinds, a durable send queue with retries, per-member on/off settings, and an optional approval-link email.
+
+Out of scope: emails to guest reviewers about progress, an in-app notification list, digests other than the feedback batch, one-click unsubscribe headers, and per-project settings.
+
+## 2. Email kinds and recipients
+
+| Kind | Trigger | Recipients | When sent |
+| --- | --- | --- | --- |
+| `APPROVAL_DECIDED` | A client approves or requests changes (`POST /approvals/current/decision`, first decision only) | The request's creator, plus every `OWNER` and `ADMIN` | Right after commit |
+| `GUEST_FEEDBACK` | A guest submits a report (`POST /widget/issues`, not on replay) | The round's creator; if none or no longer a member, every `OWNER` and `ADMIN` | Batched (section 4) |
+| `GUEST_REPLY` | A guest replies (client-progress-v1 section 5.3, not on replay) | The issue's assignee; else the round's creator; else every `OWNER` and `ADMIN` | Right after commit |
+
+Recipients are de-duplicated per event. A recipient is skipped at send time if they are no longer a member of the organization, their email is unverified, or they switched that kind off.
+
+## 3. Queue
+
+### 3.1 Data model
+
+`NotificationKind` enum: `APPROVAL_DECIDED`, `GUEST_FEEDBACK`, `GUEST_REPLY`.
+`NotificationStatus` enum: `PENDING`, `SENDING`, `SENT`, `SKIPPED`, `FAILED`.
+
+`Notification`:
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | UUID | |
+| `organizationId` | UUID | FK, cascade |
+| `recipientUserId` | UUID | FK `User`, cascade |
+| `kind` | `NotificationKind` | |
+| `subjectId` | UUID | Decision ID, issue ID or comment ID |
+| `batchKey` | UUID, nullable | Review round ID for `GUEST_FEEDBACK`, else null |
+| `status` | `NotificationStatus` | Default `PENDING` |
+| `attempts` | int | Default 0 |
+| `nextAttemptAt` | timestamptz(3) | Default now |
+| `claimedUntil` | timestamptz(3), nullable | Send lease |
+| `sentAt` | timestamptz(3), nullable | |
+| `skipReason` | varchar(40), nullable | `NOT_MEMBER`, `EMAIL_UNVERIFIED`, `TURNED_OFF`, `SUBJECT_GONE` |
+| `lastError` | varchar(500), nullable | Transport error class and code only, never message content |
+| `createdAt` | timestamptz(3) | |
+
+UNIQUE `(kind, subjectId, recipientUserId)` makes enqueueing idempotent. INDEX `(status, nextAttemptAt)` and `(batchKey, recipientUserId, status)`.
+
+Rows hold IDs, not email content. Content is rendered at send time from current data; if the subject was deleted the row is `SKIPPED` with `SUBJECT_GONE`.
+
+`NotificationPreference`: `userId` (FK cascade), `kind`, `enabled` boolean, `updatedAt`; primary key `(userId, kind)`. No row means enabled.
+
+### 3.2 Enqueue
+
+The triggering write inserts its `Notification` rows **in the same transaction**, so a rolled-back action never emails and a committed one always has a row. Enqueue never fails the action for recipient reasons; an event with no eligible recipients inserts nothing.
+
+### 3.3 Send
+
+1. **Claim.** `UPDATE … SET status = 'SENDING', claimedUntil = now() + 2 minutes, attempts = attempts + 1 WHERE status = 'PENDING' AND nextAttemptAt <= now()` (or `SENDING` with an expired lease), using `FOR UPDATE SKIP LOCKED` so the in-process dispatcher and the sweep never take the same row.
+2. **Check** membership, verified email and preference; mark `SKIPPED` with the reason if any fails.
+3. **Render and send** with `sendMail`, 10-second transport timeout.
+4. **Record** `SENT` with `sentAt`, or on failure set `PENDING` with `nextAttemptAt` after 1, 5, 15, then 60 minutes. After the fifth failed attempt the row becomes `FAILED`.
+
+Right after the triggering transaction commits, the API dispatches that event's non-batched rows in the background. The response never waits for email and a send failure never changes it.
+
+Delivery is at least once. A duplicate is possible only if the process stops after the mail server accepted a message and before `SENT` was recorded.
+
+### 3.4 Sweep script
+
+`pnpm --filter @pinforth/api notifications:send`, run by the production scheduler every 5 minutes next to `attachments:cleanup` (more often is safe). Each run:
+
+- sends due `PENDING` rows and reclaims expired `SENDING` leases, up to 100 rows;
+- sends ready feedback batches (section 4);
+- deletes `SENT`, `SKIPPED` and `FAILED` rows older than 30 days.
+
+Overlapping runs are safe. A run exits non-zero if any send in it failed, so the scheduler can alert.
+
+## 4. Feedback batching
+
+`GUEST_FEEDBACK` rows are never dispatched in-process. The sweep groups `PENDING` rows by `(recipientUserId, batchKey)` and sends a group when its newest row is at least 2 minutes old or its oldest is at least 15 minutes old. One email lists up to 20 reports and says how many more there are; every row in the group is marked `SENT` together. If the email fails, every row in the group is retried together.
+
+Worst-case delay is about 20 minutes (15-minute cap plus one sweep interval).
+
+## 5. Email content
+
+All emails use `renderEmail` (escaped text and HTML), the configured `MAIL_FROM`, and end with "Manage email notifications: `APP_URL/account#email-notifications`". Guest-written text is untrusted: it is escaped and cut to the lengths below, never used in the subject except for issue titles cut to 80 characters.
+
+| Kind | Subject | Body | Button |
+| --- | --- | --- | --- |
+| `APPROVAL_DECIDED` | `{Project}: {deployment label} approved` or `… changes requested` | Approver confirmed name, decision, time, note (first 500 characters) | `APP_URL/w/{orgSlug}/projects/{projectSlug}/release/requests/{requestId}` |
+| `GUEST_FEEDBACK` | `{Project}: {n} new report(s) from {reviewer}` | Round name, then `#number title` for each report | Each title links to `…/issues/{number}`; button opens `…/issues` |
+| `GUEST_REPLY` | `{Project}: #{number} {title} — reply from {reviewer}` | Reply text (first 1,000 characters) | `…/issues/{number}` |
+
+`{reviewer}` is the link's reviewer name, else email, else "A reviewer". Emails never include internal notes, attachments, tokens, or links other than dashboard pages.
+
+## 6. Notification settings
+
+Mounted at `/api/v1/account/notification-settings`, cookie session required.
+
+| Method | Body | Response |
+| --- | --- | --- |
+| `GET` | none | 200 `{ settings }` |
+| `PATCH` | `{ "APPROVAL_DECIDED"?: boolean, "GUEST_FEEDBACK"?: boolean, "GUEST_REPLY"?: boolean }`, at least one key | 200 `{ settings }` |
+
+`settings` always contains all three kinds, for example `{ "APPROVAL_DECIDED": true, "GUEST_FEEDBACK": false, "GUEST_REPLY": true }`. Settings are per user across all their organizations. `PATCH` requires `X-Pinforth-Expected-Actor` (409 `AUTH_ACTOR_MISMATCH` otherwise) but **not** a verified email, so anyone can always turn emails off. Unknown keys return 400 `VALIDATION_ERROR`. `PATCH` is naturally idempotent. A setting turned off also skips rows already queued and not yet sent.
+
+## 7. Emailing the approval link
+
+### 7.1 Requests
+
+- `POST …/approval-requests` accepts an optional `emailLink: boolean` (default false).
+- `POST …/approval-requests/:id/link` accepts an optional body `{ "emailLink": boolean }`; an absent body or `{}` still works.
+
+`emailLink` is a delivery choice, not part of the request: **remove it before computing `createPayloadHash`**, so replays match with or without it, and existing stored hashes stay valid.
+
+### 7.2 Behavior
+
+The link email does **not** use the queue: the raw token exists only in memory during the request and must never be stored. After the transaction commits and only when a new link was issued (never on a create replay), the API sends one email to `approverEmail`, waiting up to 10 seconds. The result is reported, never retried:
+
+```json
+{ "request": { … }, "link": "https://…/approve#token=…", "linkEmail": "SENT" }
+```
+
+`linkEmail` is `SENT`, `FAILED`, `RATE_LIMITED`, or null when not requested or on replay. The link is still returned once in every case, so a failed email falls back to copying it.
+
+Limits, to stop the feature being used to send mail to arbitrary addresses: 3 link emails per approval request and 20 per organization per hour. Over the limit, no email is sent and `linkEmail` is `RATE_LIMITED`; the request itself still succeeds.
+
+The email reads "{Organization} asks you to review {Project}, version {deployment label}", includes the team message (first 1,000 characters) and expiry date, and its button is the approval link. It says the link is personal and should not be forwarded. The token never appears in logs; test mail stays in `testOutbox`.
+
+## 8. Errors
+
+No new codes. Settings use `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `409 AUTH_ACTOR_MISMATCH`. Approval routes keep their existing errors; an email problem is never an HTTP error.
+
+## 9. Tests the backend must include
+
+- Each trigger queues one row per eligible recipient, in the same transaction; a rolled-back action queues nothing; replays queue nothing.
+- Recipient fallbacks for `GUEST_FEEDBACK` and `GUEST_REPLY`; de-duplication when the creator is also an admin.
+- Skips: removed member, unverified email, turned-off kind (including after queueing), deleted subject.
+- Retry backoff, `FAILED` after five attempts, lease reclaim, and two concurrent sweeps never sending the same row.
+- Batching: three reports inside the quiet period produce one email; the 15-minute cap sends a still-growing batch.
+- Settings: defaults, partial `PATCH`, expected-actor check, unverified user can turn emails off.
+- Approval link email: sent once on create and on rotation, not on replay, `createPayloadHash` unchanged by `emailLink`, `FAILED` and `RATE_LIMITED` still return the link, and no token in the database.
+
+## 10. Frontend handover
+
+**Account page (FE-3).** An "Email notifications" section at `#email-notifications` with one switch per kind, labels from shared `notificationKindLabels`. Save each switch as it changes with `PATCH` and the expected-actor header; on failure, put the switch back and show the error.
+
+**Approval form (FE-4).** Add "Email the link to the approver" (unchecked by default) to the create form and to "Replace link". After success, the one-time link panel shows "Emailed to {approverEmail}" for `SENT`, "Couldn't send the email; copy the link instead" for `FAILED`, and "Email limit reached; copy the link instead" for `RATE_LIMITED`. Keep showing the link in every case.
+
+## 11. Rollout
+
+Apply the two additive migrations (guest comments from client-progress-v1, then notifications) with `prisma migrate deploy`. Schedule `notifications:send` before enabling triggers in production, and configure a real SMTP server; with the Mailpit defaults, production mail goes nowhere. Queued rows wait safely if SMTP is down and are retried by the sweep.
