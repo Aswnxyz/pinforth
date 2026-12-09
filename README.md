@@ -6,7 +6,7 @@ Pinforth is an AI-assisted website feedback, issue tracking, QA verification, an
 
 It aims to simplify the complete website review and delivery process—from collecting visual feedback to verifying fixes and approving releases.
 
-> **Project Status:** Active Development — Visual Feedback, Guest Reviews, Issue Management & Deployment Tracking
+> **Project Status:** Active Development — the review-to-sign-off workflow works end to end: visual feedback, issue management, fix verification, release readiness, client approval, and private files and evidence. AI assistance is next on the roadmap.
 
 ## The Problem
 
@@ -43,26 +43,39 @@ The key focus is not just reporting bugs, but ensuring that reported issues are 
 - Lightweight, zero-dependency browser script bundled as an IIFE (under 30 KB budget).
 - Interactive element selection with automated CSS selector capture (`@medv/finder`).
 - Captures viewport dimensions, scroll positions, and browser metadata.
+- Guests can attach or paste up to three screenshots (JPEG, PNG or WebP), previewed locally before sending.
 - Submits feedback directly to the Pinforth API using bearer session tokens and client idempotency keys.
 
 ### Issue Tracking & Guest Attribution
 - Concurrency-safe sequential issue numbering per project (`#1`, `#2`, `#3`).
 - Issue classification by type (`BUG`, `DESIGN`, `CONTENT`, `SUGGESTION`) and priority (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`).
-- Lifecycle status tracking (`NEW`, `IN_PROGRESS`, `READY_FOR_VERIFICATION`, `CLOSED`).
+- Lifecycle status tracking (`NEW`, `IN_PROGRESS`, `READY_FOR_VERIFICATION`, `VERIFIED`, `CLOSED`), with a required close reason (`WONT_FIX`, `DUPLICATE`, `NOT_A_BUG`, `OTHER`) when an unverified issue is closed.
 - Attribution to registered agency members or guest reviewers (`guestName`, `guestEmail`, `guestLinkId`, `reviewRoundId`).
 - Filtered search, assignee filters (`me`, `unassigned`, specific UUID), and real-time status counts.
+- Comments with internal notes and public comments, plus an activity timeline of every change.
+
+### Fix Submission & QA Verification
+- Developers submit a fix against the exact deployment that contains it; the issue becomes ready for verification, never verified by itself.
+- An independent teammate retests on that deployment or a newer one and records a pass or fail. A fix submitter can't verify their own fix, except in a one-member workspace, where it is recorded as self-verified.
+- Failed attempts and withdrawn fixes stay in the attempt history; a failed test returns the issue to in progress.
+- Retry-safe writes: fixes and verifications carry client mutation IDs and are bound to the signed-in account.
+
+### Release Readiness & Client Approval
+- A readiness view per environment and deployment: what is verified on that version, what needs retesting, what is waiting for a test, what is unresolved, and which high or critical issues block it.
+- Owners and admins ask a client to approve one exact deployment through a private, expiring approval link. Sending with blockers open needs an acknowledgement and an internal note.
+- The client sees a frozen, plain-language copy of that version (internal issues can be hidden) and approves it or requests changes. The decision, approver, time and version are recorded and never change.
+- Approving deployment A never approves deployment B. Requests show what changed since they were sent, and a newer request replaces an open one only explicitly.
+
+### Files & Evidence
+- Team members add images, PDFs and short videos to issues by picker, drag-and-drop or paste; QA can attach evidence to a test result, which then can't be removed.
+- Files live in a private S3-compatible bucket (MinIO locally, R2 in production). Images are re-encoded without metadata and get thumbnails; downloads use five-minute signed links.
+- Files are visible to the team only and never appear in client approval screens.
 
 ## Planned Roadmap
 
-### Fix Verification & Retesting
-- Developer fix submissions linked to identifiable website deployments.
-- Independent QA verification on target candidate deployments.
-- Full audit history preserving previous verification attempts and reopens.
-
-### Release Readiness & Client Sign-Off
-- Release readiness view tracking unresolved blockers and QA verification status.
-- Scoped client release approval experience with auditable sign-off records.
-- Deployment immutability: approving deployment A never implicitly approves deployment B.
+### Client Progress & Notifications
+- A view where clients follow what happened to the feedback they sent, including public comments.
+- Notifications for the team when a client approves, requests changes or sends feedback.
 
 ### AI-Assisted Workflows
 - Clarify unstructured client feedback into reproducible issues and acceptance criteria.
@@ -81,6 +94,7 @@ The key focus is not just reporting bugs, but ensuring that reported issues are 
 | Feedback Widget | Vanilla TypeScript, esbuild (IIFE bundle) |
 | Package Management | pnpm Workspaces |
 | Continuous Integration | GitHub Actions |
+| File Storage | S3-compatible object storage (MinIO locally, Cloudflare R2 in production), sharp for image processing |
 | Background Processing (planned) | Redis, BullMQ |
 | AI Integration (planned) | LLM APIs |
 | Testing | Vitest, Supertest (API), Happy DOM (Widget) |
@@ -108,17 +122,20 @@ pinforth/
 │       │   │   └── prisma.js  # Prisma Client instance
 │       │   ├── middleware/    # Auth, org roles, error handlers
 │       │   ├── modules/
+│       │   │   ├── approvals/     # Release readiness & client approval
+│       │   │   ├── attachments/   # Private files, evidence & signed delivery
 │       │   │   ├── auth/          # Authentication & sessions
 │       │   │   ├── deployments/   # Immutable environment deployment records
 │       │   │   ├── guest/         # Guest review link exchange & handoffs
 │       │   │   ├── invitations/   # Organization invites
-│       │   │   ├── issues/        # Issue tracking & guest attribution
+│       │   │   ├── issues/        # Issues, comments, fixes & verification
 │       │   │   ├── organizations/ # Workspace & team management
 │       │   │   ├── projects/      # Projects & environments
 │       │   │   ├── review-rounds/ # Review rounds & guest links
 │       │   │   └── widget/        # Widget session & feedback endpoints
 │       │   └── scripts/
-│       │       └── check-db.js
+│       │       ├── check-db.js
+│       │       └── cleanup-attachments.js
 │       ├── test/              # Vitest & Supertest API integration tests
 │       ├── prisma.config.js
 │       └── vitest.config.js
@@ -128,7 +145,8 @@ pinforth/
 │   └── widget/                # Embeddable website feedback widget
 │
 ├── docs/                      # Architectural contracts and design briefs
-├── docker-compose.yml         # Local PostgreSQL and Mailpit
+├── infra/minio/               # MinIO built from pinned upstream source
+├── docker-compose.yml         # Local PostgreSQL, Mailpit and MinIO
 ├── .env.example
 ├── package.json
 ├── pnpm-workspace.yaml
@@ -200,6 +218,12 @@ docker compose run --rm minio-init
 The initializer waits for MinIO health, creates the configured bucket and
 disables anonymous access. Ports 9000 (API) and 9001 (console) bind to localhost;
 objects persist in `miniodata`. Use the storage settings in `.env.example`.
+If port 9000 is already taken, set `MINIO_PORT` (and `MINIO_CONSOLE_PORT`) before
+both commands and point `STORAGE_ENDPOINT` at the same port.
+
+Unused uploads expire after 24 hours. Remove them, and finish interrupted
+deletions, with `pnpm --filter @pinforth/api attachments:cleanup`; production runs
+it every five minutes from a scheduler.
 See [MinIO setup and source pins](infra/minio/README.md) for prerequisites,
 credentials, rebuilding and the mandatory live CI smoke test.
 
@@ -385,6 +409,13 @@ The API validates its environment on startup and exits with a clear message if a
 | `PASSWORD_RESET_TTL_MINUTES` | `30` | Reset link lifetime |
 | `EMAIL_VERIFY_TTL_HOURS` | `24` | Email verification link lifetime |
 | `INVITATION_TTL_DAYS` | `7` | Organization invite link lifetime |
+| `API_PUBLIC_URL` | `http://localhost:4000` | Public API origin, used in signed file links |
+| `STORAGE_ENDPOINT` | (unset) | S3-compatible endpoint, e.g. `http://localhost:9000` for MinIO. Storage settings are all-or-none; without them uploads answer `STORAGE_UNAVAILABLE` |
+| `STORAGE_REGION` | (unset) | `us-east-1` for MinIO, `auto` for R2 |
+| `STORAGE_BUCKET` | (unset) | Private bucket, e.g. `pinforth-attachments` |
+| `STORAGE_ACCESS_KEY_ID` / `STORAGE_SECRET_ACCESS_KEY` | (unset) | Credentials with object read, write and delete on that bucket only |
+| `STORAGE_FORCE_PATH_STYLE` | (unset) | `true` for MinIO, `false` for R2 |
+| `ATTACHMENT_SIGNING_SECRET` | (unset) | Random secret of 32+ characters for signed file links; rotating it invalidates outstanding links |
 
 ### Local email
 
@@ -503,7 +534,9 @@ Base path: `/api/v1/widget`. CORS-enabled endpoints called by the embedded feedb
 | Endpoint | Auth | Description |
 |---|---|---|
 | `POST /sessions/exchange` | none (rate-limited) | `{ handoffCode }`. Consumes the single-use handoff code and returns a 4-hour Bearer session token (`sessionToken`) |
-| `POST /issues` | Bearer session token | Submit contextual feedback issue from staging website. Body: `{ title, description?, type?, priority?, pageUrl, selector?, viewport?, scrollPosition?, clientMutationId? }` |
+| `POST /uploads` | Bearer session token | Multipart `file` and `clientUploadId`. Holds one guest image for the next report; at most three per session |
+| `DELETE /uploads/:clientUploadId` | Bearer session token | Releases a held image the guest removed, by the widget's own upload ID |
+| `POST /issues` | Bearer session token | Submit contextual feedback issue from staging website. Body: `{ title, description?, type?, priority?, pageUrl, context, clientMutationId, attachmentIds? }` |
 
 ### Issues API
 
@@ -511,19 +544,50 @@ Base path: `/api/v1/organizations/:orgId/projects/:projectSlug/issues`. Every ro
 
 | Endpoint | Role | Returns | Description |
 |---|---|---|---|
-| `POST /` | member (verified email) | `{ issue: IssueDetail }` (201) | Create issue from dashboard. Body: `{ title, description?, type?, priority?, assigneeId?, environmentId? }` |
+| `POST /` | member (verified email) | `{ issue: IssueDetail }` (201) | Create issue from dashboard. Body: `{ title, description?, type?, priority?, assigneeId?, environmentId?, attachmentIds? }` |
 | `GET /` | member | `{ issues: IssueSummary[], pagination, counts }` (200) | Paginated list, filtered search, and status counts |
 | `GET /:number` | member | `{ issue: IssueDetail }` (200) | Single issue detail by sequential number |
 | `PATCH /:number` | member | `{ issue: IssueDetail }` (200) | Update issue. Body: `{ title?, description?, type?, priority?, status?, assigneeId?, environmentId? }` |
-| `DELETE /:number` | `OWNER`, `ADMIN` | `{ deleted: true, number }` (200) | Delete issue. Numbers are never reused |
+| `DELETE /:number` | `OWNER`, `ADMIN` | `{ deleted: true, number }` (200) | Delete issue. Numbers are never reused. Issues with fix or file history can't be deleted |
+| `GET /:number/timeline` | member | comments and activity (200) | Comments, internal notes and change history, cursor-paginated |
+| `POST /:number/comments` | member | comment (201) | Add a public comment or internal note; `PATCH` and `DELETE /:number/comments/:commentId` edit or remove it |
+| `POST /:number/fixes` | member (verified email) | fix and issue (201) | Submit a fix against a deployment. See [verification contract](docs/contracts/verification-v1.md) |
+| `POST /:number/verifications` | member (verified email) | verification and issue (201) | Record a pass or fail, with optional `evidenceIds` |
+| `GET /:number/attempts` | member | attempts (200) | Every fix and its test, newest first |
 
 - **Issue Types:** `BUG` (default), `DESIGN`, `CONTENT`, `SUGGESTION`.
 - **Issue Priorities:** `LOW`, `MEDIUM` (default), `HIGH`, `CRITICAL`.
-- **Issue Statuses:** `NEW` (default on create), `IN_PROGRESS`, `READY_FOR_VERIFICATION`, `CLOSED`.
+- **Issue Statuses:** `NEW` (default on create), `IN_PROGRESS`, `READY_FOR_VERIFICATION` (set by a fix submission), `VERIFIED` (set by a passing test), `CLOSED`.
 - **Issue Sources:** `DASHBOARD` (dashboard submission), `WIDGET` (embedded widget submission).
 - **Guest Attribution:** Issues created via the widget have `source: WIDGET`, `reporterId: null`, and record `guestName`, `guestEmail`, `guestLinkId`, `reviewRoundId`, `pageUrl`, and `context` (element selector, viewport, and scroll information).
 - **Sequential Issue Numbering:** Atomic increment starting at 1 per project. Permanent and never reused after deletion.
 - **Listing & Status Counts:** Number-descending pagination (`page`, `limit`), filtered by `status`, `type`, `priority`, `assigneeId` (`me`, `unassigned`, or UUID), `environmentId`, and substring `search`.
+
+### Release Readiness & Approvals API
+
+Team routes live under `/api/v1/organizations/:orgId/projects/:projectSlug`; changes need `OWNER` or `ADMIN` and the `X-Pinforth-Expected-Actor` header. See the [approvals contract](docs/contracts/approvals-v1.md).
+
+| Endpoint | Auth | Description |
+|---|---|---|
+| `GET /environments/:environmentId/readiness?deploymentId=` | member | What is verified, waiting, unresolved and blocking on one deployment |
+| `POST /approval-requests` | `OWNER`, `ADMIN` | Ask a client to approve one deployment; returns the one-time approval link |
+| `GET /approval-requests`, `GET /approval-requests/:id` | member | Requests on the project, and one request with what changed since it was sent |
+| `POST /approval-requests/:id/withdraw`, `POST /approval-requests/:id/link` | `OWNER`, `ADMIN` | Withdraw a request, or replace its link |
+| `GET /api/v1/organizations/:orgId/approval-count` | member | Open requests across the workspace |
+| `GET /api/v1/approvals/current` | approval Bearer token | The client's frozen copy and decision |
+| `POST /api/v1/approvals/current/decision` | approval Bearer token | Approve or request changes, confirmed by name and email |
+
+### Attachments API
+
+Under `/api/v1/organizations/:orgId/projects/:projectSlug`; uploads and removal need the `X-Pinforth-Expected-Actor` header. See the [attachments contract](docs/contracts/attachments-v1.md).
+
+| Endpoint | Auth | Description |
+|---|---|---|
+| `POST /issues/:number/attachments` | member (verified email) | Multipart `file` and `clientUploadId`: add a file to an existing issue |
+| `POST /uploads` | member (verified email) | Hold a file for a new issue or a test's evidence (`purpose`, `issueNumber` for evidence) |
+| `GET /attachments/:id` | member | Details with five-minute signed `fileUrl` and `thumbnailUrl` |
+| `DELETE /issues/:number/attachments/:id` | uploader, `OWNER`, `ADMIN` | Remove an issue file; verification evidence can't be removed |
+| `GET /api/v1/attachment-files/:token` | signed link | Streams the file privately, with no-store, nosniff and sandbox headers |
 
 ### Invitations API
 
@@ -559,15 +623,15 @@ Base path: `/api/v1/organizations/:orgId/projects/:projectSlug/issues`. Every ro
 - Deployment tracking: immutable environment-scoped records with optional commit SHA, URL and notes, database-enforced label uniqueness, cursor pagination, and latest recorded deployment on project detail.
 - Review rounds: creation linked to website environments, open/closed status tracking.
 - Scoped guest review access: secret token generation, URL fragment transmission, single-use handoffs, and short-lived widget sessions.
-- Issue management: concurrency-safe sequential issue numbering, role-based access, filtering, assigned-to-me support, status tab counts, and guest attribution.
+- Issue management: concurrency-safe sequential issue numbering, role-based access, filtering, assigned-to-me support, status tab counts, guest attribution, comments, internal notes and an activity timeline.
+- Fix submission and QA verification: deployment-bound fixes, independent pass or fail testing, self-verification for one-member workspaces, permanent attempt history, and close reasons.
+- Release readiness and client approval: per-deployment readiness and blockers, private expiring approval links, a frozen client copy, and recorded, final decisions.
+- Files and evidence: private object storage, sanitized images with thumbnails, signed delivery, issue files, immutable verification evidence, and guest screenshots in the widget.
 - Full test suite: Next.js unit tests (`pnpm test:web`), feedback widget tests (`pnpm test:widget`), and API integration tests against an isolated PostgreSQL database (`pnpm test:api`).
 - Automated CI pipeline: GitHub Actions workflow (`.github/workflows/ci.yml`) validating linting, types, unit/DOM tests, Prisma schema, migration deployment, API tests, and monorepo build on every PR to `main`.
 
 **Upcoming**
-- Developer fix submission linked to specific deployments.
-- Independent QA verification and issue reopening workflows.
-- Release readiness assessment & blocker tracking.
-- Scoped client release sign-off & auditable approval records.
+- Client progress view and notifications.
 - AI-assisted feedback clarification, reproduction steps, and duplicate detection.
 - Developer coding agent integration via Model Context Protocol (MCP).
 
