@@ -1,4 +1,4 @@
-import type { PendingFix, VerifiedOn } from "@pinforth/shared";
+import { attachmentSchema, type Attachment, type PendingFix, type VerifiedOn } from "@pinforth/shared";
 import { apiFetch, type ApiResult } from "@/lib/auth/api";
 
 /**
@@ -91,9 +91,11 @@ export interface Issue extends IssueSummary {
   closedAt: string | null;
   /** A member snapshot without an email, unlike `reporter`. */
   closedBy: { id: string; name: string | null } | null;
+  /** Files on the issue itself; verification evidence is on its attempt. Absent on older responses. */
+  attachments?: Attachment[];
 }
 
-export type { PendingFix, VerifiedOn };
+export type { Attachment, PendingFix, VerifiedOn };
 
 /** Per-status totals for the other active filters, plus `all`, for the tabs. */
 export type IssueCounts = Record<IssueStatus | "all", number>;
@@ -143,6 +145,8 @@ export interface CreateIssueInput {
   /** The assignee's membership id (not their user id). */
   assigneeId?: string;
   environmentId?: string;
+  /** Files uploaded beforehand with purpose ISSUE; each can be used once. */
+  attachmentIds?: string[];
 }
 
 /** Omitted leaves a field unchanged; `null` clears it. */
@@ -174,7 +178,8 @@ export interface IssueRemoval {
  */
 export type IssueApiOutcome<Data> =
   | { status: "success"; data: Data }
-  | { status: "rejected"; message: string; fields?: IssueFieldErrors }
+  /** `code` tells INVALID_ATTACHMENT (files already used or expired) from field errors. */
+  | { status: "rejected"; message: string; code?: string; fields?: IssueFieldErrors }
   | { status: "unauthorized" }
   | { status: "forbidden"; message: string }
   | { status: "not-found" }
@@ -306,7 +311,10 @@ export function isIssue(value: unknown): value is Issue {
     (value.verifiedOn === null || isVerifiedOn(value.verifiedOn)) &&
     isNullableString(value.closeNote) &&
     isNullableString(value.closedAt) &&
-    (value.closedBy === null || isActor(value.closedBy))
+    (value.closedBy === null || isActor(value.closedBy)) &&
+    (value.attachments === undefined ||
+      (Array.isArray(value.attachments) &&
+        value.attachments.every((file) => attachmentSchema.safeParse(file).success)))
   );
 }
 
@@ -391,7 +399,12 @@ function mapIssueOutcome<Data>(
 
   const fields = fieldErrorsFrom(res.details);
 
-  return { status: "rejected", message: res.message, ...(fields ? { fields } : {}) };
+  return {
+    status: "rejected",
+    message: res.message,
+    ...(res.code ? { code: res.code } : {}),
+    ...(fields ? { fields } : {}),
+  };
 }
 
 const pickField = (key: string) => (data: unknown) =>
@@ -450,9 +463,12 @@ export async function createIssue(
   orgId: string,
   projectSlug: string,
   input: CreateIssueInput,
+  /** Required with `attachmentIds`: the files must be the signed-in user's own. */
+  expectedActorId?: string,
 ): Promise<IssueApiOutcome<Issue>> {
   const res = await apiFetch<unknown>(issuesPath(orgId, projectSlug), {
     method: "POST",
+    headers: expectedActorId ? { "X-Pinforth-Expected-Actor": expectedActorId } : undefined,
     body: JSON.stringify(input),
   });
 

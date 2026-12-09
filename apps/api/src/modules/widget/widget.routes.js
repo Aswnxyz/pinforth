@@ -6,7 +6,7 @@ import { authenticateWidgetSession, createWidgetIssue, exchangeWidgetHandoff } f
 import { uploadFieldsSchema } from "@pinforth/shared";
 import { z } from "zod";
 import { readMultipart, processFile } from "../attachments/files.js";
-import { uploadAttachment } from "../attachments/attachments.service.js";
+import { releasePendingUpload, uploadAttachment } from "../attachments/attachments.service.js";
 import { uploadIpLimiter, uploadIdentityLimiter, uploadGuestSessionLimiter, uploadCapacity } from "../attachments/attachments.routes.js";
 
 const router = Router();
@@ -20,7 +20,7 @@ router.use((req, res, next) => {
   }
 
   if (req.method === "OPTIONS") {
-    res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "POST, DELETE, OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
       "Content-Type, Authorization, X-Idempotency-Key"
@@ -86,6 +86,18 @@ router.post("/uploads", uploadIpLimiter, async (req, _res, next) => {
     tx => authenticateWidgetSession(getBearerToken(req), req.get("origin"), tx, true));
   res.status(result.created ? 201 : 200).json({ success: true, data: { attachment: result.attachment } });
 }));
+
+// Frees a removed image's slot; addressed by the widget's own id, which it has
+// even when the upload's answer never arrived.
+router.delete("/uploads/:clientUploadId", uploadIpLimiter, async (req, _res, next) => {
+  req.widgetSession = await authenticateWidgetSession(getBearerToken(req), req.get("origin"));
+  next();
+}, uploadGuestSessionLimiter, async (req, res) => {
+  const clientUploadId = z.string().trim().min(1).max(128).parse(req.params.clientUploadId);
+  const session = req.widgetSession;
+  const data = await releasePendingUpload({ projectId: session.guestLink.reviewRound.projectId, guestSessionId: session.id }, clientUploadId);
+  res.json({ success: true, data });
+});
 
 router.post("/issues", widgetIssueLimiter, async (req, res) => {
   const token = getBearerToken(req);

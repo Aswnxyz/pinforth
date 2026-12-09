@@ -146,7 +146,7 @@ describe("fix and verification client", () => {
     });
 
     stubFetch({ success: false, code: "VALIDATION_ERROR", message: "Bad", details: [{ path: "note", message: "Required" }] }, 400);
-    expect(await recordVerification(ORG_ID, "site", 12, input, sachin.id)).toEqual({ status: "rejected", message: "Bad", fields: { note: "Required" } });
+    expect(await recordVerification(ORG_ID, "site", 12, input, sachin.id)).toEqual({ status: "rejected", message: "Bad", code: "VALIDATION_ERROR", fields: { note: "Required" } });
   });
 
   it("lists attempts, and never shows a malformed list as empty", async () => {
