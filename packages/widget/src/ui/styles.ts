@@ -119,6 +119,17 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
   color: var(--pf-danger); font-size: 13px; background: color-mix(in srgb, var(--pf-danger) 8%, transparent);
 }
 .ok { color: var(--pf-success); font-weight: 600; }
+.label { margin: 0 0 4px; font-size: 13px; font-weight: 500; }
+.image-field .note { margin-top: 6px; }
+.image-field .row { margin-top: 8px; }
+.images { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.images li { display: flex; gap: 10px; align-items: center; padding: 6px; border: 1px solid var(--pf-border); border-radius: 6px; }
+.images img { flex: none; width: 56px; height: 42px; object-fit: cover; border-radius: 4px; background: var(--pf-surface-muted); }
+.image-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.image-meta .sub, .image-meta .err { margin: 0; font-size: 12px; }
+.image-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-actions { display: flex; gap: 12px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 :focus-visible { outline: 2px solid var(--pf-accent); outline-offset: 2px; }
 

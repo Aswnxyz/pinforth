@@ -101,6 +101,7 @@ export function reportForm({
   message,
   fields,
   submitLabel,
+  extra,
   onRepick,
   onSubmit,
   onCancel,
@@ -111,6 +112,8 @@ export function reportForm({
   message: string | null;
   fields: Partial<Record<FieldName, string>>;
   submitLabel: string;
+  /** Shown above the buttons, e.g. the screenshots field. */
+  extra?: Node | null;
   onRepick: () => void;
   onSubmit: () => void;
   onCancel: () => void;
@@ -147,6 +150,7 @@ export function reportForm({
     field("Title", title, fields.title, true),
     field("Description", description, fields.description),
     h("div", { className: "grid" }, field("Type", type, fields.type), field("Priority", priority, fields.priority)),
+    extra ?? null,
     h(
       "div",
       { className: "row" },
