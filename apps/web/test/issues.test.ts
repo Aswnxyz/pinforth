@@ -290,6 +290,7 @@ describe("issue client", () => {
     expect(await createIssue(ORG_ID, PROJECT, { title: "x", type: "BUG", priority: "LOW" })).toEqual({
       status: "rejected",
       message: "Some fields need attention",
+      code: "VALIDATION_ERROR",
       fields: { title: "Title is too short", assigneeId: "Not a member" },
     });
   });

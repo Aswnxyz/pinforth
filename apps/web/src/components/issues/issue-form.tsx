@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { FormAlert } from "@/components/ui/form-alert";
 import { SelectField } from "@/components/ui/select-field";
@@ -42,6 +42,8 @@ export function IssueForm({
   submitLabel = "Create issue",
   cancelHref,
   onCancelNavigate,
+  extra,
+  blocked = false,
 }: {
   /** Null when the members could not be read; the issue starts unassigned. */
   assignees: readonly AssigneeOption[] | null;
@@ -53,6 +55,10 @@ export function IssueForm({
   submitLabel?: string;
   cancelHref: string;
   onCancelNavigate?: () => void;
+  /** Extra fields shown above the buttons, such as files. */
+  extra?: ReactNode;
+  /** Holds submission back, e.g. while files are still uploading. */
+  blocked?: boolean;
 }) {
   const [values, setValues] = useState<IssueFormValues>(EMPTY_ISSUE_VALUES);
   const [localErrors, setLocalErrors] = useState<IssueFieldErrors>({});
@@ -76,7 +82,7 @@ export function IssueForm({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current || pending) return;
+    if (submitting.current || pending || blocked) return;
 
     const errors = validateIssueValues(values);
     if (Object.keys(errors).length > 0) {
@@ -181,9 +187,11 @@ export function IssueForm({
         </p>
       ) : null}
 
+      {extra}
+
       <div className="flex flex-col gap-2 sm:flex-row-reverse sm:justify-start">
         <div className="sm:w-48">
-          <SubmitButton pending={pending} pendingLabel="Creating…">
+          <SubmitButton pending={pending} pendingLabel="Creating…" disabled={blocked}>
             {submitLabel}
           </SubmitButton>
         </div>

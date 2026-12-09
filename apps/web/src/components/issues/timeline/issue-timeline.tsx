@@ -53,7 +53,13 @@ export function IssueTimeline({
 }) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
-  const timeline = useIssueTimeline(orgId, projectSlug, issue.number, issue.updatedAt);
+  const timeline = useIssueTimeline(
+    orgId,
+    projectSlug,
+    issue.number,
+    // Adding or removing a file writes activity without touching updatedAt.
+    `${issue.updatedAt}|${(issue.attachments ?? []).map((file) => file.id).join(",")}`,
+  );
   const ids = { orgId, projectSlug, number: issue.number };
   const { state } = timeline;
 

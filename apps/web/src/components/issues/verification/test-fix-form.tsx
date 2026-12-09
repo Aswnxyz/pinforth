@@ -2,10 +2,15 @@
 
 import { useId, useState, type FormEvent } from "react";
 import { VERIFICATION_NOTE_MAX_LENGTH } from "@pinforth/shared";
+import { HeldFiles, readyIds } from "@/components/attachments/held-files";
+import { useUploadQueue } from "@/components/attachments/use-upload-queue";
 import { RecordDeploymentForm } from "@/components/deployments/record-deployment-form";
 import { FormAlert } from "@/components/ui/form-alert";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { TextArea } from "@/components/ui/text-area";
+import { uploadPendingFile } from "@/lib/attachments/api";
+import { FILE_TYPES_LABEL } from "@/lib/attachments/attachment-values";
+import { useAuth } from "@/lib/auth/context";
 import { focusFirstInvalid } from "@/lib/auth/validation";
 import type { PendingFix } from "@/lib/issues/api";
 import {
@@ -19,6 +24,8 @@ import { DeploymentPicker } from "./deployment-picker";
 import { secondaryButton } from "./styles";
 import { useEnvironmentDeployments } from "./use-environment-deployments";
 import type { RetrySafeSender } from "./use-retry-safe-send";
+
+const EVIDENCE_USED_MESSAGE = "An evidence file expired or was already used. Remove it, add it again, then record the result.";
 
 const RESULTS = [
   { value: "PASS", label: "Passed", hint: "It works on this deployment." },
@@ -65,6 +72,14 @@ export function TestFixForm({
   const [values, setValues] = useState<TestValues>({ result: "", note: "", deploymentId: fix.deployment.id });
   const [errors, setErrors] = useState<VerificationFieldErrors>({});
   const [message, setMessage] = useState<string | null>(null);
+  const { user } = useAuth();
+  const evidence = useUploadQueue({
+    scope: user ? `${user.id}|${orgId}|${projectSlug}|${issueNumber}|${fix.id}` : null,
+    send: (file, clientUploadId, onProgress) =>
+      uploadPendingFile(orgId, projectSlug, { purpose: "VERIFICATION", issueNumber }, file, clientUploadId, user?.id ?? "", onProgress),
+    onLogin,
+    countDone: true,
+  });
   const pending = sender.state?.pending ?? false;
   const locked = parentLocked || sender.state !== null;
 
@@ -75,7 +90,7 @@ export function TestFixForm({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (locked || sender.isLocked()) return;
+    if (locked || sender.isLocked() || evidence.busy) return;
 
     const prepared = prepareTest(values, fix.id, newMutationId());
     if ("errors" in prepared) {
@@ -86,7 +101,8 @@ export function TestFixForm({
       return;
     }
 
-    const input = prepared.input;
+    const evidenceIds = readyIds(evidence);
+    const input = evidenceIds.length > 0 ? { ...prepared.input, evidenceIds } : prepared.input;
     void sender.run(
       { kind: "test", input },
       ({ input }, expectedActorId) => {
@@ -110,6 +126,7 @@ export function TestFixForm({
             }
             return setMessage(outcome.message);
           case "rejected":
+            if (outcome.code === "INVALID_ATTACHMENT") return setMessage(EVIDENCE_USED_MESSAGE);
             if (outcome.fields) return setErrors(outcome.fields);
             return setMessage(outcome.message);
           case "forbidden":
@@ -217,8 +234,15 @@ export function TestFixForm({
         error={errors.note}
       />
 
+      <HeldFiles
+        queue={evidence}
+        label="Evidence (optional)"
+        hint={`A screenshot or recording of what you saw. ${FILE_TYPES_LABEL}. It stays with this result and can’t be removed later.`}
+        disabled={locked || !user}
+      />
+
       <div className="space-y-2">
-        <SubmitButton pending={pending} pendingLabel="Recording…" disabled={locked}>
+        <SubmitButton pending={pending} pendingLabel="Recording…" disabled={locked || evidence.busy}>
           Record result
         </SubmitButton>
         <button type="button" onClick={() => { if (!sender.isLocked()) onCancel(); }} disabled={locked} className={secondaryButton}>
