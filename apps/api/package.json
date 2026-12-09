@@ -13,7 +13,8 @@
     "db:check": "node src/scripts/check-db.js",
     "test": "prisma generate && vitest run",
     "test:watch": "prisma generate && vitest",
-    "attachments:cleanup": "node src/scripts/cleanup-attachments.js"
+    "attachments:cleanup": "node src/scripts/cleanup-attachments.js",
+    "notifications:send": "node src/scripts/send-notifications.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1181.0",

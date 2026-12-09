@@ -1,3 +1,4 @@
+import { connect } from "node:net";
 import nodemailer from "nodemailer";
 import { env } from "../config/env.js";
 
@@ -5,23 +6,36 @@ import { env } from "../config/env.js";
 // Each message: { to, subject, text, html }.
 export const testOutbox = [];
 
-const transport =
-  env.NODE_ENV === "test"
-    ? null
-    : nodemailer.createTransport({
-        host: env.SMTP_HOST,
-        port: env.SMTP_PORT,
-        secure: env.SMTP_SECURE,
-        ...(env.SMTP_USER ? { auth: { user: env.SMTP_USER, pass: env.SMTP_PASS } } : {}),
-      });
+const smtpOptions = {
+  host: env.SMTP_HOST,
+  port: env.SMTP_PORT,
+  secure: env.SMTP_SECURE,
+  ...(env.SMTP_USER ? { auth: { user: env.SMTP_USER, pass: env.SMTP_PASS } } : {}),
+};
+const transport = env.NODE_ENV === "test" ? null : nodemailer.createTransport(smtpOptions);
 
-export async function sendMail(message) {
+export async function sendMail(message, { signal } = {}) {
+  signal?.throwIfAborted();
   if (!transport) {
     testOutbox.push(message);
     return;
   }
 
-  await transport.sendMail({ from: env.MAIL_FROM, ...message });
+  // Queue attempts own an abortable socket. Nodemailer still negotiates TLS
+  // and handles SMTP, including when using a preconnected socket.
+  const mailTransport = signal ? nodemailer.createTransport({
+    ...smtpOptions,
+    getSocket({ host, port }, callback) {
+      const socket = connect({ host, port, signal });
+      socket.once("error", callback);
+      socket.once("connect", () => {
+        socket.off("error", callback);
+        callback(null, { connection: socket });
+      });
+    },
+  }) : transport;
+
+  await mailTransport.sendMail({ from: env.MAIL_FROM, ...message });
 }
 
 const pending = new Set();
