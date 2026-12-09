@@ -17,6 +17,7 @@
     "notifications:send": "node src/scripts/send-notifications.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.18.0",
     "@aws-sdk/client-s3": "^3.1181.0",
     "@node-rs/argon2": "^2.2.2",
     "@pinforth/shared": "workspace:*",

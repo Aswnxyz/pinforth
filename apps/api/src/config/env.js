@@ -8,6 +8,11 @@ const currentDir = dirname(fileURLToPath(import.meta.url));
 
 config({ path: resolve(currentDir, "../../../../.env"), quiet: true });
 
+const budgetLimit = (fallback) => z.preprocess(
+  value => value === "" ? undefined : value,
+  z.coerce.number().int().min(0).max(2147483647).default(fallback),
+);
+
 const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
@@ -47,6 +52,15 @@ const envSchema = z.object({
     .transform((value) => value === "true"),
   // Public URL of the web app, used to build links in emails.
   APP_URL: z.url().default("http://localhost:3000"),
+  ANTHROPIC_API_KEY: z.string().trim().optional(),
+  GROQ_API_KEY: z.string().trim().optional(),
+  AI_PROVIDER: z.enum(["groq", "anthropic"]).default("groq"),
+  AI_MODEL: z.string().trim().optional(),
+  AI_REASONING_EFFORT: z.enum(["low", "medium", "high"]).default("low"),
+  GROQ_RPM: budgetLimit(30),
+  GROQ_RPD: budgetLimit(1000),
+  GROQ_TPM: budgetLimit(8000),
+  GROQ_TPD: budgetLimit(200000),
   MAIL_FROM: z.string().default("Pinforth <no-reply@pinforth.local>"),
   // Defaults point at Mailpit from docker-compose.yml.
   SMTP_HOST: z.string().default("localhost"),

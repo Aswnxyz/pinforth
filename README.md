@@ -97,7 +97,7 @@ The key focus is not just reporting bugs, but ensuring that reported issues are 
 | Continuous Integration | GitHub Actions |
 | File Storage | S3-compatible object storage (MinIO locally, Cloudflare R2 in production), sharp for image processing |
 | Background Processing (planned) | Redis, BullMQ |
-| AI Integration (planned) | LLM APIs |
+| AI foundation | Groq Chat Completions by default, with optional Anthropic Messages |
 | Testing | Vitest, Supertest (API), Happy DOM (Widget) |
 
 The project is a pnpm workspaces monorepo. The frontend (`apps/web`), feedback widget (`packages/widget`), and shared package (`packages/shared`) use TypeScript; the backend (`apps/api`) is plain JavaScript (ES modules) and runs directly on Node.js with no build step.
@@ -435,6 +435,17 @@ In production, set `APP_URL` to the public dashboard HTTPS origin, configure `MA
 - A first approval decision notifies the request creator if still a member, plus owners and admins. A widget report notifies the round creator, falling back to owners and admins. A guest reply notifies the assignee, then the round creator, then owners and admins.
 - Feedback batches per recipient and round wait for two minutes of quiet or 15 minutes from the oldest fresh report. Individual sends run after commit and are recovered by the sweep if needed. The queue retries after 1, 5, 15 and 60 minutes and marks a fifth failure terminal. SMTP delivery is at least once because a message can be accepted before the send acknowledgement reaches the database.
 - Before deploying Phase 7, run `pnpm --filter @pinforth/api exec prisma migrate deploy` against the intended production database and regenerate Prisma through the build. Apply `20261209000000_guest_comment_authorship`, `20261209010000_notification_queue`, and `20261209020000_approval_link_email_attempts` in order. Start the scheduler with the deployment.
+
+### Workspace AI foundation
+
+The workspace AI settings API is available. Owners can enable AI for their workspace after configuring the API server. Suggestion routes and UI are planned. The app starts and serves its existing features without AI credentials.
+
+- Groq is the default provider. Set server-side `GROQ_API_KEY`. The default model is `openai/gpt-oss-120b`. Set `AI_MODEL=openai/gpt-oss-20b` to select the smaller model. `AI_REASONING_EFFORT` defaults to `low`.
+- Set `AI_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` to opt in to paid Anthropic usage. Leave `AI_MODEL` unset for `claude-opus-5-5`. Local Anthropic development can use the configured `ant auth login` profile.
+- Configure the shared Groq budget with `GROQ_RPM`, `GROQ_RPD`, `GROQ_TPM` and `GROQ_TPD`. Defaults are 30 requests and 8,000 tokens per rolling minute, and 1,000 requests and 200,000 tokens per rolling 24 hours. All API instances sharing the database must use the same limits. These caps do not guarantee zero billing. [Groq rate limits](https://console.groq.com/docs/rate-limits)
+- The configured external provider receives the allowlisted issue content. Review its data controls and retention policy before enabling AI. Groq organization admins can enable Zero Data Retention in GroqCloud Data Controls. [Groq data controls](https://console.groq.com/docs/your-data)
+
+Deploy the AI foundation and provider migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting this version of the API. See the settings routes, budget behavior and privacy details in the [AI assist contract](docs/contracts/ai-assist-v1.md).
 
 ## API Reference
 

@@ -26,6 +26,11 @@ export default defineConfig({
       JWT_ACCESS_SECRET: "test-only-secret-at-least-32-characters-long",
       // Rate limits are covered by their own test, which turns them back on.
       AUTH_RATE_LIMIT: "false",
+      ANTHROPIC_API_KEY: "",
+      GROQ_API_KEY: "",
+      AI_PROVIDER: "groq",
+      AI_MODEL: "",
+      AI_REASONING_EFFORT: "low",
     },
     // Test files share one database.
     fileParallelism: false,
