@@ -1,6 +1,6 @@
 # Pinforth API Contract: AI-Assisted Triage (v1)
 
-**Status:** BE-1 shared schemas, BE-2 foundation and BE-3 write-up endpoints and team issue fields are implemented. Duplicate detection, model evaluation, agent access and frontend work are pending.
+**Status:** BE-1 shared schemas, BE-2 foundation, BE-3 write-up endpoints, and BE-4 duplicate detection are implemented. Model evaluation, agent access and frontend work are pending.
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/ai-assist.ts`
@@ -150,9 +150,13 @@ Limits: title 1–120 characters; up to 10 steps and 8 criteria, each 1–300; u
 
 ## 7. Duplicates
 
-### 7.1 Similar issues (no AI)
+Paths in this section are relative to `/organizations/:orgId/projects/:projectSlug/issues/:number`.
 
-`GET …/issues/:number/similar`, member. Uses `pg_trgm` (`CREATE EXTENSION IF NOT EXISTS pg_trgm` in the migration, plus a GIN trigram index on `Issue.title`). Candidates are issues in the same project, not the issue itself, open or closed within the last 90 days, ranked by title similarity (with description similarity as a tie-break) and returned when the score is at least 0.3. Up to 10:
+### 7.1 Similar issues
+
+`GET /similar` is available to any organization member. It uses PostgreSQL `pg_trgm` with a GIN trigram index on titles. The search includes other issues in the same project that are open or have a `closedAt` in the last 90 days. A closed issue with no closure timestamp is excluded. The source issue must exist in the project or the API returns 404. This endpoint runs independently of AI settings, credentials and quotas.
+
+The API returns up to 10 results with title similarity of at least 0.3. It sorts by title similarity descending, then description similarity descending, then issue number ascending. Missing descriptions contribute zero to the tie-break. The response contains only these fields:
 
 ```json
 { "issues": [{ "number": 12, "title": "Cart bar covers checkout on mobile", "status": "IN_PROGRESS", "closeReason": null, "score": 0.62 }] }
@@ -160,19 +164,37 @@ Limits: title 1–120 characters; up to 10 steps and 8 criteria, each 1–300; u
 
 ### 7.2 AI duplicate check
 
-`POST …/issues/:number/ai/duplicates`, same access as write-ups, body `{ clientMutationId }`. The server takes the top 15 trigram candidates (score at least 0.15). With no candidates it returns 200 `{ suggestion: null, reason: "NO_CANDIDATES" }` without calling the model or using the limit.
+`POST /ai/duplicates` requires the same access and settings as write-up generation. Send `{ clientMutationId }` and `X-Pinforth-Expected-Actor`. After checking for a replay, the server uses the same ranking to select at most 15 candidates with title similarity of at least 0.15. New successful generation returns 201 `{ suggestion }`. A terminal replay returns 200 with the stored suggestion even if the candidate set changes. An identical request still in progress returns 409.
 
-Output:
+With no eligible candidates the server returns 200 `{ suggestion: null, reason: "NO_CANDIDATES" }` before reserving workspace, member or provider quota. This outcome stores no suggestion. Retrying the key can start generation if eligible candidates later appear.
+
+Duplicate suggestion output:
 
 ```json
 { "matches": [{ "number": 12, "verdict": "SAME_PROBLEM", "reason": "Both describe the cart bar covering checkout below 400px." }] }
 ```
 
-`verdict` is `SAME_PROBLEM`, `RELATED` or `DIFFERENT`; `reason` up to 300 characters. The server drops any number that wasn't a candidate. Nothing is applied.
+Verdicts are `SAME_PROBLEM`, `RELATED` or `DIFFERENT`. Reasons are limited to 300 characters. The server drops numbers that were never candidates and discards all entries for a number repeated in the model output. The AI records a suggestion only. Issue status and duplicate relationships change through the standard human issue PATCH flow.
 
 ### 7.3 Closing as a duplicate
 
-The issue `PATCH` accepts `duplicateOfNumber` only together with `status: CLOSED` and `closeReason: DUPLICATE`. It must be another issue in the same project (400 `VALIDATION_ERROR` otherwise). Stored as `Issue.duplicateOfId` (SET NULL) and shown on both issues. The `ISSUE_CLOSED` activity value includes `duplicateOfNumber`.
+Issue `PATCH` accepts optional `duplicateOfNumber` with `status: CLOSED` and `closeReason: DUPLICATE`. The number is a positive integer scoped to the current project. An invalid target, a self-reference or a relationship that would create a cycle returns 400 `VALIDATION_ERROR`. Chains are allowed when acyclic. Existing lifecycle rules still apply, including the requirement that a verified issue must close as `RESOLVED`.
+
+Relationship changes and issue deletion take the organization lock before the issue lock. A closure writes the relationship and historical target number in `ISSUE_CLOSED.newValue.duplicateOfNumber` in the same transaction. Closing without a target records null. An already closed issue cannot be assigned a different target. Repeating the same target preserves the original closure and history. Reopening clears the active relationship. Deleting the target clears incoming links with `ON DELETE SET NULL`. Both operations preserve historical closure entries of surviving issues.
+
+Team issue detail and mutations returning issue detail include:
+
+```json
+{
+  "duplicateOfNumber": 12,
+  "duplicates": {
+    "issues": [{ "number": 35, "title": "Checkout button covered on mobile" }],
+    "hasMore": false
+  }
+}
+```
+
+`duplicateOfNumber` is null when there is no active target. The reverse list includes only the current project's direct incoming links, up to 20 in descending issue-number order. `hasMore` signals that additional links exist. Widget, client-progress and public approval responses omit these fields.
 
 ## 8. Errors
 
@@ -220,4 +242,4 @@ Render all AI output and client text as plain text.
 
 ## 12. Rollout
 
-Apply `20261209030000_ai_foundation`, `20261209040000_ai_providers_and_budgets` and `20261210000000_ai_write_up` with `prisma migrate deploy`, then regenerate Prisma. The BE-3 migration adds both team issue fields with empty defaults and the three new activity types. Duplicate relationships and trigram search remain pending. AI stays off in each workspace until its owner turns it on.
+Apply `20261209030000_ai_foundation`, `20261209040000_ai_providers_and_budgets`, `20261210000000_ai_write_up` and `20261210010000_ai_duplicate_detection` with `prisma migrate deploy`, then regenerate Prisma. The BE-3 migration adds both team issue fields with empty defaults and the three new activity types. The BE-4 migration enables `pg_trgm`, builds the title index, and adds the nullable duplicate relationship and its index. The migration role needs permission to install `pg_trgm` if the extension is absent. AI stays off in each workspace until its owner turns it on.

@@ -466,6 +466,7 @@ model Issue {
   closeNote        String?       @db.Text
   closedAt         DateTime?      @db.Timestamptz(3)
   closedById       String?       @db.Uuid
+  duplicateOfId    String?       @db.Uuid
   createdAt        DateTime       @default(now()) @db.Timestamptz(3)
   updatedAt        DateTime       @updatedAt @db.Timestamptz(3)
 
@@ -476,6 +477,8 @@ model Issue {
   reviewRound    ReviewRound?        @relation(fields: [reviewRoundId], references: [id], onDelete: SetNull)
   guestLink      GuestAccessLink?    @relation(fields: [guestLinkId], references: [id], onDelete: SetNull)
   closedBy       User?               @relation("IssueCloser", fields: [closedById], references: [id], onDelete: SetNull)
+  duplicateOf    Issue?              @relation("IssueDuplicates", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates     Issue[]             @relation("IssueDuplicates")
   attachments    Attachment[] @relation("AttachmentIssue")
   intendedAttachments Attachment[] @relation("AttachmentTarget")
   comments       IssueComment[]
@@ -491,6 +494,8 @@ model Issue {
   @@index([reviewRoundId])
   @@index([guestLinkId])
   @@index([closedById])
+  @@index([duplicateOfId, number])
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin)
   @@unique([guestLinkId, clientMutationId])
 }
 

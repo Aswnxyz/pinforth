@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import {
-  aiRequestSchema, aiSuggestionListResponseSchema, aiSuggestionResponseSchema, applyWriteUpSchema,
+  aiDuplicatesResponseSchema, aiRequestSchema, aiSuggestionListResponseSchema, aiSuggestionResponseSchema, applyWriteUpSchema,
   listAiSuggestionsQuerySchema,
 } from "@pinforth/shared";
 import { notFound } from "../../lib/errors.js";
@@ -40,17 +40,26 @@ aiIssueRoutes.use((_req, res, next) => {
   next();
 });
 
-aiIssueRoutes.post("/write-up", requireExpectedActor, async (req, res) => {
+async function generateSuggestion(req, kind) {
   const scope = issueScope(req);
   const input = aiRequestSchema.parse(req.body);
-  const result = await executeAiSuggestion({
+  return executeAiSuggestion({
     ...scope, ...input,
     issueId: await findAiIssueId(prisma, scope),
     actorId: getAuth(req).userId,
     expectedActorId: req.get("X-Pinforth-Expected-Actor"),
-    kind: "WRITE_UP",
+    kind,
   });
+}
+
+aiIssueRoutes.post("/write-up", requireExpectedActor, async (req, res) => {
+  const result = await generateSuggestion(req, "WRITE_UP");
   sendSuggestion(res, result.suggestion, result.created ? 201 : 200);
+});
+
+aiIssueRoutes.post("/duplicates", requireExpectedActor, async (req, res) => {
+  const { created, ...data } = await generateSuggestion(req, "DUPLICATES");
+  res.status(created ? 201 : 200).json({ success: true, data: aiDuplicatesResponseSchema.parse(data) });
 });
 
 aiIssueRoutes.get("/suggestions", async (req, res) => {
