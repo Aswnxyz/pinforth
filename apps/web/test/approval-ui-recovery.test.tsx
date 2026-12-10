@@ -94,6 +94,15 @@ describe("frozen snapshot link review", () => {
     expect(container.querySelector<HTMLInputElement>('input[id^="approval-link-"]')?.value).toBe("https://app/approve#token=secret");
   });
 
+  it("says the link was emailed, while still gating the copy on review", async () => {
+    await act(() => root?.render(createElement(ApprovalLinkOnce, {
+      request, link: "https://app/approve#token=secret", linkEmail: "SENT", provisionalSnapshot: provisional,
+      requestHref: "/request/1",
+    })));
+    expect(container.textContent).toContain("Emailed to client@example.com");
+    expect(container.querySelector('input[id^="approval-link-"]')).toBeNull();
+  });
+
   it("shows terminal creation replay state without exposing management link controls", async () => {
     await act(() => root?.render(createElement(ApprovalLinkOnce, {
       request: { ...request, status: "WITHDRAWN" } as ApprovalRequestDetail,
@@ -135,6 +144,27 @@ describe("safe link rotation", () => {
     await click("Make a new link");
     expect(mocks.replace).toHaveBeenCalledTimes(3);
     expect(container.querySelector<HTMLInputElement>('input[id^="approval-link-"]')?.value).toContain("rotation-3");
+  });
+
+  it("emails a new link only when asked, and says whether the email went out", async () => {
+    mocks.replace.mockResolvedValueOnce({ status: "success", created: true, data: { request, link: "https://app/approve#token=one", linkEmail: null } });
+    mocks.replace.mockResolvedValueOnce({ status: "success", created: true, data: { request, link: "https://app/approve#token=two", linkEmail: "FAILED" } });
+    await act(() => root?.render(createElement(RequestActions, {
+      orgId: "org", projectSlug: "site", request, meId: "actor-a", onCheckActor: async () => "actor-a",
+      onChanged: vi.fn(), onStale: vi.fn(), onLogin: vi.fn(),
+    })));
+
+    await click("Make a new link");
+    expect(container.textContent).toContain("Also email the new link to client@example.com");
+    await click("Make a new link");
+    expect(mocks.replace).toHaveBeenLastCalledWith("org", "site", "request-1", "actor-a", false);
+    expect(container.textContent).not.toContain("couldn’t send the email");
+
+    await click("Make a new link");
+    await act(() => { container.querySelector<HTMLInputElement>('[role="alertdialog"] input[type="checkbox"]')!.click(); });
+    await click("Make a new link");
+    expect(mocks.replace).toHaveBeenLastCalledWith("org", "site", "request-1", "actor-a", true);
+    expect(container.textContent).toContain("We couldn’t send the email. Copy the link below");
   });
 
   it("locks synchronous duplicate rotation attempts", async () => {

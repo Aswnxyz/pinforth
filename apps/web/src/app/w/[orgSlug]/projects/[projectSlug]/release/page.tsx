@@ -14,7 +14,7 @@ import { useEnvironmentDeployments } from "@/components/issues/verification/use-
 import { FormAlert } from "@/components/ui/form-alert";
 import { SelectField } from "@/components/ui/select-field";
 import type { ApprovalRequestDetail } from "@/lib/approvals/api";
-import type { FrozenApprovalSnapshot } from "@pinforth/shared";
+import type { ApprovalLinkEmailStatus, FrozenApprovalSnapshot } from "@pinforth/shared";
 import { useAuth } from "@/lib/auth/context";
 import { formatDeploymentTime } from "@/lib/deployments/deployment-values";
 import { loadIssueWorkspace } from "@/lib/issues/issue-loading";
@@ -87,6 +87,7 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
   const [mode, setMode] = useState<"view" | "form" | {
     request: ApprovalRequestDetail;
     link: string | null;
+    linkEmail: ApprovalLinkEmailStatus | null;
     provisionalSnapshot: FrozenApprovalSnapshot | null;
   }>("view");
   const [notice, setNotice] = useState<string | null>(null);
@@ -148,7 +149,7 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
             No deployments recorded on this environment yet. Record one on the project page first.
           </p>
         ) : typeof mode === "object" ? (
-          <ApprovalLinkOnce request={mode.request} link={mode.link} provisionalSnapshot={mode.provisionalSnapshot} requestHref={requestHref(mode.request.id)}
+          <ApprovalLinkOnce request={mode.request} link={mode.link} linkEmail={mode.linkEmail} provisionalSnapshot={mode.provisionalSnapshot} requestHref={requestHref(mode.request.id)}
             onDone={() => setMode("view")} />
         ) : !readiness ? (
           data.readiness.state.kind === "unavailable" || data.readiness.state.kind === "forbidden" || data.readiness.state.kind === "not-found" ? (

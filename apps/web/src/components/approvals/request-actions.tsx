@@ -9,7 +9,9 @@ import {
   type ApprovalApiOutcome,
   type ApprovalRequestDetail,
 } from "@/lib/approvals/api";
-import { formatDateTime, UNCONFIRMED_LINK_MESSAGE } from "@/lib/approvals/approval-values";
+import { formatDateTime, linkEmailNotice, UNCONFIRMED_LINK_MESSAGE } from "@/lib/approvals/approval-values";
+import type { ApprovalLinkEmailStatus } from "@pinforth/shared";
+import { LinkEmailNotice } from "./link-email-notice";
 import { LinkReveal } from "./link-reveal";
 import { SendRecovery } from "./send-recovery";
 import { useActorBoundSend } from "./use-actor-bound-send";
@@ -50,6 +52,8 @@ export function RequestActions({
   const [confirming, setConfirming] = useState<Confirming>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [newLink, setNewLink] = useState<string | null>(null);
+  const [emailNewLink, setEmailNewLink] = useState(false);
+  const [newLinkEmail, setNewLinkEmail] = useState<ApprovalLinkEmailStatus | null>(null);
   const [linkPending, setLinkPending] = useState(false);
   const [rotationUncertain, setRotationUncertain] = useState(false);
   const withdraw = useActorBoundSend(
@@ -80,6 +84,7 @@ export function RequestActions({
     setConfirming(null);
     // Any outstanding capability is unsafe once a rotation or withdrawal starts.
     setNewLink(null);
+    setNewLinkEmail(null);
 
     try {
       if (action === "withdraw") {
@@ -91,12 +96,13 @@ export function RequestActions({
 
       setLinkPending(true);
       setRotationUncertain(false);
-      const outcome = await replaceApprovalLink(orgId, projectSlug, request.id, actorId);
+      const outcome = await replaceApprovalLink(orgId, projectSlug, request.id, actorId, emailNewLink);
       if (!mounted.current || currentContext.current !== startedIn) return;
       setLinkPending(false);
       if (outcome.status === "success" && outcome.data.link) {
         setRotationUncertain(false);
         setNewLink(outcome.data.link);
+        setNewLinkEmail(outcome.data.linkEmail);
         return onChanged(outcome.data.request);
       }
       if (outcome.status === "success" || outcome.status === "unavailable") {
@@ -140,6 +146,7 @@ export function RequestActions({
             New link ready. <strong className="font-semibold">It won’t be shown again.</strong> The previous link no
             longer works. This one works until {formatDateTime(request.expiresAt)}.
           </p>
+          <LinkEmailNotice notice={linkEmailNotice(newLinkEmail, request.approverEmail)} />
           <LinkReveal key={newLink} id={request.id} link={newLink} />
         </div>
       ) : null}
@@ -160,6 +167,13 @@ export function RequestActions({
                 ? "The last rotation may have invalidated the earlier link. Make another link to get a link you can share."
                 : `Make a new link? The link ${request.approverName} has now stops working.`}
           </p>
+          {confirming === "link" ? (
+            <label className="flex items-start gap-2 text-sm text-foreground">
+              <input type="checkbox" checked={emailNewLink} disabled={busy}
+                onChange={(event) => setEmailNewLink(event.currentTarget.checked)} className="mt-1 accent-accent" />
+              Also email the new link to {request.approverEmail}
+            </label>
+          ) : null}
           <div className="flex flex-col gap-2 sm:flex-row">
             <button type="button" disabled={busy || !meId} aria-busy={busy} className={dangerButton} onClick={() => void confirmAction()}>
               {busy ? "Working…" : confirming === "withdraw" ? "Withdraw request" : "Make a new link"}

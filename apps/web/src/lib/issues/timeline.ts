@@ -73,6 +73,12 @@ export function actorName(actor: { name: string | null } | null): string {
   return actor.name?.trim() || "A team member";
 }
 
+/** Client replies carry the reviewer recorded on their link instead of a member. */
+export function commentAuthorName(comment: Pick<IssueComment, "author" | "guest">): string {
+  if (comment.guest) return comment.guest.name?.trim() || comment.guest.email?.trim() || "Client reviewer";
+  return actorName(comment.author);
+}
+
 const label = (labels: Record<string, string>, value: unknown) =>
   typeof value === "string" ? labels[value] ?? value : "unknown";
 
@@ -152,9 +158,9 @@ export function describeActivity(entry: ActivityEntry): string {
 export const canEditComment = (comment: IssueComment, userId: string | null) =>
   !comment.deletedAt && userId !== null && comment.author?.id === userId;
 
-/** Authors delete their own; owners and admins can delete any. */
+/** Authors delete their own; owners and admins can delete any member comment. Client replies can't be deleted. */
 export const canDeleteComment = (comment: IssueComment, userId: string | null, isManager: boolean) =>
-  !comment.deletedAt && (isManager || (userId !== null && comment.author?.id === userId));
+  !comment.deletedAt && !comment.guest && (isManager || (userId !== null && comment.author?.id === userId));
 
 export function validateCommentBody(body: string): string | null {
   const trimmed = body.trim();
