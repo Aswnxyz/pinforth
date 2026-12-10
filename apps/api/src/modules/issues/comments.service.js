@@ -2,7 +2,7 @@ import { z } from "zod";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 
-const commentSelect = {
+export const commentSelect = {
   id: true,
   issueId: true,
   body: true,
@@ -14,6 +14,8 @@ const commentSelect = {
   authorKind: true,
   guestName: true,
   guestEmail: true,
+  agentTokenId: true,
+  agentName: true,
 };
 
 const activitySelect = {
@@ -27,12 +29,15 @@ const activitySelect = {
 
 const uuidSchema = z.uuid();
 
-const toComment = (comment) => ({
+export const toComment = (comment) => ({
   id: comment.id,
   issueId: comment.issueId,
   author: comment.author ?? null,
   guest: comment.authorKind === "GUEST"
     ? { name: comment.guestName, email: comment.guestEmail }
+    : null,
+  agent: comment.authorKind === "AGENT"
+    ? { tokenId: comment.agentTokenId, name: comment.agentName }
     : null,
   // Deleted bodies are never serialized.
   body: comment.deletedAt ? null : comment.body,
@@ -101,6 +106,7 @@ export async function updateComment(projectId, number, commentId, authorId, inpu
   if (existing.authorKind === "GUEST") {
     throw forbidden("Guest replies cannot be edited");
   }
+  if (existing.authorKind === "AGENT") throw forbidden("Agent notes cannot be edited");
 
   if (existing.deletedAt) {
     throw conflict("Comment has been deleted");

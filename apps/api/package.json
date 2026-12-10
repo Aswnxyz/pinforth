@@ -19,6 +19,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "1.18.0",
     "@aws-sdk/client-s3": "^3.1181.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@node-rs/argon2": "^2.2.2",
     "@pinforth/shared": "workspace:*",
     "@prisma/adapter-pg": "^7.10.1",

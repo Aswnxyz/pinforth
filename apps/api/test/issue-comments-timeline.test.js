@@ -990,6 +990,7 @@ describe("Guest reply authorship", () => {
       issueId: issue.id,
       author: null,
       guest: { name: "Alice Client", email: "alice@example.com" },
+      agent: null,
       body: reply.body,
       visibility: "PUBLIC",
       createdAt: reply.createdAt.toISOString(),
@@ -1008,7 +1009,7 @@ describe("Guest reply authorship", () => {
     expect(after.status).toBe(200);
     expect(after.body.data.timeline.find(({ id }) => id === reply.id)).toEqual(guestEntry);
     expect(after.body.data.timeline.find(({ id }) => id === memberCommentId)).toMatchObject({
-      author: null, guest: null, body: "A comment",
+      author: null, guest: null, agent: null, body: "A comment",
     });
     const detail = await t.owner.as("get", `${t.issuesPath}/${issue.number}`);
     expect(detail.body.data.issue.commentsCount).toBe(2);
@@ -1051,9 +1052,9 @@ describe("Guest reply authorship", () => {
     const data = guestReplyData(issue, link);
 
     await expect(prisma.issueComment.create({ data: { ...data, visibility: "INTERNAL" } }))
-      .rejects.toThrow("IssueComment_guest_author_check");
+      .rejects.toThrow("IssueComment_author_kind_check");
     await expect(prisma.issueComment.create({ data: { ...data, authorId: t.member.userId } }))
-      .rejects.toThrow("IssueComment_guest_author_check");
+      .rejects.toThrow("IssueComment_author_kind_check");
     await expect(prisma.issueComment.count({ where: { issueId: issue.id } })).resolves.toBe(0);
   });
 

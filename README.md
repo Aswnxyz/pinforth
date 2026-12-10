@@ -447,6 +447,20 @@ The workspace AI settings API is available. Owners can enable AI for their works
 
 Deploy the AI foundation and provider migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting this version of the API. See the settings routes, budget behavior and privacy details in the [AI assist contract](docs/contracts/ai-assist-v1.md).
 
+### Coding-agent access
+
+Owners and admins can create and revoke project-scoped agent tokens at `/api/v1/organizations/:orgId/projects/:projectSlug/agent-tokens`. Creation and revocation require verified email and `X-Pinforth-Expected-Actor`. Any project member can list token metadata. Copy the secret from the creation response. Tokens expire after 90 days by default, and note access can be disabled at creation.
+
+Use the configured API origin and the one-time secret with Claude Code:
+
+```bash
+claude mcp add --transport http pinforth https://api.example.com/mcp --header "Authorization: Bearer <ONE_TIME_AGENT_SECRET>"
+```
+
+The stateless MCP endpoint supports `list_issues`, `get_issue`, `get_issue_timeline`, `get_fix_attempts`, and `add_internal_note`. Tools are scoped to the token's project. Agent notes are internal and require a note-enabled token. The MCP server runs independently of external AI providers.
+
+Deploy the two agent-access migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy`. Configure your reverse proxy to forward `Authorization` to `/mcp`, disable caching and omit credentials from logs. PostgreSQL enforces the shared request and note limits. Tool audit events go to application stdout, with retention set by the deployment. Free-text issue data can still contain sensitive information. See [the coding-agent access contract](docs/contracts/agent-access-v1.md) for rate limits, tool responses and privacy details.
+
 ## API Reference
 
 ### Authentication API

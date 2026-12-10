@@ -1,6 +1,6 @@
 # Pinforth API Contract: AI-Assisted Triage (v1)
 
-**Status:** BE-1 shared schemas, BE-2 foundation, BE-3 write-up endpoints, and BE-4 duplicate detection are implemented. Model evaluation, agent access and frontend work are pending.
+**Status:** BE-1 shared schemas, BE-2 foundation, BE-3 write-up endpoints, and BE-4 duplicate detection are implemented. Model evaluation and frontend work are pending. BE-6 is documented in [agent-access-v1](agent-access-v1.md).
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/ai-assist.ts`

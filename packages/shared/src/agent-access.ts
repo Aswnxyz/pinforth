@@ -4,6 +4,7 @@ const noNullCharacter = (value: string) => !value.includes("\0");
 
 export const AGENT_TOKEN_PREFIX = "pf_mcp_";
 export const AGENT_TOKENS_PER_PROJECT = 20;
+export const agentTokenSecretSchema = z.string().regex(new RegExp(`^${AGENT_TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`));
 
 export const createAgentTokenSchema = z.strictObject({
   name: z.string().trim().min(1).max(80).refine(noNullCharacter),
@@ -50,7 +51,7 @@ export const agentTokenSchema = z.strictObject({
 
 export const createAgentTokenResponseSchema = z.strictObject({
   token: agentTokenSchema,
-  secret: z.string().regex(new RegExp(`^${AGENT_TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`)),
+  secret: agentTokenSecretSchema,
 }) satisfies z.ZodType<CreateAgentTokenResponse>;
 
 export const agentTokenListResponseSchema = z.strictObject({
