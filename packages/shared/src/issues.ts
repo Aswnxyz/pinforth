@@ -30,6 +30,12 @@ export type IssueCloseReason = z.infer<typeof issueCloseReasonSchema>;
 
 export const CLOSE_NOTE_MAX_LENGTH = 5000;
 
+export const REPRO_STEPS_MAX = 10;
+export const ACCEPTANCE_CRITERIA_MAX = 8;
+const issueListItem = z.string().trim().min(1).max(300).refine(value => !value.includes("\0"));
+export const reproStepsSchema = z.array(issueListItem).max(REPRO_STEPS_MAX);
+export const acceptanceCriteriaSchema = z.array(issueListItem).max(ACCEPTANCE_CRITERIA_MAX);
+
 const emptyToNull = (value: string) => (value === "" ? null : value);
 const closeNoteSchema = z
   .string()
@@ -82,6 +88,8 @@ export const updateIssueSchema = z
       .nullable()
       .optional(),
     type: issueTypeSchema.optional(),
+    reproSteps: reproStepsSchema.optional(),
+    acceptanceCriteria: acceptanceCriteriaSchema.optional(),
     priority: issuePrioritySchema.optional(),
     status: issueStatusSchema.optional(),
     assigneeId: z.string().uuid("Invalid assignee ID").nullable().optional(),
@@ -95,6 +103,8 @@ export const updateIssueSchema = z
       data.title !== undefined ||
       data.description !== undefined ||
       data.type !== undefined ||
+      data.reproSteps !== undefined ||
+      data.acceptanceCriteria !== undefined ||
       data.priority !== undefined ||
       data.status !== undefined ||
       data.assigneeId !== undefined ||
@@ -201,6 +211,8 @@ export interface IssueSummary {
 export interface IssueDetail extends IssueSummary {
   attachments?: Attachment[];
   description: string | null;
+  reproSteps: string[];
+  acceptanceCriteria: string[];
   projectId: string;
   pageUrl: string | null;
   context: unknown;

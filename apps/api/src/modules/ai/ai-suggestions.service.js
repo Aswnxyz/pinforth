@@ -4,6 +4,7 @@ import {
 import { AppError, notFound, tooManyRequests } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { assertExpectedActor } from "../../middleware/require-expected-actor.js";
+import { readIssueForUpdate, updateLockedIssue } from "../issues/issues.service.js";
 import { lockOrganizationMembership } from "../organizations/members.service.js";
 import { aiClient, AiClientFailure } from "./ai-client.js";
 import { aiUnavailable, groqProviderLimits, reserveProviderBudget, settleProviderBudget } from "./ai-provider-budget.js";
@@ -63,11 +64,82 @@ function cleanupStale(tx, scope, now) {
   });
 }
 
-// Use for future scoped list reads as well as mutation replays.
 export function reconcileStaleAiSuggestions({ organizationId, issueId }) {
   if (!organizationId) throw new TypeError("An organization is required to reconcile AI suggestions");
   return safeStorage(() => prisma.$transaction(async (tx) => {
     return cleanupStale(tx, { organizationId, issueId }, await aiDatabaseTime(tx));
+  }));
+}
+
+export async function findAiIssueId(client, { organizationId, projectId, number }) {
+  const issue = await client.issue.findFirst({
+    where: { projectId, number, project: { organizationId } },
+    select: { id: true },
+  });
+  if (!issue) throw notFound("Issue not found");
+  return issue.id;
+}
+
+export function listAiSuggestions(scope, kind) {
+  return safeStorage(() => prisma.$transaction(async (tx) => {
+    const issueId = await findAiIssueId(tx, scope);
+    const where = { organizationId: scope.organizationId, projectId: scope.projectId, issueId };
+    await cleanupStale(tx, where, await aiDatabaseTime(tx));
+    const rows = await tx.aiSuggestion.findMany({
+      where: { ...where, kind },
+      select: dtoSelect,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 10,
+    });
+    return rows.map(toSuggestion);
+  }));
+}
+
+export function decideAiSuggestion({ organizationId, projectId, number, actorId, suggestionId }, decision, fields) {
+  return safeStorage(() => prisma.$transaction(async (tx) => {
+    // Match the membership and issue lock order used by verification.
+    await lockOrganizationMembership(tx, organizationId);
+    await requireVerifiedAiMember(tx, organizationId, actorId);
+    await findAiIssueId(tx, { organizationId, projectId, number });
+    const issue = await readIssueForUpdate(tx, projectId, number);
+
+    const [locked] = await tx.$queryRaw`
+      SELECT id, status, kind, "inputHash"
+      FROM "AiSuggestion"
+      WHERE id = ${suggestionId}::uuid AND "issueId" = ${issue.id}::uuid
+        AND "projectId" = ${projectId}::uuid AND "organizationId" = ${organizationId}::uuid
+      FOR UPDATE
+    `;
+    if (!locked) throw notFound("Suggestion not found");
+    const where = { id: locked.id };
+    if (decision === "DISMISSED" && locked.status === decision) {
+      return toSuggestion(await tx.aiSuggestion.findUniqueOrThrow({ where, select: dtoSelect }));
+    }
+    if (locked.status !== "READY" || (decision === "APPLIED" && locked.kind !== "WRITE_UP")) {
+      throw new AppError(409, "AI_SUGGESTION_CLOSED", "This suggestion is not eligible for the requested decision");
+    }
+
+    const appliedFields = [];
+    if (decision === "APPLIED") {
+      if (hashAiIssueFields(issue) !== locked.inputHash) {
+        throw new AppError(409, "AI_SUGGESTION_STALE", "The issue changed after this suggestion was requested");
+      }
+      appliedFields.push(...Object.keys(fields));
+      await updateLockedIssue(tx, organizationId, issue, actorId, fields);
+      await tx.issueActivity.create({
+        data: {
+          issueId: issue.id, actorId, type: "AI_SUGGESTION_APPLIED",
+          newValue: { suggestionId: locked.id, fields: appliedFields },
+        },
+      });
+    }
+
+    const row = await tx.aiSuggestion.update({
+      where,
+      data: { status: decision, decidedById: actorId, decidedAt: await aiDatabaseTime(tx), appliedFields },
+      select: dtoSelect,
+    });
+    return toSuggestion(row);
   }));
 }
 

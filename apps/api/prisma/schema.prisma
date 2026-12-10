@@ -144,6 +144,9 @@ enum IssueActivityType {
   VERIFICATION_FAILED
   ISSUE_CLOSED
   ISSUE_REOPENED
+  REPRO_STEPS_CHANGED
+  ACCEPTANCE_CRITERIA_CHANGED
+  AI_SUGGESTION_APPLIED
 }
 
 model User {
@@ -443,6 +446,8 @@ model Issue {
   number           Int
   title            String        @db.VarChar(255)
   description      String?       @db.Text
+  reproSteps       String[]      @default([])
+  acceptanceCriteria String[]   @default([])
   type             IssueType     @default(BUG)
   priority         IssuePriority @default(MEDIUM)
   status           IssueStatus   @default(NEW)
