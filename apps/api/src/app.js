@@ -8,6 +8,7 @@ import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { requireTrustedOrigin } from "./middleware/trusted-origin.js";
 import { publicApprovalRoutes } from "./modules/approvals/approvals.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
+import { agentMcpRoutes } from "./modules/agents/agent-mcp.routes.js";
 import guestRoutes from "./modules/guest/guest.routes.js";
 import { notificationSettingsRoutes } from "./modules/notifications/notification-settings.routes.js";
 import { invitationLinkRoutes, organizationInvitationRoutes } from "./modules/invitations/invitations.routes.js";
@@ -20,6 +21,13 @@ app.disable("x-powered-by");
 app.set("trust proxy", env.TRUST_PROXY);
 
 app.use(helmet());
+
+app.use("/mcp", agentMcpRoutes);
+app.use(/^\/api\/v1\/organizations\/[^/]+\/projects\/[^/]+\/agent-tokens(?:\/|$)/i, (_req, res, next) => {
+  res.locals.sensitiveAgent = true;
+  res.set("Cache-Control", "no-store");
+  next();
+});
 
 // Apply before the shared parsers and auth so errors get the same privacy headers.
 app.use(["/api/v1/approvals", /^\/api\/v1\/organizations\/[^/]+\/(?:approval-count\/?$|projects\/[^/]+\/(?:approval-requests(?=\/|$)|environments\/[^/]+\/readiness\/?$))/i],

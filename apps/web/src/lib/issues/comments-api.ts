@@ -67,6 +67,10 @@ export function isComment(value: unknown): value is IssueComment {
       isNullableString(value.guest.name) &&
       isNullableString(value.guest.email)
     )) &&
+    (value.agent === null || (
+      value.author === null && value.guest === null && value.visibility === "INTERNAL" &&
+      isRecord(value.agent) && isNullableString(value.agent.tokenId) && isString(value.agent.name)
+    )) &&
     isNullableString(value.body) &&
     (COMMENT_VISIBILITIES as readonly unknown[]).includes(value.visibility) &&
     isString(value.createdAt) &&
@@ -75,9 +79,9 @@ export function isComment(value: unknown): value is IssueComment {
   );
 }
 
-// API versions predating guest replies omitted this field on member comments.
+// Older API responses can omit authorship fields added after member comments.
 const normalizeComment = (value: unknown): unknown =>
-  isRecord(value) && !("guest" in value) ? { ...value, guest: null } : value;
+  isRecord(value) ? { guest: null, agent: null, ...value } : value;
 
 function isEntry(value: unknown): value is TimelineEntry {
   if (!isRecord(value)) return false;

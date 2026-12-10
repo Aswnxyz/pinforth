@@ -61,6 +61,8 @@ export interface IssueComment {
   author: TimelineActor | null;
   /** Present on guest replies even when both reviewer fields are null. */
   guest: { name: string | null; email: string | null } | null;
+  /** Snapshot remains present if the original token is removed. */
+  agent: { tokenId: string | null; name: string } | null;
   /** Null once the comment is soft-deleted. */
   body: string | null;
   visibility: CommentVisibility;
