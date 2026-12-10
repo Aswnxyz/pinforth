@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
-  ACCEPTANCE_CRITERIA_MAX, REPRO_STEPS_MAX, acceptanceCriteriaSchema, issueTypeSchema,
+  ACCEPTANCE_CRITERIA_MAX, REPRO_STEPS_MAX, acceptanceCriteriaSchema, issueCloseReasonSchema,
+  issueNumberSchema, issueStatusSchema, issueTypeSchema,
   reproStepsSchema, type IssueCloseReason, type IssueStatus,
 } from "./issues.js";
 
@@ -119,6 +120,16 @@ export interface SimilarIssue {
 export interface SimilarIssuesResponse {
   issues: SimilarIssue[];
 }
+
+export const similarIssuesResponseSchema = z.strictObject({
+  issues: z.array(z.strictObject({
+    number: issueNumberSchema,
+    title: z.string(),
+    status: issueStatusSchema,
+    closeReason: issueCloseReasonSchema.nullable(),
+    score: z.number().min(0).max(1),
+  })).max(10),
+}) satisfies z.ZodType<SimilarIssuesResponse>;
 
 export const aiSettingsResponseSchema = z.strictObject({
   enabled: z.boolean(),

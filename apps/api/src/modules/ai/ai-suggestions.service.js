@@ -5,6 +5,7 @@ import { AppError, notFound, tooManyRequests } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { assertExpectedActor } from "../../middleware/require-expected-actor.js";
 import { readIssueForUpdate, updateLockedIssue } from "../issues/issues.service.js";
+import { findDuplicateCandidateIds } from "../issues/similar-issues.service.js";
 import { lockOrganizationMembership } from "../organizations/members.service.js";
 import { aiClient, AiClientFailure } from "./ai-client.js";
 import { aiUnavailable, groqProviderLimits, reserveProviderBudget, settleProviderBudget } from "./ai-provider-budget.js";
@@ -42,7 +43,9 @@ function modelOutcome(result, kind, input) {
   const output = result.output;
   if (kind === "DUPLICATES") {
     const numbers = new Set(input.candidates.map(candidate => candidate.number));
-    output.matches = output.matches.filter(match => numbers.has(match.number));
+    const counts = new Map();
+    for (const { number } of output.matches) counts.set(number, (counts.get(number) ?? 0) + 1);
+    output.matches = output.matches.filter(({ number }) => numbers.has(number) && counts.get(number) === 1);
   }
   return { ...metadata, status: "READY", output };
 }
@@ -189,7 +192,7 @@ export function createAiSuggestionRunner({
       }
 
       const candidates = kind === "DUPLICATES"
-        ? await candidateIssues(tx, scope, issueId, candidateIssueIds)
+        ? await candidateIssues(tx, scope, issueId, candidateIssueIds ?? await findDuplicateCandidateIds(tx, projectId, issue))
         : undefined;
       if (candidates?.length === 0) return { created: false, suggestion: null, reason: "NO_CANDIDATES" };
       const month = aiMonth(now);
@@ -241,7 +244,7 @@ export function createAiSuggestionRunner({
   }
 
   return async function executeAiSuggestion({
-    organizationId, projectId, issueId, actorId, expectedActorId, kind, clientMutationId, candidateIssueIds = [],
+    organizationId, projectId, issueId, actorId, expectedActorId, kind, clientMutationId, candidateIssueIds,
   }) {
     const request = aiRequestSchema.parse({ clientMutationId });
     const validKind = aiSuggestionKindSchema.parse(kind);

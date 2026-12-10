@@ -7,6 +7,7 @@ import { getMembership, requireMembershipRole } from "../../middleware/require-o
 import { getProject } from "../../middleware/require-project.js";
 import { requireVerifiedEmail } from "../../middleware/require-verified-email.js";
 import { aiIssueRoutes } from "../ai/ai-issue.routes.js";
+import { getSimilarIssues } from "./similar-issues.service.js";
 import { commentIdParam, timelineQuerySchema } from "./comments.schemas.js";
 import {
   createComment,
@@ -68,6 +69,16 @@ router.get("/", async (req, res) => {
 });
 
 router.use("/:number/ai", aiIssueRoutes);
+
+router.get("/:number/similar", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const data = await getSimilarIssues({
+    organizationId: getMembership(req).organizationId,
+    projectId: getProject(req).id,
+    number: parseNumber(req.params.number),
+  });
+  res.json({ success: true, data });
+});
 
 router.get("/:number", async (req, res) => {
   const number = parseNumber(req.params.number);
@@ -182,7 +193,7 @@ router.patch("/:number", async (req, res) => {
 
 router.delete("/:number", requireMembershipRole("OWNER", "ADMIN"), async (req, res) => {
   const number = parseNumber(req.params.number);
-  const result = await deleteIssue(getProject(req).id, number);
+  const result = await deleteIssue(getMembership(req).organizationId, getProject(req).id, number);
 
   res.status(200).json({ success: true, data: result });
 });

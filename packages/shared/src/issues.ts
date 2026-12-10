@@ -29,6 +29,7 @@ export const issueCloseReasonSchema = z.enum([
 export type IssueCloseReason = z.infer<typeof issueCloseReasonSchema>;
 
 export const CLOSE_NOTE_MAX_LENGTH = 5000;
+export const issueNumberSchema = z.int().positive().max(2147483647);
 
 export const REPRO_STEPS_MAX = 10;
 export const ACCEPTANCE_CRITERIA_MAX = 8;
@@ -96,6 +97,7 @@ export const updateIssueSchema = z
     environmentId: z.string().uuid("Invalid environment ID").nullable().optional(),
     closeReason: issueCloseReasonSchema.optional(),
     closeNote: closeNoteSchema,
+    duplicateOfNumber: issueNumberSchema.optional(),
   })
   .strict()
   .refine(
@@ -110,7 +112,8 @@ export const updateIssueSchema = z
       data.assigneeId !== undefined ||
       data.environmentId !== undefined ||
       data.closeReason !== undefined ||
-      data.closeNote !== undefined,
+      data.closeNote !== undefined ||
+      data.duplicateOfNumber !== undefined,
     {
       message: "Provide at least one field to update",
     }
@@ -123,6 +126,11 @@ export const updateIssueSchema = z
       message: "Close fields are only valid when closing an issue",
       path: ["status"],
     }
+  )
+  .refine(
+    (data) => data.duplicateOfNumber === undefined ||
+      (data.status === "CLOSED" && data.closeReason === "DUPLICATE"),
+    { message: "Choose a duplicate target only when closing as a duplicate", path: ["duplicateOfNumber"] }
   );
 
 export type UpdateIssueInput = z.infer<typeof updateIssueSchema>;
@@ -223,7 +231,19 @@ export interface IssueDetail extends IssueSummary {
   closeNote: string | null;
   closedAt: string | null;
   closedBy: IssuePerson | null;
+  duplicateOfNumber: number | null;
+  duplicates: IssueDuplicates;
 }
+
+export const ISSUE_DUPLICATES_LIMIT = 20;
+export const issueDuplicateRelationshipsSchema = z.strictObject({
+  duplicateOfNumber: issueNumberSchema.nullable(),
+  duplicates: z.strictObject({
+    issues: z.array(z.strictObject({ number: issueNumberSchema, title: z.string() })).max(ISSUE_DUPLICATES_LIMIT),
+    hasMore: z.boolean(),
+  }),
+});
+export type IssueDuplicates = z.infer<typeof issueDuplicateRelationshipsSchema>["duplicates"];
 
 export interface IssueStatusCounts {
   all: number;

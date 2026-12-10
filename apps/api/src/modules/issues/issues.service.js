@@ -1,3 +1,4 @@
+import { ISSUE_DUPLICATES_LIMIT } from "@pinforth/shared";
 import { attachmentSelect, toAttachment, consumeAttachments, authorizeAttachmentMember } from "../attachments/attachments.service.js";
 import { AppError, forbidden, notFound } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
@@ -85,7 +86,7 @@ const verificationSelect = {
 
 // Detail adds verification state without changing the summary shape used by
 // the list. `_count.fixSubmissions` is the stable attempt count.
-const issueSelectDetail = {
+const issueSelectDetail = (projectId) => ({
   attachments: { where: { deletedAt: null, verificationId: null, state: "READY" }, select: attachmentSelect, orderBy: { createdAt: "asc" } },
   ...issueSelectSummary,
   description: true,
@@ -97,6 +98,13 @@ const issueSelectDetail = {
   closeNote: true,
   closedAt: true,
   closedBy: { select: personSelect },
+  duplicateOf: { select: { number: true, projectId: true } },
+  duplicates: {
+    where: { projectId },
+    orderBy: { number: "desc" },
+    take: ISSUE_DUPLICATES_LIMIT + 1,
+    select: { number: true, title: true },
+  },
   _count: {
     select: {
       comments: { where: { deletedAt: null } },
@@ -111,7 +119,7 @@ const issueSelectDetail = {
       verification: { select: verificationSelect },
     },
   },
-};
+});
 
 const toAssignee = (member) => {
   if (!member) return null;
@@ -240,6 +248,11 @@ const toIssueDetail = (issue) => {
     closeNote: issue.closeNote ?? null,
     closedAt: issue.closedAt ? iso(issue.closedAt) : null,
     closedBy: issue.closedBy ?? null,
+    duplicateOfNumber: issue.duplicateOf?.projectId === issue.projectId ? issue.duplicateOf.number : null,
+    duplicates: {
+      issues: issue.duplicates.slice(0, ISSUE_DUPLICATES_LIMIT),
+      hasMore: issue.duplicates.length > ISSUE_DUPLICATES_LIMIT,
+    },
   };
 };
 
@@ -395,6 +408,7 @@ export async function readIssueForUpdate(tx, projectId, number) {
       environmentId: true,
       closeReason: true,
       closeNote: true,
+      duplicateOfId: true,
       assignee: { select: { id: true, user: { select: { name: true } } } },
       fixSubmissions: {
         orderBy: [{ attemptNumber: "desc" }],
@@ -419,7 +433,7 @@ export async function readIssueForUpdate(tx, projectId, number) {
 async function loadIssueDetail(tx, projectId, number) {
   const issue = await tx.issue.findUnique({
     where: { projectId_number: { projectId, number } },
-    select: issueSelectDetail,
+    select: issueSelectDetail(projectId),
   });
 
   if (!issue) {
@@ -472,7 +486,7 @@ export async function createIssue(organizationId, projectId, reporterId, input) 
         assigneeId: input.assigneeId ?? null,
         environmentId: input.environmentId ?? null,
       },
-      select: issueSelectDetail,
+      select: issueSelectDetail(projectId),
     });
 
     await tx.issueActivity.create({
@@ -556,7 +570,7 @@ export async function listIssues(organizationId, projectId, currentMemberId, que
 export async function getIssue(projectId, number) {
   const issue = await prisma.issue.findUnique({
     where: { projectId_number: { projectId, number } },
-    select: issueSelectDetail,
+    select: issueSelectDetail(projectId),
   });
 
   if (!issue) {
@@ -568,9 +582,32 @@ export async function getIssue(projectId, number) {
 
 export async function updateIssue(organizationId, projectId, number, actorId, input) {
   return prisma.$transaction(async (tx) => {
+    // Serialize duplicate graph changes with one another and with target deletion.
+    if (input.status === "CLOSED" || input.status === "IN_PROGRESS") {
+      await lockOrganizationMembership(tx, organizationId);
+    }
     const existing = await readIssueForUpdate(tx, projectId, number);
     return updateLockedIssue(tx, organizationId, existing, actorId, input);
-  });
+  }, { isolationLevel: "ReadCommitted" });
+}
+
+async function resolveDuplicateTarget(tx, issue, number) {
+  const [target] = await tx.$queryRaw`
+    WITH RECURSIVE chain(id, "duplicateOfId") AS (
+      SELECT id, "duplicateOfId" FROM "Issue"
+      WHERE "projectId" = ${issue.projectId}::uuid AND number = ${number}::int
+      UNION
+      SELECT i.id, i."duplicateOfId" FROM "Issue" i
+      JOIN chain ON i.id = chain."duplicateOfId"
+      WHERE i."projectId" = ${issue.projectId}::uuid
+    )
+    SELECT target.id, EXISTS(SELECT 1 FROM chain WHERE id = ${issue.id}::uuid) AS circular
+    FROM "Issue" target
+    WHERE target."projectId" = ${issue.projectId}::uuid AND target.number = ${number}::int
+  `;
+  if (!target) throw validationError("Duplicate target must be an issue in this project");
+  if (target.circular) throw validationError("A duplicate relationship cannot form a cycle");
+  return target.id;
 }
 
 // Apply the normal issue update and audit rules with the caller's issue lock.
@@ -653,10 +690,15 @@ export async function updateLockedIssue(tx, organizationId, existing, actorId, i
       data.closeNote = closeNote;
       data.closedAt = new Date();
       data.closedById = actorId;
+      const duplicateOfNumber = input.duplicateOfNumber;
+      if (duplicateOfNumber !== undefined) {
+        data.duplicateOfId = await resolveDuplicateTarget(tx, existing, duplicateOfNumber);
+      }
 
       addActivity("ISSUE_CLOSED", existing.status, {
         closeReason: reason,
         closeNote,
+        ...(reason === "DUPLICATE" ? { duplicateOfNumber: duplicateOfNumber ?? null } : {}),
       });
     } else if (isReopening) {
       data.status = "IN_PROGRESS";
@@ -664,6 +706,7 @@ export async function updateLockedIssue(tx, organizationId, existing, actorId, i
       data.closeNote = null;
       data.closedAt = null;
       data.closedById = null;
+      data.duplicateOfId = null;
 
       addActivity("ISSUE_REOPENED", existing.status, "IN_PROGRESS");
     } else if (isWithdrawal) {
@@ -704,6 +747,10 @@ export async function updateLockedIssue(tx, organizationId, existing, actorId, i
     if (!sameReason || !sameNote) {
       throw invalidTransition("A closed issue's close details cannot be changed");
     }
+    if (input.duplicateOfNumber !== undefined &&
+        await resolveDuplicateTarget(tx, existing, input.duplicateOfNumber) !== existing.duplicateOfId) {
+      throw invalidTransition("A closed issue's duplicate target cannot be changed");
+    }
   }
 
   const changed = Object.entries(data).some(([field, value]) =>
@@ -714,7 +761,7 @@ export async function updateLockedIssue(tx, organizationId, existing, actorId, i
   const updated = await tx.issue.update({
     where: { id: existing.id },
     data,
-    select: issueSelectDetail,
+    select: issueSelectDetail(projectId),
   });
 
   if (activityRows.length > 0) {
@@ -1003,8 +1050,9 @@ export async function listAttempts(projectId, number) {
   }));
 }
 
-export async function deleteIssue(projectId, number) {
+export async function deleteIssue(organizationId, projectId, number) {
   return prisma.$transaction(async (tx) => {
+    await lockOrganizationMembership(tx, organizationId);
     const existing = await readIssueForUpdate(tx, projectId, number);
 
     if (existing._count.fixSubmissions > 0 || existing._count.verifications > 0) {

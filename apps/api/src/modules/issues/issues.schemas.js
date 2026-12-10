@@ -2,6 +2,7 @@ import {
   createFixSubmissionSchema,
   createIssueSchema,
   createVerificationSchema,
+  issueNumberSchema,
   issuePrioritySchema,
   issueStatusSchema,
   issueTypeSchema,
@@ -30,7 +31,7 @@ export const listIssuesQuerySchema = z
   })
   .strict();
 
-export const issueNumberParam = z.coerce.number().int().positive();
+export const issueNumberParam = z.coerce.number().pipe(issueNumberSchema);
 
 export function parseIssueNumber(value) {
   const parsed = issueNumberParam.safeParse(value);
