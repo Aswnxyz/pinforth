@@ -1,14 +1,13 @@
 import { z } from "zod";
-import { issueTypeSchema, type IssueCloseReason, type IssueStatus } from "./issues.js";
+import {
+  ACCEPTANCE_CRITERIA_MAX, REPRO_STEPS_MAX, acceptanceCriteriaSchema, issueTypeSchema,
+  reproStepsSchema, type IssueCloseReason, type IssueStatus,
+} from "./issues.js";
+
+export { ACCEPTANCE_CRITERIA_MAX, REPRO_STEPS_MAX, acceptanceCriteriaSchema, reproStepsSchema } from "./issues.js";
 
 const noNullCharacter = (value: string) => !value.includes("\0");
 const clientMutationId = z.string().trim().min(1).max(128).refine(noNullCharacter);
-const line = z.string().trim().min(1).max(300).refine(noNullCharacter);
-
-export const REPRO_STEPS_MAX = 10;
-export const ACCEPTANCE_CRITERIA_MAX = 8;
-export const reproStepsSchema = z.array(line).max(REPRO_STEPS_MAX);
-export const acceptanceCriteriaSchema = z.array(line).max(ACCEPTANCE_CRITERIA_MAX);
 
 export const aiSuggestionKindSchema = z.enum(["WRITE_UP", "DUPLICATES"]);
 export const aiSuggestionStatusSchema = z.enum(["RUNNING", "READY", "FAILED", "APPLIED", "DISMISSED"]);

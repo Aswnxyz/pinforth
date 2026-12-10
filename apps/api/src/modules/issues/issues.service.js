@@ -89,6 +89,8 @@ const issueSelectDetail = {
   attachments: { where: { deletedAt: null, verificationId: null, state: "READY" }, select: attachmentSelect, orderBy: { createdAt: "asc" } },
   ...issueSelectSummary,
   description: true,
+  reproSteps: true,
+  acceptanceCriteria: true,
   projectId: true,
   pageUrl: true,
   context: true,
@@ -224,6 +226,8 @@ const toIssueDetail = (issue) => {
     ...toIssueSummary(issue),
     attachments: (issue.attachments ?? []).map(toAttachment),
     description: issue.description,
+    reproSteps: issue.reproSteps,
+    acceptanceCriteria: issue.acceptanceCriteria,
     projectId: issue.projectId,
     pageUrl: issue.pageUrl,
     context: issue.context,
@@ -301,6 +305,9 @@ async function assertAssigneeInOrg(organizationId, memberId, client = prisma) {
 const toAssigneeActivityValue = (assignee) =>
   assignee ? { id: assignee.id, name: assignee.user.name } : null;
 
+const sameList = (left, right) =>
+  left.length === right.length && left.every((value, index) => value === right[index]);
+
 // Non-status tracked fields only. Lifecycle changes write their own dedicated
 // activity type so a single action never produces contradictory entries.
 function buildFieldActivityRows(issueId, actorId, existing, input, nextAssignee) {
@@ -330,6 +337,12 @@ function buildFieldActivityRows(issueId, actorId, existing, input, nextAssignee)
     (input.description ?? null) !== (existing.description ?? null)
   ) {
     add("DESCRIPTION_CHANGED", null, null);
+  }
+  if (input.reproSteps !== undefined && !sameList(input.reproSteps, existing.reproSteps)) {
+    add("REPRO_STEPS_CHANGED", null, null);
+  }
+  if (input.acceptanceCriteria !== undefined && !sameList(input.acceptanceCriteria, existing.acceptanceCriteria)) {
+    add("ACCEPTANCE_CRITERIA_CHANGED", null, null);
   }
 
   return rows;
@@ -363,15 +376,19 @@ async function lockIssueRow(tx, projectId, number) {
   return rows[0].id;
 }
 
-async function readIssueForUpdate(tx, projectId, number) {
+export async function readIssueForUpdate(tx, projectId, number) {
   const issueId = await lockIssueRow(tx, projectId, number);
 
   const issue = await tx.issue.findUnique({
     where: { id: issueId },
     select: {
       id: true,
+      projectId: true,
+      number: true,
       title: true,
       description: true,
+      reproSteps: true,
+      acceptanceCriteria: true,
       type: true,
       priority: true,
       status: true,
@@ -552,149 +569,159 @@ export async function getIssue(projectId, number) {
 export async function updateIssue(organizationId, projectId, number, actorId, input) {
   return prisma.$transaction(async (tx) => {
     const existing = await readIssueForUpdate(tx, projectId, number);
-    const latestFix = existing.fixSubmissions[0] ?? null;
-    const fixCount = existing._count.fixSubmissions;
-
-    if (input.environmentId !== undefined) {
-      if (fixCount > 0 && input.environmentId !== existing.environmentId) {
-        throw environmentLocked();
-      }
-      await assertEnvironmentInProject(projectId, input.environmentId, tx);
-    }
-
-    const nextAssignee =
-      input.assigneeId !== undefined && input.assigneeId !== null
-        ? await assertAssigneeInOrg(organizationId, input.assigneeId, tx)
-        : null;
-
-    const data = {
-      ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.type !== undefined ? { type: input.type } : {}),
-      ...(input.priority !== undefined ? { priority: input.priority } : {}),
-      ...(input.assigneeId !== undefined ? { assigneeId: input.assigneeId } : {}),
-      ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
-    };
-
-    const activityRows = buildFieldActivityRows(
-      existing.id,
-      actorId,
-      existing,
-      input,
-      nextAssignee
-    );
-    const addActivity = (type, oldValue, newValue) => {
-      activityRows.push({ issueId: existing.id, actorId, type, oldValue, newValue });
-    };
-
-    const nextStatus = input.status;
-
-    if (nextStatus !== undefined && nextStatus !== existing.status) {
-      assertStatusTransitionAllowed(existing.status, nextStatus);
-
-      const isClosing = nextStatus === "CLOSED";
-      const isReopening =
-        (existing.status === "VERIFIED" || existing.status === "CLOSED") &&
-        nextStatus === "IN_PROGRESS";
-      const isWithdrawal =
-        existing.status === "READY_FOR_VERIFICATION" && nextStatus === "IN_PROGRESS";
-
-      if (isClosing) {
-        const reason =
-          existing.status === "VERIFIED" ? "RESOLVED" : input.closeReason ?? null;
-
-        if (existing.status === "VERIFIED") {
-          if (input.closeReason !== undefined && input.closeReason !== "RESOLVED") {
-            throw invalidTransition("A verified issue can only be closed as RESOLVED");
-          }
-        } else if (!reason) {
-          throw validationError("A close reason is required");
-        } else if (reason === "RESOLVED") {
-          throw invalidTransition(
-            "RESOLVED can only be used when closing a verified issue"
-          );
-        }
-
-        const closeNote = input.closeNote ?? null;
-        if (reason === "OTHER" && !closeNote) {
-          throw validationError("A close note is required when the reason is OTHER");
-        }
-
-        data.status = "CLOSED";
-        data.closeReason = reason;
-        data.closeNote = closeNote;
-        data.closedAt = new Date();
-        data.closedById = actorId;
-
-        addActivity("ISSUE_CLOSED", existing.status, {
-          closeReason: reason,
-          closeNote,
-        });
-      } else if (isReopening) {
-        data.status = "IN_PROGRESS";
-        data.closeReason = null;
-        data.closeNote = null;
-        data.closedAt = null;
-        data.closedById = null;
-
-        addActivity("ISSUE_REOPENED", existing.status, "IN_PROGRESS");
-      } else if (isWithdrawal) {
-        if (!latestFix || latestFix.withdrawnAt || latestFix.verification) throw fixNotCurrent();
-        if (latestFix.submittedById !== actorId) {
-          throw forbidden("Only the submitter can withdraw this fix");
-        }
-
-        const withdrawnAt = new Date();
-        const withdrawn = await tx.fixSubmission.updateMany({
-          where: { id: latestFix.id, withdrawnAt: null },
-          data: { withdrawnAt, withdrawnById: actorId },
-        });
-
-        if (withdrawn.count !== 1) {
-          throw fixNotCurrent();
-        }
-
-        data.status = "IN_PROGRESS";
-        addActivity("FIX_WITHDRAWN", {
-          fixId: latestFix.id,
-          attemptNumber: latestFix.attemptNumber,
-          deploymentId: latestFix.deployment.id,
-          deploymentLabel: latestFix.deployment.label,
-        }, null);
-      } else {
-        data.status = nextStatus;
-        addActivity("STATUS_CHANGED", existing.status, nextStatus);
-      }
-    } else if (nextStatus === "CLOSED" && existing.status === "CLOSED") {
-      // Changing closure metadata after the fact would rewrite history.
-      const sameReason =
-        input.closeReason === undefined || input.closeReason === existing.closeReason;
-      const sameNote =
-        input.closeNote === undefined ||
-        (input.closeNote ?? null) === (existing.closeNote ?? null);
-
-      if (!sameReason || !sameNote) {
-        throw invalidTransition("A closed issue's close details cannot be changed");
-      }
-    }
-
-    const changed = Object.entries(data).some(([field, value]) =>
-      value !== (field === "assigneeId" ? existing.assignee?.id ?? null : existing[field])
-    );
-    if (!changed) return toIssueDetail(await loadIssueDetail(tx, projectId, number));
-
-    const updated = await tx.issue.update({
-      where: { id: existing.id },
-      data,
-      select: issueSelectDetail,
-    });
-
-    if (activityRows.length > 0) {
-      await tx.issueActivity.createMany({ data: activityRows });
-    }
-
-    return toIssueDetail(updated);
+    return updateLockedIssue(tx, organizationId, existing, actorId, input);
   });
+}
+
+// Apply the normal issue update and audit rules with the caller's issue lock.
+export async function updateLockedIssue(tx, organizationId, existing, actorId, input) {
+  const { projectId, number } = existing;
+  const latestFix = existing.fixSubmissions[0] ?? null;
+  const fixCount = existing._count.fixSubmissions;
+
+  if (input.environmentId !== undefined) {
+    if (fixCount > 0 && input.environmentId !== existing.environmentId) {
+      throw environmentLocked();
+    }
+    await assertEnvironmentInProject(projectId, input.environmentId, tx);
+  }
+
+  const nextAssignee =
+    input.assigneeId !== undefined && input.assigneeId !== null
+      ? await assertAssigneeInOrg(organizationId, input.assigneeId, tx)
+      : null;
+
+  const data = {
+    ...(input.title !== undefined ? { title: input.title } : {}),
+    ...(input.description !== undefined ? { description: input.description } : {}),
+    ...(input.type !== undefined ? { type: input.type } : {}),
+    ...(input.reproSteps !== undefined && !sameList(input.reproSteps, existing.reproSteps)
+      ? { reproSteps: input.reproSteps } : {}),
+    ...(input.acceptanceCriteria !== undefined && !sameList(input.acceptanceCriteria, existing.acceptanceCriteria)
+      ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
+    ...(input.priority !== undefined ? { priority: input.priority } : {}),
+    ...(input.assigneeId !== undefined ? { assigneeId: input.assigneeId } : {}),
+    ...(input.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+  };
+
+  const activityRows = buildFieldActivityRows(
+    existing.id,
+    actorId,
+    existing,
+    input,
+    nextAssignee
+  );
+  const addActivity = (type, oldValue, newValue) => {
+    activityRows.push({ issueId: existing.id, actorId, type, oldValue, newValue });
+  };
+
+  const nextStatus = input.status;
+
+  if (nextStatus !== undefined && nextStatus !== existing.status) {
+    assertStatusTransitionAllowed(existing.status, nextStatus);
+
+    const isClosing = nextStatus === "CLOSED";
+    const isReopening =
+      (existing.status === "VERIFIED" || existing.status === "CLOSED") &&
+      nextStatus === "IN_PROGRESS";
+    const isWithdrawal =
+      existing.status === "READY_FOR_VERIFICATION" && nextStatus === "IN_PROGRESS";
+
+    if (isClosing) {
+      const reason =
+        existing.status === "VERIFIED" ? "RESOLVED" : input.closeReason ?? null;
+
+      if (existing.status === "VERIFIED") {
+        if (input.closeReason !== undefined && input.closeReason !== "RESOLVED") {
+          throw invalidTransition("A verified issue can only be closed as RESOLVED");
+        }
+      } else if (!reason) {
+        throw validationError("A close reason is required");
+      } else if (reason === "RESOLVED") {
+        throw invalidTransition(
+          "RESOLVED can only be used when closing a verified issue"
+        );
+      }
+
+      const closeNote = input.closeNote ?? null;
+      if (reason === "OTHER" && !closeNote) {
+        throw validationError("A close note is required when the reason is OTHER");
+      }
+
+      data.status = "CLOSED";
+      data.closeReason = reason;
+      data.closeNote = closeNote;
+      data.closedAt = new Date();
+      data.closedById = actorId;
+
+      addActivity("ISSUE_CLOSED", existing.status, {
+        closeReason: reason,
+        closeNote,
+      });
+    } else if (isReopening) {
+      data.status = "IN_PROGRESS";
+      data.closeReason = null;
+      data.closeNote = null;
+      data.closedAt = null;
+      data.closedById = null;
+
+      addActivity("ISSUE_REOPENED", existing.status, "IN_PROGRESS");
+    } else if (isWithdrawal) {
+      if (!latestFix || latestFix.withdrawnAt || latestFix.verification) throw fixNotCurrent();
+      if (latestFix.submittedById !== actorId) {
+        throw forbidden("Only the submitter can withdraw this fix");
+      }
+
+      const withdrawnAt = new Date();
+      const withdrawn = await tx.fixSubmission.updateMany({
+        where: { id: latestFix.id, withdrawnAt: null },
+        data: { withdrawnAt, withdrawnById: actorId },
+      });
+
+      if (withdrawn.count !== 1) {
+        throw fixNotCurrent();
+      }
+
+      data.status = "IN_PROGRESS";
+      addActivity("FIX_WITHDRAWN", {
+        fixId: latestFix.id,
+        attemptNumber: latestFix.attemptNumber,
+        deploymentId: latestFix.deployment.id,
+        deploymentLabel: latestFix.deployment.label,
+      }, null);
+    } else {
+      data.status = nextStatus;
+      addActivity("STATUS_CHANGED", existing.status, nextStatus);
+    }
+  } else if (nextStatus === "CLOSED" && existing.status === "CLOSED") {
+    // Changing closure metadata after the fact would rewrite history.
+    const sameReason =
+      input.closeReason === undefined || input.closeReason === existing.closeReason;
+    const sameNote =
+      input.closeNote === undefined ||
+      (input.closeNote ?? null) === (existing.closeNote ?? null);
+
+    if (!sameReason || !sameNote) {
+      throw invalidTransition("A closed issue's close details cannot be changed");
+    }
+  }
+
+  const changed = Object.entries(data).some(([field, value]) =>
+    value !== (field === "assigneeId" ? existing.assignee?.id ?? null : existing[field])
+  );
+  if (!changed) return toIssueDetail(await loadIssueDetail(tx, projectId, number));
+
+  const updated = await tx.issue.update({
+    where: { id: existing.id },
+    data,
+    select: issueSelectDetail,
+  });
+
+  if (activityRows.length > 0) {
+    await tx.issueActivity.createMany({ data: activityRows });
+  }
+
+  return toIssueDetail(updated);
 }
 
 export async function createFixSubmission(projectId, number, actorId, input) {

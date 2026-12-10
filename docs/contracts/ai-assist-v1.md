@@ -1,6 +1,6 @@
 # Pinforth API Contract: AI-Assisted Triage (v1)
 
-**Status:** BE-1 shared schemas and BE-2 foundation implemented. Suggestion HTTP routes, apply, similarity search, and frontend work are pending.
+**Status:** BE-1 shared schemas, BE-2 foundation and BE-3 write-up endpoints and team issue fields are implemented. Duplicate detection, model evaluation, agent access and frontend work are pending.
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/ai-assist.ts`
@@ -78,7 +78,7 @@ All API instances and workspaces sharing the PostgreSQL database share one Groq 
 - A Groq 429 sets a shared cooldown based on `Retry-After` (one minute if missing). The 503 response includes `details.retryAt` while cooling down. The original suggestion is persisted as failed. The caller can try a new mutation after capacity is available.
 - Explicit Anthropic requests retain the workspace and per-member limits. Use the provider's own account controls to manage Anthropic spend.
 
-Apply `20261209030000_ai_foundation` and then `20261209040000_ai_providers_and_budgets` with `prisma migrate deploy` before deploying the updated API. Existing AI suggestions are attributed to Anthropic. The usage and cooldown tables contain no issue content or credentials.
+Apply the migrations in section 12 before deploying the updated API. The provider migration attributes pre-existing suggestions to Anthropic. The usage and cooldown tables contain only operational metadata.
 
 ## 5. Suggestion record
 
@@ -110,7 +110,7 @@ Idempotency keys are scoped to the requesting member and organization. The same 
 
 ### 6.1 Request
 
-`POST /organizations/:orgId/projects/:projectSlug/issues/:number/ai/write-up`, member, verified email, expected actor, AI enabled. Body `{ clientMutationId }`. Response 201 `{ suggestion }`.
+`POST /organizations/:orgId/projects/:projectSlug/issues/:number/ai/write-up`, member, verified email, expected actor, AI enabled. Body `{ clientMutationId }`. Returns 201 `{ suggestion }` for new successful generation and 200 for a terminal replay. Failed generation returns 503 and stores a failed suggestion that can be read or replayed.
 
 ### 6.2 Output
 
@@ -136,17 +136,17 @@ Limits: title 1–120 characters; up to 10 steps and 8 criteria, each 1–300; u
 ```
 
 - Any subset of `title`, `type`, `reproSteps`, `acceptanceCriteria`, at least one. Values may differ from the suggestion (the member edited them); they are validated like normal issue edits.
-- One transaction: lock the issue, compare its current title/description/type hash with `inputHash` (mismatch: 409 `AI_SUGGESTION_STALE`), write the fields through the existing issue update path so normal activity rows are recorded with the member as actor, then add one `AI_SUGGESTION_APPLIED` activity row `{ suggestionId, fields }` and set the suggestion `APPLIED`.
-- A suggestion that is not `READY` returns 409 `AI_SUGGESTION_CLOSED`.
+- One transaction locks the organization, issue and suggestion in that order, checks the current title, description and type hash against `inputHash`, and writes the selected values through normal issue editing. A hash mismatch returns 409 `AI_SUGGESTION_STALE`. Normal field activities and one `AI_SUGGESTION_APPLIED` activity with `{ suggestionId, fields }` record the acting member. The suggestion records the acting member, decision timestamp and applied fields. Separate edits to the two lists do not change the input hash.
+- Apply accepts a `READY` write-up and returns 200 `{ suggestion }`. Other states and kinds return 409 `AI_SUGGESTION_CLOSED`.
 - Clarifying questions are never applied. The UI can copy them into a normal public comment that the member posts.
 
-`POST …/ai/suggestions/:id/dismiss` sets `DISMISSED`. Repeating it returns the same result.
+`POST /organizations/:orgId/projects/:projectSlug/issues/:number/ai/suggestions/:id/dismiss` requires a verified member and expected actor, with an empty or omitted body. It moves a `READY` suggestion to `DISMISSED` and returns 200 `{ suggestion }`. Dismissal replay returns the original decision without rewriting its actor or time. `RUNNING`, `FAILED` and `APPLIED` return 409 `AI_SUGGESTION_CLOSED`. Apply and dismiss exclude each other through the same locks. Both decisions work independently of current provider availability or workspace AI enablement.
 
-`GET …/issues/:number/ai/suggestions?kind=` lists the 10 newest suggestions on the issue, any requester.
+`GET /organizations/:orgId/projects/:projectSlug/issues/:number/ai/suggestions` returns 200 `{ suggestions }`. Any organization member can list the ten newest suggestions, ordered by creation time then ID descending, across all requesters. Omit `kind` for both kinds or pass `WRITE_UP` or `DUPLICATES`. The list reconciles stale requests before reading and excludes model input, hashes, tokens and provider error details.
 
 ### 6.4 New issue fields
 
-`Issue` gains `reproSteps` and `acceptanceCriteria` (text[], default empty, up to 10 and 8 items of 300 characters). Editable through the normal issue `PATCH` by any member, team-only, never in widget, client-progress or approval responses. Activity types `REPRO_STEPS_CHANGED` and `ACCEPTANCE_CRITERIA_CHANGED` store no values, like descriptions.
+`Issue` gains `reproSteps` and `acceptanceCriteria` (text[], default empty, up to 10 and 8 items of 300 characters). Editable through the normal issue `PATCH` by any member, team-only, returned on team issue detail and mutations that return issue detail. Empty arrays clear the fields. Widget, client-progress and public approval responses omit both fields. Activity types `REPRO_STEPS_CHANGED` and `ACCEPTANCE_CRITERIA_CHANGED` store no values, like descriptions.
 
 ## 7. Duplicates
 
@@ -186,7 +186,7 @@ The issue `PATCH` accepts `duplicateOfNumber` only together with `status: CLOSED
 | 409 | `AI_REQUEST_IN_PROGRESS` | Same mutation ID still running |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | Mutation ID reused for another issue or kind within the caller's workspace |
 | 409 | `AI_SUGGESTION_STALE` | Issue changed since the suggestion |
-| 409 | `AI_SUGGESTION_CLOSED` | Suggestion already applied, dismissed or failed |
+| 409 | `AI_SUGGESTION_CLOSED` | Suggestion is ineligible for the requested decision |
 | 429 | `AI_LIMIT_REACHED` | Monthly limit; `details.resetsAt` |
 | 429 | `TOO_MANY_REQUESTS` | Per-member rate limit |
 | 503 | `AI_UNAVAILABLE` | No credential, timeout, refusal, invalid output, provider error or exhausted provider capacity; `details.reason` and optional `details.retryAt` |
@@ -220,4 +220,4 @@ Render all AI output and client text as plain text.
 
 ## 12. Rollout
 
-Apply the additive `20261209030000_ai_foundation` migration with `prisma migrate deploy` and regenerate Prisma. It adds the organization settings and `AiSuggestion` table. Issue fields, activity types, duplicate relationships and trigram search are deferred to the later write-up and duplicate work. AI stays off in every workspace until its owner turns it on.
+Apply `20261209030000_ai_foundation`, `20261209040000_ai_providers_and_budgets` and `20261210000000_ai_write_up` with `prisma migrate deploy`, then regenerate Prisma. The BE-3 migration adds both team issue fields with empty defaults and the three new activity types. Duplicate relationships and trigram search remain pending. AI stays off in each workspace until its owner turns it on.

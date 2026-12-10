@@ -44,6 +44,9 @@ export const issueActivityTypeSchema = z.enum([
   "VERIFICATION_FAILED",
   "ISSUE_CLOSED",
   "ISSUE_REOPENED",
+  "REPRO_STEPS_CHANGED",
+  "ACCEPTANCE_CRITERIA_CHANGED",
+  "AI_SUGGESTION_APPLIED",
 ]);
 export type IssueActivityType = z.infer<typeof issueActivityTypeSchema>;
 

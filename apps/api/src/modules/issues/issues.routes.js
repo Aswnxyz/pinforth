@@ -6,6 +6,7 @@ import { requireExpectedActor } from "../../middleware/require-expected-actor.js
 import { getMembership, requireMembershipRole } from "../../middleware/require-org-role.js";
 import { getProject } from "../../middleware/require-project.js";
 import { requireVerifiedEmail } from "../../middleware/require-verified-email.js";
+import { aiIssueRoutes } from "../ai/ai-issue.routes.js";
 import { commentIdParam, timelineQuerySchema } from "./comments.schemas.js";
 import {
   createComment,
@@ -17,7 +18,7 @@ import {
   createFixSubmissionSchema,
   createIssueSchema,
   createVerificationSchema,
-  issueNumberParam,
+  parseIssueNumber as parseNumber,
   listIssuesQuerySchema,
   updateIssueSchema,
 } from "./issues.schemas.js";
@@ -33,14 +34,6 @@ import {
 } from "./issues.service.js";
 
 const router = Router({ mergeParams: true });
-
-function parseNumber(numberParam) {
-  const parsed = issueNumberParam.safeParse(numberParam);
-  if (!parsed.success) {
-    throw notFound("Issue not found");
-  }
-  return parsed.data;
-}
 
 function parseCommentId(commentIdParamValue) {
   const parsed = commentIdParam.safeParse(commentIdParamValue);
@@ -73,6 +66,8 @@ router.get("/", async (req, res) => {
 
   res.status(200).json({ success: true, data: result });
 });
+
+router.use("/:number/ai", aiIssueRoutes);
 
 router.get("/:number", async (req, res) => {
   const number = parseNumber(req.params.number);
