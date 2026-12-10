@@ -1,6 +1,6 @@
 # Pinforth API Contract: Client Progress and Guest Replies (v1)
 
-**Status:** Ready for backend implementation
+**Status:** Backend implemented. Widget and team timeline UI updates are pending.
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/client-progress.ts`
@@ -19,7 +19,7 @@ Out of scope: emails to clients, files in replies, editing or deleting guest rep
 
 ## 2. Who sees what
 
-A guest's scope is **their review link**. Links are per reviewer (`GuestAccessLink.reviewerName` / `reviewerEmail`), so "my reports" means issues whose `guestLinkId` is the session's link.
+A guest's scope is **their review link, project and review round**. Links are per reviewer (`GuestAccessLink.reviewerName` / `reviewerEmail`), so "my reports" means widget issues submitted through the session's link in that project and round.
 
 | Data | Guest sees it |
 | --- | --- |
@@ -40,7 +40,7 @@ All routes use the existing widget session: `Authorization: Bearer pf_ws_…`, t
 
 Replies lock the session, link and round `FOR SHARE` (as widget uploads do) so a revoke or round close that commits first wins.
 
-The widget router's CORS preflight must add `GET` to `Access-Control-Allow-Methods` (it currently allows `POST, OPTIONS`; `DELETE` arrives with the widget image release in #41). All three routes send `Cache-Control: no-store`.
+The widget router advertises `GET, POST, DELETE, OPTIONS` in CORS preflight. All three report routes send `Cache-Control: no-store`.
 
 ## 4. Progress states
 

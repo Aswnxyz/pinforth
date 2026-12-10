@@ -154,7 +154,7 @@ it("maintains one OPEN request, normalizes retries and atomically supersedes an 
   });
   const { approval, token } = await createOpen(site, input);
   const replay = await create(site, { ...input, hiddenIssueIds: [issue.id], message: null, approverName: "Client Reviewer" }).expect(200);
-  expect(replay.body.data).toEqual({ request: approval, link: null });
+  expect(replay.body.data).toEqual({ request: approval, link: null, linkEmail: null });
   expect((await create(site, { ...input, message: "Changed" }).expect(409)).body.code).toBe("IDEMPOTENCY_KEY_REUSED");
   expect((await create(site).expect(409)).body.code).toBe("APPROVAL_ALREADY_OPEN");
 

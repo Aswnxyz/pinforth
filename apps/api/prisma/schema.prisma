@@ -88,6 +88,20 @@ enum CommentAuthorKind {
   GUEST
 }
 
+enum NotificationKind {
+  APPROVAL_DECIDED
+  GUEST_FEEDBACK
+  GUEST_REPLY
+}
+
+enum NotificationStatus {
+  PENDING
+  SENDING
+  SENT
+  SKIPPED
+  FAILED
+}
+
 enum IssueActivityType {
   ATTACHMENT_ADDED
   ATTACHMENT_REMOVED
@@ -138,6 +152,8 @@ model User {
   approvalRotations   ApprovalLinkRotation[]
   attachmentsUploaded Attachment[] @relation("AttachmentUploader")
   attachmentsDeleted  Attachment[] @relation("AttachmentDeleter")
+  notifications       Notification[]
+  notificationPreferences NotificationPreference[]
 }
 
 // One row per refresh token. Rotation creates a new row in the same family;
@@ -189,6 +205,44 @@ model Organization {
   members     OrganizationMember[]
   projects    Project[]
   invitations Invitation[]
+  notifications Notification[]
+  approvalLinkEmailAttempts ApprovalLinkEmailAttempt[]
+}
+
+// The subject is resolved by kind at send time and may already be deleted.
+model Notification {
+  id              String             @id @default(uuid()) @db.Uuid
+  organizationId  String             @db.Uuid
+  recipientUserId String             @db.Uuid
+  kind            NotificationKind
+  subjectId       String             @db.Uuid
+  batchKey        String?            @db.Uuid
+  status          NotificationStatus @default(PENDING)
+  attempts        Int                @default(0)
+  nextAttemptAt   DateTime           @default(now()) @db.Timestamptz(3)
+  claimedUntil    DateTime?          @db.Timestamptz(3)
+  sentAt          DateTime?          @db.Timestamptz(3)
+  skipReason      String?            @db.VarChar(40)
+  lastError       String?            @db.VarChar(500)
+  createdAt       DateTime           @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  recipient    User         @relation(fields: [recipientUserId], references: [id], onDelete: Cascade)
+
+  @@unique([kind, subjectId, recipientUserId])
+  @@index([status, nextAttemptAt])
+  @@index([batchKey, recipientUserId, status])
+}
+
+model NotificationPreference {
+  userId    String           @db.Uuid
+  kind      NotificationKind
+  enabled   Boolean
+  updatedAt DateTime         @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, kind])
 }
 
 // An email invite to join an organization. No User row is created until the
@@ -558,6 +612,7 @@ model ApprovalRequest {
   supersedesRequest   ApprovalRequest?       @relation("ApprovalReplacement")
   decision            ApprovalDecision?
   linkRotations       ApprovalLinkRotation[]
+  linkEmailAttempts   ApprovalLinkEmailAttempt[]
 
   // The partial unique index on OPEN environment requests lives in SQL.
   @@unique([projectId, createdById, clientMutationId])
@@ -593,6 +648,20 @@ model ApprovalLinkRotation {
   rotatedBy       User?           @relation(fields: [rotatedById], references: [id], onDelete: SetNull)
 
   @@index([approvalRequestId, createdAt, id])
+}
+
+// A reserved direct email attempt, without the link or message contents.
+model ApprovalLinkEmailAttempt {
+  id                String   @id @default(uuid()) @db.Uuid
+  approvalRequestId String   @db.Uuid
+  organizationId    String   @db.Uuid
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Cascade)
+  organization    Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([approvalRequestId])
+  @@index([organizationId, createdAt])
 }
 
 // Durable upload intent, ownership record and deletion retry queue.

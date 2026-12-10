@@ -1,4 +1,5 @@
 import {
+  approvalLinkEmailOptionsSchema,
   createApprovalRequestSchema,
   emptyApprovalMutationSchema,
   listApprovalRequestsQuerySchema,
@@ -25,6 +26,7 @@ import {
   listApprovalRequests,
   recordPublicDecision,
 } from "./approvals.service.js";
+import { deliverApprovalLink } from "./approval-link-email.service.js";
 import { getReadiness } from "./readiness.service.js";
 
 export const teamApprovalRoutes = Router({ mergeParams: true });
@@ -57,8 +59,10 @@ teamApprovalRoutes.get("/", async (req, res) => {
 
 teamApprovalRoutes.post("/", canManage, async (req, res) => {
   const input = createApprovalRequestSchema.parse(req.body);
-  const data = await createApprovalRequest(getProject(req), getAuth(req).userId, input);
-  res.status(data.link ? 201 : 200).json({ success: true, data });
+  const project = getProject(req);
+  const data = await createApprovalRequest(project, getAuth(req).userId, input);
+  const linkEmail = await deliverApprovalLink(project.organizationId, data, input.emailLink);
+  res.status(data.link ? 201 : 200).json({ success: true, data: { ...data, linkEmail } });
 });
 
 teamApprovalRoutes.get("/:id", async (req, res) => {
@@ -75,9 +79,11 @@ teamApprovalRoutes.post("/:id/withdraw", canManage, async (req, res) => {
 
 teamApprovalRoutes.post("/:id/link", canManage, async (req, res) => {
   const id = parseRequestId(req);
-  emptyApprovalMutationSchema.parse(req.body);
-  const data = await changeOpenApproval(getProject(req), getAuth(req).userId, id, "link");
-  res.json({ success: true, data });
+  const { emailLink } = approvalLinkEmailOptionsSchema.parse(req.body);
+  const project = getProject(req);
+  const data = await changeOpenApproval(project, getAuth(req).userId, id, "link");
+  const linkEmail = await deliverApprovalLink(project.organizationId, data, emailLink);
+  res.json({ success: true, data: { ...data, linkEmail } });
 });
 
 const windowMs = 15 * 60 * 1000;

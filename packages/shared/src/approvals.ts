@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { approvalLinkEmailOptionsSchema, type ApprovalLinkEmailStatus } from "./notifications.js";
 import type { IssueCloseReason, IssuePriority, IssueStatus } from "./issues.js";
 import type { VerificationResult } from "./verification.js";
 
@@ -42,6 +43,7 @@ export const createApprovalRequestSchema = z.strictObject({
   approverEmail: email,
   clientMutationId,
   supersedeRequestId: uuid.nullish().transform((value) => value ?? null),
+  ...approvalLinkEmailOptionsSchema.unwrap().shape,
 });
 export const listApprovalRequestsQuerySchema = z.strictObject({
   environmentId: uuid.optional(),
@@ -209,6 +211,7 @@ export interface ApprovalRequestDetailResponse {
 export interface ApprovalLinkResponse {
   request: ApprovalRequestDetail;
   link: string | null;
+  linkEmail: ApprovalLinkEmailStatus | null;
 }
 
 export interface WithdrawApprovalResponse {

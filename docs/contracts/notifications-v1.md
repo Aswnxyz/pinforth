@@ -1,6 +1,6 @@
 # Pinforth API Contract: Team Email Notifications (v1)
 
-**Status:** Ready for backend implementation
+**Status:** Backend implemented. Account and approval UI controls are pending.
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/notifications.ts`
@@ -17,7 +17,7 @@ Out of scope: emails to guest reviewers about progress, an in-app notification l
 
 | Kind | Trigger | Recipients | When sent |
 | --- | --- | --- | --- |
-| `APPROVAL_DECIDED` | A client approves or requests changes (`POST /approvals/current/decision`, first decision only) | The request's creator, plus every `OWNER` and `ADMIN` | Right after commit |
+| `APPROVAL_DECIDED` | A client approves or requests changes (`POST /approvals/current/decision`, first decision only) | The request's creator if still a member, plus every `OWNER` and `ADMIN` | Right after commit |
 | `GUEST_FEEDBACK` | A guest submits a report (`POST /widget/issues`, not on replay) | The round's creator; if none or no longer a member, every `OWNER` and `ADMIN` | Batched (section 4) |
 | `GUEST_REPLY` | A guest replies (client-progress-v1 section 5.3, not on replay) | The issue's assignee; else the round's creator; else every `OWNER` and `ADMIN` | Right after commit |
 
@@ -68,7 +68,7 @@ The triggering write inserts its `Notification` rows **in the same transaction**
 
 Right after the triggering transaction commits, the API dispatches that event's non-batched rows in the background. The response never waits for email and a send failure never changes it.
 
-Delivery is at least once. A duplicate is possible only if the process stops after the mail server accepted a message and before `SENT` was recorded.
+Delivery is at least once. A duplicate is possible if the SMTP server accepts a message and the worker loses the acknowledgement or the ability to record `SENT` before the lease is reclaimed.
 
 ### 3.4 Sweep script
 
@@ -82,7 +82,7 @@ Overlapping runs are safe. A run exits non-zero if any send in it failed, so the
 
 ## 4. Feedback batching
 
-`GUEST_FEEDBACK` rows are never dispatched in-process. The sweep groups `PENDING` rows by `(recipientUserId, batchKey)` and sends a group when its newest row is at least 2 minutes old or its oldest is at least 15 minutes old. One email lists up to 20 reports and says how many more there are; every row in the group is marked `SENT` together. If the email fails, every row in the group is retried together.
+`GUEST_FEEDBACK` rows are never dispatched in-process. The sweep groups fresh `PENDING` rows by `(recipientUserId, batchKey)` and sends a group when its newest row is at least 2 minutes old or its oldest is at least 15 minutes old. One email lists up to 20 reports and says how many more there are. Rows included in the email are marked `SENT` together or retried together after a failure. Fresh reports retain their own batching window while earlier reports back off.
 
 Worst-case delay is about 20 minutes (15-minute cap plus one sweep interval).
 
@@ -96,7 +96,7 @@ All emails use `renderEmail` (escaped text and HTML), the configured `MAIL_FROM`
 | `GUEST_FEEDBACK` | `{Project}: {n} new report(s) from {reviewer}` | Round name, then `#number title` for each report | Each title links to `…/issues/{number}`; button opens `…/issues` |
 | `GUEST_REPLY` | `{Project}: #{number} {title} — reply from {reviewer}` | Reply text (first 1,000 characters) | `…/issues/{number}` |
 
-`{reviewer}` is the link's reviewer name, else email, else "A reviewer". Emails never include internal notes, attachments, tokens, or links other than dashboard pages.
+`{reviewer}` is the reviewer name recorded on the report or reply, else their recorded email, else "A reviewer". A digest spanning multiple reviewers identifies that in the subject and attributes each listed report individually. Team emails exclude internal notes, attachments and capability tokens. Their links point to dashboard pages.
 
 ## 6. Notification settings
 
@@ -128,7 +128,7 @@ The link email does **not** use the queue: the raw token exists only in memory d
 
 `linkEmail` is `SENT`, `FAILED`, `RATE_LIMITED`, or null when not requested or on replay. The link is still returned once in every case, so a failed email falls back to copying it.
 
-Limits, to stop the feature being used to send mail to arbitrary addresses: 3 link emails per approval request and 20 per organization per hour. Over the limit, no email is sent and `linkEmail` is `RATE_LIMITED`; the request itself still succeeds.
+The limits are three send attempts per approval request and twenty per organization in a rolling hour. The server reserves an attempt in PostgreSQL before sending. The reservation records only the request ID, organization ID and time, so limits apply across API instances and failed attempts also count. Over the limit, `linkEmail` is `RATE_LIMITED` and the request succeeds without a send attempt.
 
 The email reads "{Organization} asks you to review {Project}, version {deployment label}", includes the team message (first 1,000 characters) and expiry date, and its button is the approval link. It says the link is personal and should not be forwarded. The token never appears in logs; test mail stays in `testOutbox`.
 
@@ -154,4 +154,4 @@ No new codes. Settings use `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `409 AUTH
 
 ## 11. Rollout
 
-Apply the two additive migrations (guest comments from client-progress-v1, then notifications) with `prisma migrate deploy`. Schedule `notifications:send` before enabling triggers in production, and configure a real SMTP server; with the Mailpit defaults, production mail goes nowhere. Queued rows wait safely if SMTP is down and are retried by the sweep.
+Apply the additive migrations `20261209000000_guest_comment_authorship`, `20261209010000_notification_queue` and `20261209020000_approval_link_email_attempts` with `prisma migrate deploy`, then regenerate Prisma and deploy the API and worker. Run `pnpm --filter @pinforth/api notifications:send` every five minutes alongside `attachments:cleanup`. Set the same `APP_URL`, `MAIL_FROM` and SMTP configuration for the worker and API. Local SMTP defaults target Mailpit, where delivered messages can be inspected without sending them to real inboxes. Production requires a real SMTP server.

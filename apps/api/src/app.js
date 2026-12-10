@@ -9,6 +9,7 @@ import { requireTrustedOrigin } from "./middleware/trusted-origin.js";
 import { publicApprovalRoutes } from "./modules/approvals/approvals.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import guestRoutes from "./modules/guest/guest.routes.js";
+import { notificationSettingsRoutes } from "./modules/notifications/notification-settings.routes.js";
 import { invitationLinkRoutes, organizationInvitationRoutes } from "./modules/invitations/invitations.routes.js";
 import organizationRoutes from "./modules/organizations/organizations.routes.js";
 import widgetRoutes from "./modules/widget/widget.routes.js";
@@ -53,6 +54,7 @@ app.get("/api/v1/health", (_req, res) => {
 });
 
 app.use("/api/v1/auth", authRoutes);
+app.use("/api/v1/account/notification-settings", notificationSettingsRoutes);
 app.use("/api/v1/approvals", publicApprovalRoutes);
 app.use("/api/v1/guest", guestRoutes);
 // Before the organizations router, whose own requireAuth would otherwise run first.
