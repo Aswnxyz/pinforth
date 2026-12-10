@@ -11,6 +11,9 @@ const commentSelect = {
   editedAt: true,
   deletedAt: true,
   author: { select: { id: true, name: true } },
+  authorKind: true,
+  guestName: true,
+  guestEmail: true,
 };
 
 const activitySelect = {
@@ -28,6 +31,9 @@ const toComment = (comment) => ({
   id: comment.id,
   issueId: comment.issueId,
   author: comment.author ?? null,
+  guest: comment.authorKind === "GUEST"
+    ? { name: comment.guestName, email: comment.guestEmail }
+    : null,
   // Deleted bodies are never serialized.
   body: comment.deletedAt ? null : comment.body,
   visibility: comment.visibility,
@@ -92,6 +98,10 @@ export async function createComment(projectId, number, authorId, input) {
 export async function updateComment(projectId, number, commentId, authorId, input) {
   const existing = await findComment(projectId, number, commentId);
 
+  if (existing.authorKind === "GUEST") {
+    throw forbidden("Guest replies cannot be edited");
+  }
+
   if (existing.deletedAt) {
     throw conflict("Comment has been deleted");
   }
@@ -111,6 +121,10 @@ export async function updateComment(projectId, number, commentId, authorId, inpu
 
 export async function deleteComment(projectId, number, commentId, actorId, role) {
   const existing = await findComment(projectId, number, commentId);
+
+  if (existing.authorKind === "GUEST") {
+    throw forbidden("Guest replies cannot be deleted");
+  }
 
   const isAuthor = existing.author?.id === actorId;
   const isManager = role === "OWNER" || role === "ADMIN";

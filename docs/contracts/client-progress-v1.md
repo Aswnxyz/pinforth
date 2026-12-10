@@ -15,7 +15,7 @@ In scope:
 - guest-authored public comments (replies), shown on the team's issue timeline;
 - a client-safe progress state for each report.
 
-Out of scope: emails to clients, files in replies, editing or deleting a reply as a guest, reports sent through other links, and any change to how sessions are opened (handoff and exchange are unchanged).
+Out of scope: emails to clients, files in replies, editing or deleting guest replies, reports sent through other links, and any change to how sessions are opened (handoff and exchange are unchanged).
 
 ## 2. Who sees what
 
@@ -175,14 +175,14 @@ The team timeline (`GET …/issues/:number/timeline`) and comment responses add 
 "guest": { "name": "Alice Client", "email": "alice@clientbrand.com" }
 ```
 
-`guest` is non-null exactly when `authorKind = GUEST`; `author` is then null. A member comment keeps `"guest": null`, and `author: null` still means a deleted member. `commentsCount` includes guest replies.
+`guest` is non-null exactly when `authorKind = GUEST`; `author` is then null. The reviewer name and email are independently nullable, and the object is still present after link deletion. A member comment has `"guest": null`, and its `author` becomes null if the member account is deleted. `commentsCount` includes guest replies.
 
 ### 7.3 Permissions on guest replies
 
 | Action | Rule |
 | --- | --- |
-| Edit | Nobody. The edit route returns 403 `FORBIDDEN` (author-only, and no member is the author) |
-| Delete | `OWNER` or `ADMIN`, soft delete, same as any comment. The reply then disappears from the guest's view |
+| Edit | Nobody. The edit route returns 403 `FORBIDDEN` for every member role, including `OWNER` and `ADMIN`. |
+| Delete | Nobody. The delete route returns 403 `FORBIDDEN` for every member role, including `OWNER` and `ADMIN`. |
 | Read | Every organization member, as today |
 
 ## 8. Errors
@@ -207,16 +207,16 @@ Comment bodies never appear in error messages or logs.
 - Every row of the section 4 table maps correctly.
 - A replayed reply returns 200 with one row; changed input returns 409; concurrent duplicates create one row.
 - A revoked link, an expired session and a closed round are refused for all three routes; a reply racing a revoke never lands after it.
-- Team timeline shows the reply with `guest` set; members cannot edit it; `OWNER`/`ADMIN` can delete it.
+- Team timeline shows the reply with `guest` set. Every member role receives 403 on edit or delete.
 
 ## 10. Frontend handover
 
 **Widget (FE-1).** Add a "Your reports" entry to the start view and to the "sent" confirmation. Show the list with progress labels and the `counts` summary, a report view with comments oldest first, and a reply box. Generate one `clientMutationId` per reply attempt and keep it for retries of that same text. Labels come from shared `clientProgressLabels` and `clientProgressReasonLabels`. The widget may remember the last `lastTeamReplyAt` it showed per report in `sessionStorage` for the badge; never store comment bodies. Keep the IIFE bundle under its 30 KB budget. On 403 (round closed) show "This review has ended" instead of the list.
 
-**Web (FE-2).** On the issue timeline, render `guest` comments with the reviewer's name and a "Client" badge, hide the edit action, and keep delete for `OWNER`/`ADMIN`.
+**Web (FE-2).** On the issue timeline, render `guest` comments with the reviewer's name and a "Client" badge. Hide edit and delete for every role.
 
 ## 11. Known limitations
 
 - Progress is visible only while the round is active and the link valid. A reviewer given a new link in a later round sees only reports sent through that new link.
-- Guests cannot edit or delete their replies.
+- Guest replies are immutable for guests and team members.
 - The team's current title is shown; the client's original title is not kept separately.
