@@ -61,9 +61,9 @@ export type SubmitOutcome =
   /** Unknown outcome: retrying with the same `clientMutationId` is safe. */
   | { status: "unavailable"; message: string };
 
-const NETWORK_MESSAGE =
+export const NETWORK_MESSAGE =
   "Pinforth couldn’t be reached. Check your connection — or this website may not be the address set up for the review.";
-const MALFORMED_MESSAGE = "Pinforth sent an unexpected response. Please try again.";
+export const MALFORMED_MESSAGE = "Pinforth sent an unexpected response. Please try again.";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
