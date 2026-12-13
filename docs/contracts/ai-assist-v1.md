@@ -249,3 +249,66 @@ Render all AI output and client text as plain text.
 ## 12. Rollout
 
 Run `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting the updated API and regenerate Prisma through the build. After the AI foundation and budget migrations, Prisma applies the write-up and duplicate migrations, the two MCP migrations in author-kind then agent-access order, and `20261212120000_ai_suggestion_safety_policy`. The duplicate migration requires permission to install `pg_trgm` if it is absent. The policy migration adds a nullable version column and preserves historical records. The server release gate adds no migration. Set `NODE_ENV=production` on production API instances.
+
+## 13. Follow-up fixes
+
+**Status:** Planned. From the review of PR #55. Each fix updates the section of this contract (or [agent-access-v1](agent-access-v1.md)) it changes, and adds its tests.
+
+### Before creating coding-agent tokens in production
+
+**BE-F1. Batched JSON-RPC requests bypass the `/mcp` rate limits** (medium). The per-token and per-IP limits count one HTTP request, but MCP SDK 1.32.2 accepts batches of up to 100 tool calls, so a token can make about 30,000 calls in 15 minutes. A batch of 100 `add_internal_note` calls also opens 100 transactions queued on one token row.
+- Fix: in `apps/api/src/modules/agents/agent-mcp.routes.js`, reject an array body with 400 and a JSON-RPC error before `transport.handleRequest`.
+- Tests: a batch gets 400 and runs no tool; single calls and the limits behave as before.
+- Contract: agent-access-v1 §3 states that batches are rejected.
+
+**BE-F2. Emails and tokens in URL paths reach agents** (low). `safeAgentUrl` (`apps/api/src/modules/agents/agent-serialization.js`) keeps the path verbatim, so `/users/alice@corp.com/settings` is returned, against agent-access-v1 §4.2.
+- Fix: apply the `agentText` email and token redaction to the path before rebuilding the URL.
+- Tests: an email, a `pf_…` and a `ghp_…` token in the path are redacted in `get_issue` and `list_issues`.
+
+### Before lifting the production AI freeze
+
+**BE-F3. The Groq token estimate rejects most duplicate checks** (medium). `estimateTokens` (`apps/api/src/modules/ai/groq-ai-client.js`) counts UTF-8 bytes as tokens, about four times too high. With `GROQ_TPM=8000`, a duplicate check with about five ordinary candidates, or a long write-up, always returns `RATE_LIMITED` with no `retryAt`, even on an idle budget.
+- Fix: estimate `ceil(bytes / 3) + 256 +` the output budget. When one request alone exceeds `GROQ_TPM`, return 503 `AI_UNAVAILABLE` with `details.reason = TOO_LARGE` and reserve nothing. For duplicate checks, trim candidates (15, 10, 5) until the request fits before giving up.
+- Tests: 15 ordinary candidates fit the default budget; an oversized request returns `TOO_LARGE` without a reservation; a busy budget still returns `RATE_LIMITED` with `retryAt`.
+- Contract: §4.1 describes the estimate and `TOO_LARGE`.
+
+**BE-F4. Deleting issues resets the AI quotas** (medium). The monthly and per-member counts read `AiSuggestion` rows, which cascade with their issue (`20261209030000_ai_foundation`, `ai-workspace.js` `countAiMonth`). Deleting issues gives quota back; for the paid provider this is the only in-app spend cap.
+- Fix: a new migration changes `AiSuggestion_issueId_fkey` to `ON DELETE SET NULL` and makes `issueId` nullable, each statement guarded so a re-run is a no-op. Issue-scoped reads already filter by issue, so orphaned rows stop appearing. Project cascade stays.
+- Tests: deleting an issue leaves `usedThisMonth` and the per-member count unchanged; orphaned suggestions are never returned.
+- Contract: §5 reads "issue SET NULL; counts survive deletion".
+
+**BE-F5. A secret can survive input normalisation** (low; the open BE-5 defect). Redaction runs before control characters are stripped (`apps/api/src/modules/ai/ai-input.js`), so a token split by a control character becomes whole after stripping. The release gate (`env.js`) depends only on `NODE_ENV`, which defaults to `development`.
+- Fix: normalise first (strip control characters, NFKC), then redact; check the final request with `hasAiSecretPattern` and refuse with `INVALID_INPUT` on a hit; require `AI_GENERATION_ENABLED=true` explicitly so a missing `NODE_ENV` never opens the gate.
+- Tests: split, encoded and mixed-case tokens are caught; no generation with `NODE_ENV` unset and no explicit opt-in.
+- Then run BE-5 (§10).
+
+### Should fix
+
+**BE-F6. A replay is refused after AI is turned off** (low). `AI_DISABLED` and `NO_CREDENTIALS` are checked before the idempotency lookup (`ai-suggestions.service.js` `reserve`), against §5.
+- Fix: look up the key first and return the stored terminal suggestion. `RELEASE_DISABLED` keeps its documented order.
+- Test: a finished key replayed with the workspace switch off returns 200 and the stored suggestion.
+
+**BE-F7. `model` stores the configured model, not the responding one** (low). Groq's response model is never read, and an Anthropic fallback can answer with another model (§5).
+- Fix: store `response.model` from both providers. Test with a faked fallback response.
+
+**BE-F8. The evaluation script spends the production Groq budget unrecorded** (low). `apps/api/evaluation/run.js` uses `GROQ_API_KEY` without recording usage in the shared budget.
+- Fix: require a separate `GROQ_EVAL_API_KEY` and refuse to run when it equals the production key.
+
+**BE-F9. Allowed models differ from §2** (docs). The Groq client accepts `qwen/qwen3.8-27b`, which §2 doesn't list, and an unsupported `AI_MODEL` is reported as `NO_CREDENTIALS`.
+- Fix: list Qwen in §2 or remove it, and fail at startup on an unknown `AI_MODEL`.
+
+### Frontend follow-up
+
+**FE-F1.** After BE-F3, map `TOO_LARGE` in `describeAiFailure` (`apps/web/src/lib/ai/api.ts`) to "This issue has too much text for the AI service right now", and stop treating a `RATE_LIMITED` without `retryAt` as "too large".
+
+**FE-F2.** Update the stale comment above `canDeleteComment` in `apps/web/src/lib/issues/timeline.ts`: client replies can now be deleted by owners and admins.
+
+### Order
+
+| Step | Fixes | Unblocks |
+| --- | --- | --- |
+| 1 | BE-F1, BE-F2 | Coding-agent tokens in production |
+| 2 | BE-F3, BE-F4, BE-F5, then FE-F1 | BE-5 evaluation, then lifting the production freeze |
+| 3 | BE-F6 to BE-F9, FE-F2 | Cleanup |
+
+Step 1 is one small PR. Step 2 contains a migration (BE-F4) and ships as its own PR.
