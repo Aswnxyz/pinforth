@@ -218,14 +218,16 @@ describe("timeline helpers", () => {
     expect(canEditComment(comment({ deletedAt: "x", body: null }), ME)).toBe(false);
   });
 
-  it("names client replies by their reviewer, and no one can edit or delete them", () => {
+  it("names client replies by their reviewer and only lets managers delete them", () => {
     const reply = comment({ author: null, guest: { name: " Alice Client ", email: "alice@client.com" } });
     expect(commentAuthorName(reply)).toBe("Alice Client");
     expect(commentAuthorName(comment({ author: null, guest: { name: null, email: "alice@client.com" } }))).toBe("alice@client.com");
     expect(commentAuthorName(comment({ author: null, guest: { name: null, email: null } }))).toBe("Client reviewer");
     expect(commentAuthorName(comment({ author: null }))).toBe("A former member");
     expect(canEditComment(reply, ME)).toBe(false);
-    expect(canDeleteComment(reply, ME, true)).toBe(false);
+    expect(canDeleteComment(reply, ME, false)).toBe(false);
+    expect(canDeleteComment(reply, ME, true)).toBe(true);
+    expect(canDeleteComment({ ...reply, body: null, deletedAt: "2026-12-17T07:00:00Z" }, ME, true)).toBe(false);
   });
 
   it("validates the body like the API", () => {

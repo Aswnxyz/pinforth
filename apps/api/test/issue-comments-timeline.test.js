@@ -1016,7 +1016,7 @@ describe("Guest reply authorship", () => {
     expect(stored).toMatchObject({ authorKind: "GUEST", guestLinkId: null });
   });
 
-  it("rejects guest edits and deletes for every member role, even for an anonymous guest", async () => {
+  it("rejects edits to guest replies for every member role, even for an anonymous guest", async () => {
     const t = await setupTeam();
     const issue = await createIssue(t.owner.as, t.issuesPath);
     const link = await createGuestLink(t.project.id);
@@ -1029,10 +1029,11 @@ describe("Guest reply authorship", () => {
       const edit = await actor.as("patch", path).send({ body: "Replacement" });
       expect(edit.status).toBe(403);
       expect(edit.body.code).toBe("FORBIDDEN");
-      const remove = await actor.as("delete", path);
-      expect(remove.status).toBe(403);
-      expect(remove.body.code).toBe("FORBIDDEN");
     }
+
+    const remove = await t.member.as("delete", path);
+    expect(remove.status).toBe(403);
+    expect(remove.body.code).toBe("FORBIDDEN");
 
     const timeline = await getTimeline(t.owner.as, t.issuesPath, issue.number);
     expect(timeline.body.data.timeline.find(({ id }) => id === reply.id)).toMatchObject({
@@ -1042,6 +1043,30 @@ describe("Guest reply authorship", () => {
       editedAt: null,
       deletedAt: null,
     });
+  });
+
+  it.each(["owner", "admin"])("lets the %s soft-delete a guest reply", async (role) => {
+    const t = await setupTeam();
+    const issue = await createIssue(t.owner.as, t.issuesPath);
+    const link = await createGuestLink(t.project.id);
+    const reply = await prisma.issueComment.create({ data: guestReplyData(issue, link) });
+    const path = `${t.issuesPath}/${issue.number}/comments/${reply.id}`;
+
+    const removed = await t[role].as("delete", path);
+    expect(removed.status).toBe(200);
+    expect(removed.body.data).toEqual({ deleted: true, commentId: reply.id });
+    const stored = await prisma.issueComment.findUniqueOrThrow({ where: { id: reply.id } });
+    expect(stored).toMatchObject({ body: reply.body, editedAt: null, deletedAt: expect.any(Date) });
+
+    const timeline = await getTimeline(t.owner.as, t.issuesPath, issue.number);
+    expect(timeline.body.data.timeline.find(({ id }) => id === reply.id)).toMatchObject({
+      body: null, deletedAt: stored.deletedAt.toISOString(),
+    });
+    expect((await t.member.as("delete", path)).status).toBe(403);
+    for (const actor of [t.owner, t.admin, t.member]) {
+      const edit = await actor.as("patch", path).send({ body: "Replacement" });
+      expect(edit.status).toBe(403);
+    }
   });
 
   it("enforces the guest author and visibility check in PostgreSQL", async () => {

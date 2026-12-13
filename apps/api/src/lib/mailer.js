@@ -81,6 +81,25 @@ export async function waitForPendingMail() {
 const escapeHtml = (value) =>
   value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 
+const emailDateFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: "UTC",
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+export function formatEmailDate(value) {
+  const date = typeof value === "string" && /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? new Date(value) : value;
+  if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return "Unknown date";
+  const { day, month, year, hour, minute } = Object.fromEntries(
+    emailDateFormatter.formatToParts(date).map(({ type, value }) => [type, value]),
+  );
+  return `${day} ${month} ${year}, ${hour}:${minute} UTC`;
+}
+
 // Minimal shared layout; user-supplied text is always escaped.
 // opts: { greetingName?, paragraphs: string[], links?, action?, footer? }
 // Links and the primary action are { label, url } pairs.

@@ -175,6 +175,37 @@ describe("individual notifications", () => {
     expect(transport).toHaveBeenCalledTimes(5);
   });
 
+  it("stores only the validated values from SMTP error accessors", async () => {
+    const row = await (await setup()).addReply();
+    const privateText = "To: client@example.com\nReview https://example.com/#token=pf_ap_secret";
+    const readName = vi.fn().mockReturnValueOnce("Error").mockReturnValue(privateText);
+    const readCode = vi.fn().mockReturnValueOnce("ECONNECTION").mockReturnValue(privateText);
+    const error = Object.defineProperties({}, {
+      name: { get: readName },
+      code: { get: readCode },
+    });
+    const queue = queueWith(async () => { throw error; });
+
+    expect(await queue.sweep()).toMatchObject({ sent: 0, failed: 1 });
+    expect(await getRow(row.id)).toMatchObject({
+      status: "PENDING", attempts: 1, lastError: "Error:ECONNECTION",
+    });
+    expect(readName).toHaveBeenCalledTimes(1);
+    expect(readCode).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [{ name: "UnexpectedError", code: "ECONNECTION" }, "TransportError:ECONNECTION"],
+    [{ name: "UnexpectedError", code: "unsupported" }, "TransportError"],
+    [{ name: "TypeError", code: "unsupported" }, "TypeError"],
+  ])("preserves the SMTP error fallback for %j", async (error, lastError) => {
+    const row = await (await setup()).addReply();
+    const queue = queueWith(async () => { throw error; });
+
+    expect(await queue.sweep()).toMatchObject({ sent: 0, failed: 1 });
+    expect(await getRow(row.id)).toMatchObject({ status: "PENDING", attempts: 1, lastError });
+  });
+
   it("times out a stalled transport and begins the retry backoff", async () => {
     const row = await (await setup()).addReply();
     const queue = queueWith((_, { signal }) => new Promise(resolve => {
@@ -340,11 +371,12 @@ describe("feedback batching", () => {
     const t = await setup();
     await t.addFeedback([{ number: 1, age: 3 }, { number: 2, age: 3 }]);
     await prisma.issue.deleteMany({ where: { number: 1 } });
-    const queue = queueWith(undefined, () => { throw new Error("template failed"); });
+    const message = "To: client@example.com\nReview https://example.com/#token=pf_ap_secret\nPrivate email body";
+    const queue = queueWith(undefined, () => { throw new TypeError(message); });
     expect(await queue.sweep()).toMatchObject({ sent: 0, skipped: 1, failed: 1 });
     const rows = await prisma.notification.findMany({ orderBy: { status: "asc" } });
     expect(rows).toMatchObject([
-      { status: "PENDING", lastError: "PreparationError" },
+      { status: "PENDING", lastError: "PreparationError:TypeError" },
       { status: "SKIPPED", skipReason: "SUBJECT_GONE" },
     ]);
   });

@@ -156,11 +156,11 @@ export function describeActivity(entry: ActivityEntry): string {
 }
 
 export const canEditComment = (comment: IssueComment, userId: string | null) =>
-  !comment.deletedAt && userId !== null && comment.author?.id === userId;
+  !comment.deletedAt && !comment.guest && userId !== null && comment.author?.id === userId;
 
 /** Authors delete their own; owners and admins can delete any member comment. Client replies can't be deleted. */
 export const canDeleteComment = (comment: IssueComment, userId: string | null, isManager: boolean) =>
-  !comment.deletedAt && !comment.guest && (isManager || (userId !== null && comment.author?.id === userId));
+  !comment.deletedAt && (isManager || (!comment.guest && userId !== null && comment.author?.id === userId));
 
 export function validateCommentBody(body: string): string | null {
   const trimmed = body.trim();

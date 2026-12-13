@@ -1,4 +1,4 @@
-import { renderEmail, sendMailWithDeadline } from "../../lib/mailer.js";
+import { formatEmailDate, renderEmail, sendMailWithDeadline } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import { emailExcerpt, emailSubject, withoutCapabilities } from "../notifications/notification-handlers.js";
 
@@ -37,7 +37,7 @@ export async function deliverApprovalLink(organizationId, { request, link }, ema
         paragraphs: [
           withoutCapabilities(invitation),
           ...(request.message ? [emailExcerpt(request.message, 1000)] : []),
-          `This link expires at ${request.expiresAt}. This personal link is for you. Please keep it private.`,
+          `This link expires at ${formatEmailDate(request.expiresAt)}. This personal link is for you. Please keep it private.`,
         ],
         action: { label: "Review release", url: link },
       }),

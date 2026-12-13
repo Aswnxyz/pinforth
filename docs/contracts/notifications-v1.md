@@ -46,7 +46,7 @@ Recipients are de-duplicated per event. A recipient is skipped at send time if t
 | `claimedUntil` | timestamptz(3), nullable | Send lease |
 | `sentAt` | timestamptz(3), nullable | |
 | `skipReason` | varchar(40), nullable | `NOT_MEMBER`, `EMAIL_UNVERIFIED`, `TURNED_OFF`, `SUBJECT_GONE` |
-| `lastError` | varchar(500), nullable | Transport error class and code only, never message content |
+| `lastError` | varchar(500), nullable | Safe transport error name and code, or `PreparationError:<tag>` for preparation failures |
 | `createdAt` | timestamptz(3) | |
 
 UNIQUE `(kind, subjectId, recipientUserId)` makes enqueueing idempotent. INDEX `(status, nextAttemptAt)` and `(batchKey, recipientUserId, status)`.
