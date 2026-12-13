@@ -2,6 +2,7 @@ import { env } from "../../config/env.js";
 import { NotificationKind } from "../../generated/prisma/index.js";
 import { MAIL_SEND_TIMEOUT_SECONDS, renderEmail, sendMail, sendMailWithDeadline, trackPendingMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
+import { safeErrorTag } from "../../lib/safe-error-tag.js";
 import { notificationHandlers, withoutCapabilities } from "./notification-handlers.js";
 import {
   claimFeedbackBatch,
@@ -24,8 +25,9 @@ const SMTP_ERROR_CODES = new Set([
 const FEEDBACK = NotificationKind.GUEST_FEEDBACK;
 
 function transportError(error) {
-  const name = SMTP_ERROR_NAMES.has(error?.name) ? error.name : "TransportError";
-  return SMTP_ERROR_CODES.has(error?.code) ? `${name}:${error.code}` : name;
+  const { name, code } = error ?? {};
+  const safeName = SMTP_ERROR_NAMES.has(name) ? name : "TransportError";
+  return SMTP_ERROR_CODES.has(code) ? `${safeName}:${code}` : safeName;
 }
 
 function recipientSkipReason(recipient, membershipIds, organizationId) {
@@ -110,8 +112,8 @@ export function createNotificationQueue({ handlers = {}, send = sendMail } = {})
     let lastError;
     try {
       message = await prepareClaim(rows.sort(compareRows), handlers[rows[0].kind], skips);
-    } catch {
-      lastError = "PreparationError";
+    } catch (error) {
+      lastError = `PreparationError:${safeErrorTag(error)}`;
     }
 
     if (message) {
@@ -161,8 +163,8 @@ export function createNotificationQueue({ handlers = {}, send = sendMail } = {})
         const result = { sent: 0, skipped: 0, failed: 0 };
         await sendIndividuals(result, await queueTime(), [event.kind], event, Infinity);
         return result;
-      } catch {
-        console.error("Notification dispatcher failed");
+      } catch (error) {
+        console.error(`Notification dispatcher failed: ${safeErrorTag(error)}`);
       }
     },
 

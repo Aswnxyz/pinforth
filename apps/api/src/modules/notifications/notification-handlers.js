@@ -1,4 +1,5 @@
 import { env } from "../../config/env.js";
+import { formatEmailDate } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 
 export const withoutCapabilities = (text) =>
@@ -48,7 +49,7 @@ export const notificationHandlers = {
       return {
         subject: teamSubject(`${project.name}: ${deployment.label} ${decision}`),
         paragraphs: [
-          teamText(`${subject.confirmedName} marked ${deployment.label} as "${decision}" on ${subject.createdAt.toISOString()}.`),
+          teamText(`${subject.confirmedName} marked ${deployment.label} as "${decision}" on ${formatEmailDate(subject.createdAt)}.`),
           ...(subject.note ? [teamExcerpt(subject.note, 500)] : []),
         ],
         action: { label: "View release decision", url: dashboardLink(`${projectPath(project)}/release/requests/${id}`) },

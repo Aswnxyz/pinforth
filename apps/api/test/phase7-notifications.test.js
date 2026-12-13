@@ -12,6 +12,14 @@ import { widgetGuest, widgetRound } from "./widget-report-fixtures.js";
 const settingsPath = "/account/notification-settings";
 const defaultSettings = { APPROVAL_DECIDED: true, GUEST_FEEDBACK: true, GUEST_REPLY: true };
 
+function expectEmailDate(mail, date) {
+  const [, day, month, year, time] = date.toUTCString().split(" ");
+  for (const body of [mail.text, mail.html]) {
+    expect(body).toContain(`${Number(day)} ${month} ${year}, ${time.slice(0, 5)} UTC`);
+    expect(body).not.toContain(date.toISOString());
+  }
+}
+
 beforeEach(async () => {
   await resetDatabase();
   mailer.testOutbox.length = 0;
@@ -74,6 +82,7 @@ it("enqueues only the first approval decision for its creator and deduplicated m
   expect(await prisma.notification.count({ where: { status: "SENT" } })).toBe(3);
   for (const mail of mailer.testOutbox) {
     expect(mail.subject).toBe("Client Website: v1 changes requested");
+    expectEmailDate(mail, decision.createdAt);
     expect(mail.html).toContain("&#60;script&#62;");
     expect(mail.text).toContain("Client Reviewer");
     expect(mail.text).toContain(`/release/requests/${create.body.data.request.id}`);
@@ -160,6 +169,26 @@ it("uses assignee, round creator and manager fallbacks and respects changes to a
   }
 });
 
+it("hides deleted replies from the widget report and skips their queued email", async () => {
+  const site = await approvalSite();
+  const guest = await widgetGuest(site, await widgetRound(site));
+  const issue = await guest.issue(1);
+  vi.spyOn(notificationQueue, "dispatchAfterCommit").mockResolvedValue();
+  const { body: { data: { comment } } } = await guest.reply(issue.number, "Reply to remove").expect(201);
+  const reportPath = `/reports/${issue.number}`;
+  expect((await guest.as("get", reportPath).expect(200)).body.data.comments).toEqual([comment]);
+  await site.owner.as("delete", `${site.path}/issues/${issue.number}/comments/${comment.id}`).expect(200);
+
+  const report = await guest.as("get", reportPath).expect(200);
+  expect(report.body.data.comments).toEqual([]);
+  expect(report.body.data.report.publicCommentCount).toBe(0);
+  expect(report.text).not.toContain(comment.body);
+  expect(await notificationQueue.sweep()).toMatchObject({ sent: 0, skipped: 1, failed: 0 });
+  expect(await prisma.notification.findFirstOrThrow({ where: { subjectId: comment.id } }))
+    .toMatchObject({ status: "SKIPPED", skipReason: "SUBJECT_GONE" });
+  expect(mailer.testOutbox).toHaveLength(0);
+});
+
 it("runs the scheduled worker with production handlers and rejects cross-organization subjects", async () => {
   const site = await approvalSite();
   const other = await approvalSite("rival");
@@ -229,7 +258,7 @@ it("emails a committed creation and rotation, preserves the legacy hash and neve
   expect(mailer.testOutbox[0].text).toContain(link);
   expect(mailer.testOutbox[0].html).toContain("&#60;checkout&#62;");
   expect(mailer.testOutbox[0].text).not.toContain("END_OF_MESSAGE");
-  expect(mailer.testOutbox[0].text).toContain(approval.expiresAt);
+  expectEmailDate(mailer.testOutbox[0], new Date(approval.expiresAt));
   for (const replay of [input, { ...input, emailLink: true }, { ...input, emailLink: false }]) {
     const response = await site.owner.mutate("post", site.approvals, replay).expect(200);
     expect(response.body.data).toMatchObject({ link: null, linkEmail: null });
@@ -238,6 +267,7 @@ it("emails a committed creation and rotation, preserves the legacy hash and neve
   expect(rotated.body.data.linkEmail).toBe("SENT");
   expect(mailer.testOutbox).toHaveLength(2);
   expect(mailer.testOutbox[1].text).toContain(rotated.body.data.link);
+  expectEmailDate(mailer.testOutbox[1], new Date(rotated.body.data.request.expiresAt));
   await publicApproval("get", tokenFrom(res)).expect(401);
   await publicApproval("get", tokenFrom(rotated)).expect(200);
   const persisted = JSON.stringify(await prisma.approvalRequest.findMany({

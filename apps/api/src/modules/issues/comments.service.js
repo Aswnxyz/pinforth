@@ -122,11 +122,7 @@ export async function updateComment(projectId, number, commentId, authorId, inpu
 export async function deleteComment(projectId, number, commentId, actorId, role) {
   const existing = await findComment(projectId, number, commentId);
 
-  if (existing.authorKind === "GUEST") {
-    throw forbidden("Guest replies cannot be deleted");
-  }
-
-  const isAuthor = existing.author?.id === actorId;
+  const isAuthor = existing.authorKind !== "GUEST" && existing.author?.id === actorId;
   const isManager = role === "OWNER" || role === "ADMIN";
 
   // Authorize before the idempotent early return so a non-author never gets 200.
