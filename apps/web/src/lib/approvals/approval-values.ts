@@ -3,6 +3,7 @@ import {
   approvalDestinationUrl,
   createApprovalRequestSchema,
   readinessGroups,
+  type ApprovalLinkEmailStatus,
   type ApprovalRequestStatus,
   type CreateApprovalRequestInput,
   type FrozenApprovalSnapshot,
@@ -11,6 +12,19 @@ import {
 import type { ApprovalField, ApprovalFieldErrors, ReadinessIssue, ReadinessResponse } from "./api";
 
 /** The pure rules behind release readiness and asking a client to approve. */
+
+/** What to say about the optional link email; null when none was asked for. */
+export function linkEmailNotice(
+  status: ApprovalLinkEmailStatus | null,
+  approverEmail: string,
+): { ok: boolean; text: string } | null {
+  if (status === "SENT") return { ok: true, text: `Emailed to ${approverEmail}. You can also copy it below.` };
+  if (status === "FAILED") return { ok: false, text: "We couldn’t send the email. Copy the link below and send it yourself." };
+  if (status === "RATE_LIMITED") {
+    return { ok: false, text: "The email limit for this request or workspace was reached, so no email was sent. Copy the link below instead." };
+  }
+  return null;
+}
 
 export const READINESS_GROUP_LABELS: Record<ReadinessGroup, { title: string; hint: string }> = {
   VERIFIED_ON_DEPLOYMENT: { title: "Verified on this version", hint: "Passed a retest on this exact deployment." },
@@ -101,6 +115,8 @@ export interface RequestValues {
   hiddenIssueIds: ReadonlySet<string>;
   approverName: string;
   approverEmail: string;
+  /** Email the one-time link to the approver as well as showing it once. */
+  emailLink: boolean;
 }
 
 export const EMPTY_REQUEST_VALUES: RequestValues = {
@@ -110,6 +126,7 @@ export const EMPTY_REQUEST_VALUES: RequestValues = {
   hiddenIssueIds: new Set(),
   approverName: "",
   approverEmail: "",
+  emailLink: false,
 };
 
 export type RequestErrors = ApprovalFieldErrors & { acknowledged?: string };
@@ -136,6 +153,7 @@ export function prepareRequest(
     approverEmail: values.approverEmail,
     clientMutationId,
     supersedeRequestId: target.supersedeRequestId,
+    emailLink: values.emailLink,
   };
 
   const parsed = createApprovalRequestSchema.safeParse(input);

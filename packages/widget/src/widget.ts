@@ -3,7 +3,9 @@ import { captureContext, describeElement, reportablePageUrl } from "./capture";
 import { clearSession, sessionExpired, type WidgetSession } from "./session";
 import { h, raise } from "./ui/dom";
 import { checkImage, holdsSlot, imageField, MAX_IMAGES, namePasted, type ImageItem } from "./ui/images";
+import { getReport, hasNewReply, listReports, markSeen, sendReply, type ReportDetail, type ReportList } from "./reports";
 import { startPicker, type Picker } from "./ui/picker";
+import { reportDetail, reportList, type ReplyState } from "./ui/reports";
 import { applyStyles } from "./ui/styles";
 import { alert, EMPTY_DRAFT, header, icon, PIN_ICON, reportForm, validateDraft, type Draft } from "./ui/views";
 
@@ -22,7 +24,12 @@ type View =
       retry: boolean;
     }
   | { kind: "sent"; number: number }
+  | { kind: "reports"; list: ReportList | null; message: string | null; loadingMore: boolean }
+  | { kind: "report"; number: number; detail: ReportDetail | null; message: string | null; loadingMore: boolean; reply: ReplyState }
   | { kind: "ended"; title: string; message: string };
+
+const NO_REPLY: ReplyState = { draft: "", pending: false, message: null, sent: false, retry: false };
+const CLOSED_MESSAGE = "The team has closed this review. Thanks for your feedback.";
 
 const ENDED_MESSAGE = "Open your review link again to keep sending feedback.";
 
@@ -67,6 +74,9 @@ export function mountWidget({
   let mutation: { key: string; id: string } | null = null;
   let picker: Picker | null = null;
   let images: ImageItem[] = [];
+  let replyMutation: { key: string; id: string } | null = null;
+  // Each read gets a number, so an answer for a screen already left is ignored.
+  let readSeq = 0;
   // Updated in place as uploads finish, so a reviewer typing keeps focus.
   let imageBox: HTMLElement | null = null;
   let submitButton: HTMLButtonElement | null = null;
@@ -281,6 +291,97 @@ export function mountWidget({
     }
   }
 
+  function reportView() {
+    return view.kind === "report" ? view : null;
+  }
+
+  async function openReports(cursor: string | null = null) {
+    if (!session) return;
+    const seq = ++readSeq;
+    const previous = view.kind === "reports" && cursor ? view : null;
+    setView(previous ? { ...previous, loadingMore: true, message: null } : { kind: "reports", list: null, message: null, loadingMore: false });
+    const outcome = await listReports(apiBase, session.token, cursor);
+    const current = view;
+    if (seq !== readSeq || current.kind !== "reports") return;
+    if (outcome.status === "ended" || outcome.status === "closed") return endSession(outcome.status, CLOSED_MESSAGE);
+    if (outcome.status !== "ok") {
+      const message = outcome.status === "missing" ? "Your reports couldn’t be loaded. Try again." : outcome.message;
+      return setView({ ...current, message, loadingMore: false });
+    }
+    const list = previous?.list
+      ? { ...outcome.data, reports: [...previous.list.reports, ...outcome.data.reports] }
+      : outcome.data;
+    setView({ kind: "reports", list, message: null, loadingMore: false });
+  }
+
+  async function openReport(number: number, cursor: string | null = null) {
+    if (!session) return;
+    const seq = ++readSeq;
+    const previous = cursor ? reportView() : null;
+    if (previous) {
+      setView({ ...previous, loadingMore: true, message: null });
+    } else {
+      replyMutation = null;
+      setView({ kind: "report", number, detail: null, message: null, loadingMore: false, reply: { ...NO_REPLY } });
+    }
+    const outcome = await getReport(apiBase, session.token, number, cursor);
+    const current = reportView();
+    if (seq !== readSeq || !current || current.number !== number) return;
+    if (outcome.status === "ended" || outcome.status === "closed") return endSession(outcome.status, CLOSED_MESSAGE);
+    if (outcome.status === "missing") {
+      return setView({ kind: "reports", list: null, message: "That report is no longer available.", loadingMore: false });
+    }
+    if (outcome.status !== "ok") return setView({ ...current, message: outcome.message, loadingMore: false });
+    const detail = previous?.detail
+      ? { ...outcome.data, comments: [...previous.detail.comments, ...outcome.data.comments] }
+      : outcome.data;
+    markSeen(detail.report);
+    setView({ ...current, detail, message: null, loadingMore: false });
+  }
+
+  async function reply() {
+    const start = reportView();
+    if (!session || !start?.detail || start.reply.pending) return;
+    const body = start.reply.draft.trim();
+    if (!body) return setView({ ...start, reply: { ...start.reply, message: "Write your reply first.", sent: false } });
+
+    const { number } = start;
+    // Same text after an unknown outcome reuses the id, so it is never posted twice.
+    const key = `${number}|${body}`;
+    if (!replyMutation || replyMutation.key !== key) replyMutation = { key, id: newId() };
+    setView({ ...start, reply: { ...start.reply, pending: true, message: null, sent: false } });
+    const outcome = await sendReply(apiBase, session.token, number, { body, clientMutationId: replyMutation.id });
+
+    const current = reportView();
+    if (!current || current.number !== number) return;
+    switch (outcome.status) {
+      case "sent": {
+        replyMutation = null;
+        const { detail } = current;
+        // Shown in place only when every comment is loaded; otherwise it is on a later page.
+        const append = detail && !detail.nextCursor && !detail.comments.some((item) => item.id === outcome.comment.id);
+        return setView({
+          ...current,
+          detail: append
+            ? { ...detail, comments: [...detail.comments, outcome.comment], report: { ...detail.report, publicCommentCount: detail.report.publicCommentCount + 1 } }
+            : detail,
+          reply: { ...NO_REPLY, sent: true },
+        });
+      }
+      case "ended":
+      case "closed":
+        return endSession(outcome.status, CLOSED_MESSAGE);
+      case "missing":
+        return setView({ kind: "reports", list: null, message: "That report is no longer available.", loadingMore: false });
+      default:
+        if (outcome.status === "conflict") replyMutation = null;
+        return setView({
+          ...current,
+          reply: { ...current.reply, pending: false, message: outcome.message, retry: outcome.status === "unavailable" },
+        });
+    }
+  }
+
   function launcher() {
     const expanded = view.kind !== "collapsed";
     return h(
@@ -327,6 +428,7 @@ export function mountWidget({
             { className: "stack" },
             h("button", { type: "button", className: "btn primary", onClick: pick }, "Report an issue"),
             h("button", { type: "button", className: "link", onClick: reportWithoutElement }, "Report without selecting an element"),
+            h("button", { type: "button", className: "link", onClick: () => void openReports() }, "Your reports"),
           ),
           ...(expires
             ? [h("p", { className: "note" }, `Your review session ends at ${expires.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`)]
@@ -364,8 +466,52 @@ export function mountWidget({
         return [
           header("Thanks!", subtitle(), close, titleId),
           h("p", { role: "status" }, h("span", { className: "ok" }, `Sent as #${view.number}.`), " The team will see it in Pinforth."),
-          h("div", { className: "row gap-top" }, h("button", { type: "button", className: "btn primary", onClick: pick }, "Report another")),
+          h(
+            "div",
+            { className: "row gap-top" },
+            h("button", { type: "button", className: "btn primary", onClick: pick }, "Report another"),
+            h("button", { type: "button", className: "btn", onClick: () => void openReports() }, "Your reports"),
+          ),
         ];
+
+      case "reports": {
+        const current = view;
+        return [
+          header("Your reports", subtitle(), close, titleId),
+          ...reportList({
+            list: current.list,
+            message: current.message,
+            loadingMore: current.loadingMore,
+            isNew: hasNewReply,
+            onOpen: (number) => void openReport(number),
+            onMore: () => void openReports(current.list?.nextCursor ?? null),
+            onRetry: () => void openReports(),
+            onBack: () => setView({ kind: "home" }),
+          }),
+        ];
+      }
+
+      case "report": {
+        const current = view;
+        return [
+          header(`Report #${current.number}`, subtitle(), close, titleId),
+          ...reportDetail({
+            detail: current.detail,
+            message: current.message,
+            loadingMore: current.loadingMore,
+            reply: current.reply,
+            onMore: () => void openReport(current.number, current.detail?.nextCursor ?? null),
+            onRetry: () => void openReport(current.number),
+            // Kept without re-rendering, so typing keeps focus.
+            onDraft: (text) => {
+              const latest = reportView();
+              if (latest) latest.reply = { ...latest.reply, draft: text, sent: false };
+            },
+            onSend: () => void reply(),
+            onBack: () => void openReports(),
+          }),
+        ];
+      }
 
       case "ended":
         return [header(view.title, null, () => host.remove(), titleId), alert(view.message) ?? h("span")];
@@ -401,7 +547,11 @@ export function mountWidget({
       dock.append(panel);
       if (view.kind !== "form") {
         queueMicrotask(() =>
-          (panel.querySelector<HTMLElement>("button.btn.primary") ?? panel.querySelector<HTMLElement>("button"))?.focus(),
+          (
+            panel.querySelector<HTMLElement>("[data-autofocus]") ??
+            panel.querySelector<HTMLElement>("button.btn.primary") ??
+            panel.querySelector<HTMLElement>("button")
+          )?.focus(),
         );
       }
     }

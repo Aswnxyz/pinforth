@@ -6,13 +6,13 @@ import type { IssueApiOutcome } from "@/lib/issues/api";
 import { deleteComment, editComment, type IssueComment } from "@/lib/issues/comments-api";
 import { describeIssueFailure } from "@/lib/issues/issue-values";
 import {
-  actorName,
+  commentAuthorName,
   formatTimelineTime,
   UNCONFIRMED_COMMENT_DELETE_MESSAGE,
   UNCONFIRMED_EDIT_MESSAGE,
   validateCommentBody,
 } from "@/lib/issues/timeline";
-import { CommentTextarea, InternalBadge, buttonClass } from "./timeline-ui";
+import { ClientBadge, CommentTextarea, InternalBadge, buttonClass } from "./timeline-ui";
 
 type Mode = "view" | "editing" | "deleting";
 
@@ -41,7 +41,7 @@ export function CommentCard({
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const author = actorName(comment.author);
+  const author = commentAuthorName(comment);
   const internal = comment.visibility === "INTERNAL";
 
   function open(next: Mode) {
@@ -103,6 +103,7 @@ export function CommentCard({
         <span className="text-sm font-semibold text-foreground">{author}</span>
         <time dateTime={comment.createdAt}>{formatTimelineTime(comment.createdAt)}</time>
         {comment.editedAt ? <span title={formatTimelineTime(comment.editedAt)}>· edited</span> : null}
+        {comment.guest ? <ClientBadge /> : null}
         {internal ? <InternalBadge /> : null}
         {mode === "view" && (canEdit || canDelete) ? (
           <span className="ml-auto flex gap-3">

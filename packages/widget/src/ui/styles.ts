@@ -129,6 +129,24 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 .image-meta .sub, .image-meta .err { margin: 0; font-size: 12px; }
 .image-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .image-actions { display: flex; gap: 12px; }
+.reports, .comments { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.report {
+  display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 10px; text-align: left; cursor: pointer;
+  border: 1px solid var(--pf-border); border-radius: 6px; background: var(--pf-surface); color: inherit; font: inherit;
+}
+.report:hover { background: var(--pf-surface-muted); }
+.report-title { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.report-meta { margin: 4px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; }
+.report-meta .sub { margin: 0; font-size: 12px; }
+.state { font-weight: 600; color: var(--pf-muted); }
+.state-fix-being-checked, .state-in-progress { color: var(--pf-accent); }
+.state-fixed-and-checked { color: var(--pf-success); }
+.badge { padding: 0 6px; border-radius: 999px; background: var(--pf-accent); color: var(--pf-accent-foreground); font-weight: 600; }
+.comments li { padding: 8px 10px; border-radius: 6px; background: var(--pf-surface-muted); }
+.comments li.mine { background: transparent; border: 1px solid var(--pf-border); }
+.comment-head { margin: 0; font-size: 12px; color: var(--pf-muted); }
+.comment-head strong { color: var(--pf-foreground); }
+.comment-body { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 :focus-visible { outline: 2px solid var(--pf-accent); outline-offset: 2px; }

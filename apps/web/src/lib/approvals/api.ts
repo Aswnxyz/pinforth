@@ -1,4 +1,5 @@
 import {
+  approvalLinkEmailStatusSchema,
   approvalRequestStatusSchema,
   frozenApprovalSnapshotSchema,
   readinessGroups,
@@ -146,8 +147,13 @@ const isComparison = (value: unknown): value is ApprovalComparison =>
 
 const isDetailResponse = (value: unknown): value is ApprovalRequestDetailResponse =>
   isRecord(value) && isDetail(value.request) && isComparison(value.comparison);
+// APIs before link emails omitted linkEmail; it reads as "not requested".
+const isLinkEmail = (value: unknown) =>
+  value === undefined || value === null || approvalLinkEmailStatusSchema.safeParse(value).success;
 const isLinkResponse = (value: unknown): value is ApprovalLinkResponse =>
-  isRecord(value) && isDetail(value.request) && isNullableString(value.link);
+  isRecord(value) && isDetail(value.request) && isNullableString(value.link) && isLinkEmail(value.linkEmail);
+const withLinkEmail = <T extends ApprovalLinkResponse>(outcome: ApprovalApiOutcome<T>): ApprovalApiOutcome<T> =>
+  outcome.status === "success" ? { ...outcome, data: { ...outcome.data, linkEmail: outcome.data.linkEmail ?? null } } : outcome;
 const isRequestOnly = (value: unknown): value is { request: ApprovalRequestDetail } =>
   isRecord(value) && isDetail(value.request);
 const isListResponse = (value: unknown): value is ApprovalRequestListResponse =>
@@ -219,7 +225,7 @@ export async function createApprovalRequest(
     headers: actorHeader(expectedActorId),
     body: JSON.stringify(input),
   });
-  return mapOutcome(res, isLinkResponse);
+  return withLinkEmail(mapOutcome(res, isLinkResponse));
 }
 
 /** Withdrawing twice answers with the original withdrawal, so a retry is safe. */
@@ -232,14 +238,23 @@ export async function withdrawApprovalRequest(orgId: string, projectSlug: string
   return mapOutcome(res, isRequestOnly);
 }
 
-/** Not idempotent: every call makes a new link and stops the previous one. */
-export async function replaceApprovalLink(orgId: string, projectSlug: string, requestId: string, expectedActorId: string) {
+/**
+ * Not idempotent: every call makes a new link and stops the previous one.
+ * With `emailLink`, the API also emails the new link to the approver.
+ */
+export async function replaceApprovalLink(
+  orgId: string,
+  projectSlug: string,
+  requestId: string,
+  expectedActorId: string,
+  emailLink = false,
+) {
   const res = await apiFetch(`${requestsPath(orgId, projectSlug)}/${encodeURIComponent(requestId)}/link`, {
     method: "POST",
     headers: actorHeader(expectedActorId),
-    body: "{}",
+    body: emailLink ? JSON.stringify({ emailLink: true }) : "{}",
   });
-  return mapOutcome(res, isLinkResponse);
+  return withLinkEmail(mapOutcome(res, isLinkResponse));
 }
 
 export async function getApprovalCount(orgId: string) {

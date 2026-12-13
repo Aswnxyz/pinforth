@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import type { FrozenApprovalSnapshot } from "@pinforth/shared";
+import type { ApprovalLinkEmailStatus, FrozenApprovalSnapshot } from "@pinforth/shared";
 import type { ApprovalRequestDetail } from "@/lib/approvals/api";
-import { formatDateTime, REQUEST_STATUS_LABELS } from "@/lib/approvals/approval-values";
+import { formatDateTime, linkEmailNotice, REQUEST_STATUS_LABELS } from "@/lib/approvals/approval-values";
+import { LinkEmailNotice } from "./link-email-notice";
 import { primaryButton, secondaryButton } from "@/components/issues/verification/styles";
 import { ClientSnapshot } from "./client-snapshot";
 import { LinkReveal } from "./link-reveal";
@@ -13,12 +14,15 @@ import { LinkReveal } from "./link-reveal";
 export function ApprovalLinkOnce({
   request,
   link,
+  linkEmail = null,
   provisionalSnapshot,
   requestHref,
   onDone,
 }: {
   request: ApprovalRequestDetail;
   link: string | null;
+  /** Result of the optional email to the approver, sent when the request was created. */
+  linkEmail?: ApprovalLinkEmailStatus | null;
   provisionalSnapshot: FrozenApprovalSnapshot | null;
   requestHref: string;
   onDone?: () => void;
@@ -46,6 +50,7 @@ export function ApprovalLinkOnce({
               It works until {formatDateTime(request.expiresAt)}.
             </p>
           </div>
+          <LinkEmailNotice notice={linkEmailNotice(linkEmail, request.approverEmail)} />
           {!reviewed ? (
             <p className="rounded-md border border-status-qa-pending/40 bg-status-qa-pending-bg p-3 text-sm text-status-qa-pending-foreground">
               The final server-generated snapshot must be reviewed before the link can be copied.

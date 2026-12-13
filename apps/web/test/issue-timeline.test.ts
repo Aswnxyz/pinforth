@@ -14,6 +14,7 @@ import {
   appendEntries,
   canDeleteComment,
   canEditComment,
+  commentAuthorName,
   describeActivity,
   findPostedComment,
   entryKey,
@@ -215,6 +216,16 @@ describe("timeline helpers", () => {
     expect(canDeleteComment(theirs, ME, false)).toBe(false);
     expect(canDeleteComment(theirs, ME, true)).toBe(true);
     expect(canEditComment(comment({ deletedAt: "x", body: null }), ME)).toBe(false);
+  });
+
+  it("names client replies by their reviewer, and no one can edit or delete them", () => {
+    const reply = comment({ author: null, guest: { name: " Alice Client ", email: "alice@client.com" } });
+    expect(commentAuthorName(reply)).toBe("Alice Client");
+    expect(commentAuthorName(comment({ author: null, guest: { name: null, email: "alice@client.com" } }))).toBe("alice@client.com");
+    expect(commentAuthorName(comment({ author: null, guest: { name: null, email: null } }))).toBe("Client reviewer");
+    expect(commentAuthorName(comment({ author: null }))).toBe("A former member");
+    expect(canEditComment(reply, ME)).toBe(false);
+    expect(canDeleteComment(reply, ME, true)).toBe(false);
   });
 
   it("validates the body like the API", () => {

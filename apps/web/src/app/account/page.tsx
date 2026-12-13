@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AppHeader } from "@/components/app/app-header";
 import { SessionUnavailable } from "@/components/auth/session-unavailable";
+import { EmailNotifications } from "@/components/account/email-notifications";
 import { OrganizationRoleBadge } from "@/components/workspace/organization-role-badge";
 import { FormAlert } from "@/components/ui/form-alert";
 import { resendVerification } from "@/lib/auth/api";
@@ -209,6 +210,8 @@ export default function AccountPage() {
               </div>
             </dl>
           </div>
+
+          <EmailNotifications userId={user.id} onLogin={() => router.push("/login")} />
 
           {/* Organizations Card */}
           <div className="rounded-xl border border-border bg-surface-raised p-6 shadow-xs sm:p-8 space-y-4">

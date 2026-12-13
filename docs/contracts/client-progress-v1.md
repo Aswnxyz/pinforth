@@ -1,6 +1,6 @@
 # Pinforth API Contract: Client Progress and Guest Replies (v1)
 
-**Status:** Backend implemented. Widget and team timeline UI updates are pending.
+**Status:** Implemented: backend, widget "Your reports" and team timeline.
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/client-progress.ts`

@@ -1,6 +1,6 @@
 # Pinforth API Contract: Team Email Notifications (v1)
 
-**Status:** Backend implemented. Account and approval UI controls are pending.
+**Status:** Implemented: backend, Account page settings and approval-link email controls.
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/notifications.ts`

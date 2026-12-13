@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { createApprovalRequestSchema } from "@pinforth/shared";
+import { createApprovalRequestSchema, type ApprovalLinkEmailStatus } from "@pinforth/shared";
 import { FormAlert } from "@/components/ui/form-alert";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { TextArea } from "@/components/ui/text-area";
@@ -33,6 +33,7 @@ import { VisibleIssuesField } from "./visible-issues-field";
 type Created = {
   request: ApprovalRequestDetail;
   link: string | null;
+  linkEmail: ApprovalLinkEmailStatus | null;
   provisionalSnapshot: ReturnType<typeof previewSnapshot>;
 };
 
@@ -232,6 +233,18 @@ export function RequestApprovalForm({
           hint="They confirm this email when they decide."
           value={values.approverEmail} disabled={locked} error={errors.approverEmail} onChange={(approverEmail) => edit({ approverEmail })} />
       </div>
+
+      <label className="flex items-start gap-2 text-sm text-foreground">
+        <input type="checkbox" name="emailLink" checked={values.emailLink} disabled={locked}
+          onChange={(event) => edit({ emailLink: event.currentTarget.checked })}
+          aria-describedby="email-link-hint" className="mt-1 accent-accent" />
+        <span>
+          Email the link to the approver
+          <span id="email-link-hint" className="mt-0.5 block text-xs leading-5 text-muted-foreground">
+            Pinforth sends it as soon as the request is created, before you see the final copy. The link is still shown here once.
+          </span>
+        </span>
+      </label>
 
       <div className="space-y-3">
         <button type="button" onClick={() => setPreview((open) => !open)} aria-expanded={preview} className={secondaryButton}>

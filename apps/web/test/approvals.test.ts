@@ -7,7 +7,7 @@ import {
   replaceApprovalLink,
   withdrawApprovalRequest,
 } from "@/lib/approvals/api";
-import { EMPTY_REQUEST_VALUES, isExpired, prepareRequest, previewSnapshot, scopedIssues } from "@/lib/approvals/approval-values";
+import { EMPTY_REQUEST_VALUES, isExpired, linkEmailNotice, prepareRequest, previewSnapshot, scopedIssues } from "@/lib/approvals/approval-values";
 
 /** Pins docs/contracts/approvals-v1.md for the team screens. */
 
@@ -147,6 +147,19 @@ describe("request form", () => {
     expect(prepared).toMatchObject({ input: { blockersAcknowledged: false, blockerNote: null } });
   });
 
+  it("sends the link-email choice, off unless ticked", () => {
+    const target0 = { ...target, blocking: 0 };
+    expect(prepareRequest(filled, target0, "m-1")).toMatchObject({ input: { emailLink: false } });
+    expect(prepareRequest({ ...filled, emailLink: true }, target0, "m-1")).toMatchObject({ input: { emailLink: true } });
+  });
+
+  it("explains each link-email result", () => {
+    expect(linkEmailNotice(null, "a@b.co")).toBeNull();
+    expect(linkEmailNotice("SENT", "a@b.co")).toEqual({ ok: true, text: expect.stringContaining("a@b.co") });
+    expect(linkEmailNotice("FAILED", "a@b.co")).toEqual({ ok: false, text: expect.stringContaining("Copy the link") });
+    expect(linkEmailNotice("RATE_LIMITED", "a@b.co")).toEqual({ ok: false, text: expect.stringContaining("limit") });
+  });
+
   it("checks the approver", () => {
     const prepared = prepareRequest({ ...EMPTY_REQUEST_VALUES, approverEmail: "nope" }, { ...target, blocking: 0 }, "m-1");
     expect(prepared).toEqual({ errors: { approverName: expect.any(String), approverEmail: expect.any(String) } });
@@ -190,6 +203,22 @@ describe("team writes", () => {
 
     stubFetch({ success: true, data: { request: detail({ snapshot: { ...snapshot, baseline: [] } }), comparison } });
     expect((await getApprovalRequest(ORG_ID, "website", REQUEST_ID)).status).toBe("unavailable");
+  });
+
+  it("asks for the link email and reads its result, treating an older answer as not requested", async () => {
+    const calls = stubFetch({ success: true, data: { request: detail(), link: "https://app/approve#token=y", linkEmail: "SENT" } });
+    expect(await replaceApprovalLink(ORG_ID, "website", REQUEST_ID, ACTOR, true)).toMatchObject({
+      status: "success", data: { linkEmail: "SENT" },
+    });
+    expect(calls[0].init.body).toBe(JSON.stringify({ emailLink: true }));
+
+    stubFetch({ success: true, data: { request: detail(), link: "https://app/approve#token=z" } }, 201);
+    expect(await createApprovalRequest(ORG_ID, "website", {} as never, ACTOR)).toMatchObject({
+      status: "success", data: { linkEmail: null },
+    });
+
+    stubFetch({ success: true, data: { request: detail(), link: "https://app/approve#token=z", linkEmail: "QUEUED" } }, 201);
+    expect((await createApprovalRequest(ORG_ID, "website", {} as never, ACTOR)).status).toBe("unavailable");
   });
 
   it("reads the workspace count", async () => {
