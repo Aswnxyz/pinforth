@@ -438,14 +438,16 @@ In production, set `APP_URL` to the public dashboard HTTPS origin, configure `MA
 
 ### Workspace AI foundation
 
-The workspace AI settings API is available. Owners can enable AI for their workspace after configuring the API server. Suggestion routes and UI are planned. The app starts and serves its existing features without AI credentials.
+The workspace AI settings, write-up, and duplicate suggestion APIs are implemented. Production generation is frozen while BE-5 validation is deferred. The server defaults `AI_GENERATION_ENABLED` to `false`, and setting it to `true` only permits development and test usage. A workspace owner can save an AI preference, but the settings API reports `available: false` while the release gate is closed.
 
 - Groq is the default provider. Set server-side `GROQ_API_KEY`. The default model is `openai/gpt-oss-120b`. Set `AI_MODEL=openai/gpt-oss-20b` to select the smaller model. `AI_REASONING_EFFORT` defaults to `low`.
+
+GPT-OSS 120B at low effort is still the provisional default. The remaining input-safety defect, deferred live validation, and release conditions are documented in the [Phase 8 evaluation](docs/evaluations/phase-8-ai-evaluation.md#current-release-status).
 - Set `AI_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` to opt in to paid Anthropic usage. Leave `AI_MODEL` unset for `claude-opus-5-5`. Local Anthropic development can use the configured `ant auth login` profile.
 - Configure the shared Groq budget with `GROQ_RPM`, `GROQ_RPD`, `GROQ_TPM` and `GROQ_TPD`. Defaults are 30 requests and 8,000 tokens per rolling minute, and 1,000 requests and 200,000 tokens per rolling 24 hours. All API instances sharing the database must use the same limits. These caps do not guarantee zero billing. [Groq rate limits](https://console.groq.com/docs/rate-limits)
 - The configured external provider receives the allowlisted issue content. Review its data controls and retention policy before enabling AI. Groq organization admins can enable Zero Data Retention in GroqCloud Data Controls. [Groq data controls](https://console.groq.com/docs/your-data)
 
-Deploy the AI foundation and provider migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting this version of the API. See the settings routes, budget behavior and privacy details in the [AI assist contract](docs/contracts/ai-assist-v1.md).
+Apply the existing Phase 8 migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting this API. The release gate requires no database migration. Normal issue management, free similar-issue search, and coding-agent access are available independently. See the [AI assist contract and frontend handover](docs/contracts/ai-assist-v1.md).
 
 ### Coding-agent access
 

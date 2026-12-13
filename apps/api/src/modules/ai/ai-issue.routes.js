@@ -11,7 +11,7 @@ import { requireExpectedActor } from "../../middleware/require-expected-actor.js
 import { getMembership } from "../../middleware/require-org-role.js";
 import { getProject } from "../../middleware/require-project.js";
 import { parseIssueNumber } from "../issues/issues.schemas.js";
-import { decideAiSuggestion, executeAiSuggestion, findAiIssueId, listAiSuggestions } from "./ai-suggestions.service.js";
+import { decideAiSuggestion, executeAiSuggestion, findAiIssueId, listAiSuggestions, readAiSuggestion } from "./ai-suggestions.service.js";
 
 export const aiIssueRoutes = Router({ mergeParams: true });
 const suggestionIdParam = z.uuid();
@@ -66,6 +66,11 @@ aiIssueRoutes.get("/suggestions", async (req, res) => {
   const { kind } = listAiSuggestionsQuerySchema.parse(req.query);
   const suggestions = await listAiSuggestions(issueScope(req), kind);
   res.json({ success: true, data: aiSuggestionListResponseSchema.parse({ suggestions }) });
+});
+
+aiIssueRoutes.get("/suggestions/:id", async (req, res) => {
+  const scope = decisionScope(req);
+  sendSuggestion(res, await readAiSuggestion(scope, scope.suggestionId));
 });
 
 aiIssueRoutes.post("/suggestions/:id/apply", requireExpectedActor, async (req, res) => {

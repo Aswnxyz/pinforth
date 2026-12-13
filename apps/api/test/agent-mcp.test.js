@@ -7,6 +7,7 @@ import { createAgentTokenResponseSchema } from "@pinforth/shared";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import app from "../src/app.js";
+import { env } from "../src/config/env.js";
 import { prisma } from "../src/lib/prisma.js";
 import { ipRateKey } from "../src/modules/agents/agent-rate-limit.js";
 import { addAgentNote } from "../src/modules/agents/agent-tools.service.js";
@@ -25,6 +26,7 @@ const clients = [];
 const names = ["add_internal_note", "get_fix_attempts", "get_issue", "get_issue_timeline", "list_issues"];
 
 beforeAll(async () => {
+  expect(env.AI_GENERATION_ENABLED).toBe(false);
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   url = new URL(`http://127.0.0.1:${server.address().port}/mcp`);

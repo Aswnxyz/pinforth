@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   aiRequestSchema, aiSuggestionKindSchema, aiSuggestionSchema,
 } from "@pinforth/shared";
@@ -7,10 +8,11 @@ import { assertExpectedActor } from "../../middleware/require-expected-actor.js"
 import { readIssueForUpdate, updateLockedIssue } from "../issues/issues.service.js";
 import { findDuplicateCandidateIds } from "../issues/similar-issues.service.js";
 import { lockOrganizationMembership } from "../organizations/members.service.js";
-import { aiClient, AiClientFailure } from "./ai-client.js";
+import { aiClient, AiClientFailure, aiGenerationUnavailableReason } from "./ai-client.js";
 import { aiUnavailable, groqProviderLimits, reserveProviderBudget, settleProviderBudget } from "./ai-provider-budget.js";
-import { normalizeAiResult } from "./ai-provider-result.js";
-import { aiIssueSelect, hashAiIssueFields, prepareAiInput } from "./ai-input.js";
+import { AI_SAFETY_POLICY_VERSION, defaultAiModels, normalizeAiResult, validateAiOutput } from "./ai-provider-result.js";
+import { hasAiSecretPattern } from "./ai-secrets.js";
+import { aiIssueSelect, hashAiIssueFields, prepareAiRequest } from "./ai-input.js";
 import { aiDatabaseTime, aiMonth, countAiMonth, requireVerifiedAiMember } from "./ai-workspace.js";
 
 export const AI_RUNNING_TIMEOUT_MS = 120_000;
@@ -19,6 +21,7 @@ const MEMBER_LIMIT = 20;
 const dtoSelect = {
   id: true, issueId: true, kind: true, status: true, provider: true, model: true, errorCode: true,
   output: true, appliedFields: true, createdAt: true, completedAt: true, decidedAt: true,
+  safetyPolicyVersion: true, input: true,
   requestedBy: { select: { id: true, name: true } },
 };
 
@@ -26,9 +29,22 @@ const notReady = () => new AppError(409, "AI_REQUEST_IN_PROGRESS", "This AI requ
 const keyReused = () => new AppError(409, "IDEMPOTENCY_KEY_REUSED", "The mutation identifier was already used with different input");
 const timedOut = { status: "FAILED", errorCode: "TIMEOUT" };
 
-function toSuggestion(row) {
+function visibleOutput(row) {
+  if (row.output === null || row.safetyPolicyVersion === AI_SAFETY_POLICY_VERSION) return row.output;
+  if (row.safetyPolicyVersion > AI_SAFETY_POLICY_VERSION) return null;
+  const { output } = validateAiOutput(row.kind, row.output);
+  // Earlier input redaction did not keep echo evidence. Preserve the stored row
+  // for audit and suppress its output when that evidence cannot be recovered.
+  if (!output || !isDeepStrictEqual(output, row.output) ||
+      JSON.stringify(row.input).includes("[redacted]") || hasAiSecretPattern(row.input)) return null;
+  return output;
+}
+
+function toSuggestion({ safetyPolicyVersion, input, ...row }) {
   return aiSuggestionSchema.parse({
     ...row,
+    model: safetyPolicyVersion === AI_SAFETY_POLICY_VERSION ? row.model : null,
+    output: visibleOutput({ ...row, safetyPolicyVersion, input }),
     createdAt: row.createdAt.toISOString(),
     completedAt: row.completedAt?.toISOString() ?? null,
     decidedAt: row.decidedAt?.toISOString() ?? null,
@@ -36,7 +52,7 @@ function toSuggestion(row) {
 }
 
 function modelOutcome(result, kind, input) {
-  const metadata = { model: result.model, ...result.usage };
+  const metadata = { model: result.model, ...result.usage, safetyPolicyVersion: AI_SAFETY_POLICY_VERSION };
   if (result.failure) {
     return { ...metadata, status: "FAILED", errorCode: result.failure === "NO_CREDENTIALS" ? "API_ERROR" : result.failure };
   }
@@ -98,6 +114,17 @@ export function listAiSuggestions(scope, kind) {
   }));
 }
 
+export function readAiSuggestion(scope, id) {
+  return safeStorage(() => prisma.$transaction(async tx => {
+    const issueId = await findAiIssueId(tx, scope);
+    const where = { organizationId: scope.organizationId, projectId: scope.projectId, issueId };
+    await cleanupStale(tx, { ...where, id }, await aiDatabaseTime(tx));
+    const row = await tx.aiSuggestion.findFirst({ where: { ...where, id }, select: dtoSelect });
+    if (!row) throw notFound("Suggestion not found");
+    return toSuggestion(row);
+  }));
+}
+
 export function decideAiSuggestion({ organizationId, projectId, number, actorId, suggestionId }, decision, fields) {
   return safeStorage(() => prisma.$transaction(async (tx) => {
     // Match the membership and issue lock order used by verification.
@@ -124,6 +151,9 @@ export function decideAiSuggestion({ organizationId, projectId, number, actorId,
 
     const appliedFields = [];
     if (decision === "APPLIED") {
+      if (!visibleOutput(await tx.aiSuggestion.findUniqueOrThrow({ where, select: dtoSelect }))) {
+        throw new AppError(409, "AI_SUGGESTION_CLOSED", "This suggestion is not eligible for the requested decision");
+      }
       if (hashAiIssueFields(issue) !== locked.inputHash) {
         throw new AppError(409, "AI_SUGGESTION_STALE", "The issue changed after this suggestion was requested");
       }
@@ -163,7 +193,7 @@ export function createAiSuggestionRunner({
   deadlineMs = AI_RUNNING_TIMEOUT_MS,
   providerLimits = groqProviderLimits,
 } = {}) {
-  async function reserve({ organizationId, projectId, issueId, actorId, expectedActorId, kind, clientMutationId, candidateIssueIds }, available) {
+  async function reserve({ organizationId, projectId, issueId, actorId, expectedActorId, kind, clientMutationId, candidateIssueIds }, unavailableReason) {
     return prisma.$transaction(async (tx) => {
       await lockOrganizationMembership(tx, organizationId);
       await requireVerifiedAiMember(tx, organizationId, actorId);
@@ -171,11 +201,12 @@ export function createAiSuggestionRunner({
       const scope = { projectId, project: { organizationId } };
       const issue = await tx.issue.findFirst({ where: { id: issueId, ...scope }, select: aiIssueSelect });
       if (!issue) throw notFound("Issue not found");
+      if (unavailableReason === "RELEASE_DISABLED") throw aiUnavailable(unavailableReason);
       const settings = await tx.organization.findUniqueOrThrow({
         where: { id: organizationId }, select: { aiEnabled: true, aiMonthlyLimit: true },
       });
       if (!settings.aiEnabled) throw new AppError(403, "AI_DISABLED", "AI is turned off for this workspace");
-      if (!available) throw aiUnavailable("NO_CREDENTIALS");
+      if (unavailableReason) throw aiUnavailable(unavailableReason);
 
       const now = await clock(tx);
       const key = { organizationId_requestedById_clientMutationId: {
@@ -207,11 +238,18 @@ export function createAiSuggestionRunner({
       } });
       if (recentCalls >= MEMBER_LIMIT) throw tooManyRequests("This project reached your 15-minute AI limit");
 
-      const input = prepareAiInput(issue, candidates);
+      let prepared;
+      try {
+        prepared = prepareAiRequest(issue, candidates);
+      } catch {
+        throw aiUnavailable("INVALID_OUTPUT");
+      }
+      const { input, matchesInputSecret } = prepared;
       const { id } = await tx.aiSuggestion.create({
         data: {
           organizationId, projectId, issueId, requestedById: actorId, clientMutationId, provider: client.provider,
           kind, input, inputHash: hashAiIssueFields(issue), createdAt: now,
+          safetyPolicyVersion: AI_SAFETY_POLICY_VERSION, model: client.model ?? defaultAiModels[client.provider],
         },
         select: { id: true },
       });
@@ -221,7 +259,7 @@ export function createAiSuggestionRunner({
           clock, holdMs: AI_RUNNING_TIMEOUT_MS, id,
         });
       }
-      return { created: true, id, input };
+      return { created: true, id, input, safety: { matchesInputSecret, environment: issue.environment } };
     }, { isolationLevel: "ReadCommitted" });
   }
 
@@ -248,19 +286,19 @@ export function createAiSuggestionRunner({
   }) {
     const request = aiRequestSchema.parse({ clientMutationId });
     const validKind = aiSuggestionKindSchema.parse(kind);
-    // Availability is an offline credential check. The model request happens
-    // only after reserve commits and releases the organization lock.
-    let available;
-    try { available = await client.isAvailable(); } catch { available = false; }
+    // Check the release gate before inspecting credentials. The model request
+    // happens only after reserve commits and releases the organization lock.
+    const unavailableReason = await aiGenerationUnavailableReason(client);
     const reservation = await safeStorage(() => reserve({
       organizationId, projectId, issueId, actorId, expectedActorId, kind: validKind,
       clientMutationId: request.clientMutationId, candidateIssueIds,
-    }, available));
+    }, unavailableReason));
     if (!reservation.created) return reservation;
 
     const controller = new AbortController();
     let timer;
     let result;
+    const safety = { ...reservation.safety, configuredModel: client.model };
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => {
         reject(new AiClientFailure("TIMEOUT"));
@@ -269,13 +307,16 @@ export function createAiSuggestionRunner({
     });
     try {
       const response = await Promise.race([
-        client.generate({ kind: validKind, input: reservation.input, signal: controller.signal }),
+        client.generate({
+          kind: validKind, input: reservation.input, signal: controller.signal,
+          safety: { matchesInputSecret: safety.matchesInputSecret, deferCredentialSuppression: true },
+        }),
         deadline,
       ]);
-      result = normalizeAiResult(client.provider, validKind, response);
+      result = normalizeAiResult(client.provider, validKind, response, safety);
     } catch (error) {
       const failure = error instanceof AiClientFailure ? error.reason : "API_ERROR";
-      result = normalizeAiResult(client.provider, validKind, { failure });
+      result = normalizeAiResult(client.provider, validKind, { failure }, safety);
     } finally {
       clearTimeout(timer);
     }

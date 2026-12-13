@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createAiEchoCheck, redactAiSecrets } from "./ai-secrets.js";
 
 export const aiIssueSelect = {
   id: true,
@@ -9,7 +10,7 @@ export const aiIssueSelect = {
   pageUrl: true,
   context: true,
   project: { select: { name: true } },
-  environment: { select: { name: true } },
+  environment: { select: { id: true, projectId: true, name: true } },
 };
 
 const MAX_CANDIDATES = 15;
@@ -20,8 +21,8 @@ const jsonEscapes = { "<": "\\u003c", ">": "\\u003e", "&": "\\u0026" };
 
 // Defense in depth for the free-text fields in the allowlist. This cannot
 // reliably recognize names, addresses or secrets in novel formats.
-function redact(text) {
-  return text
+function redact(text, values) {
+  return redactAiSecrets(text, values)
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
     .replace(/\b(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"'`]+/gi, REDACTED)
     .replace(/(^|[\s("'`])\/\/[a-z\d.-]+(?::\d+)?(?:[/?#][^\s<>"'`]*)?/gi, `$1${REDACTED}`)
@@ -35,11 +36,11 @@ function redact(text) {
     .replace(/(?:^|\b)attachments\/[\da-f-]{36}(?:\/[^\s<>"'`]*)?/gi, REDACTED);
 }
 
-function text(value, limit) {
-  return typeof value === "string" ? redact(value).slice(0, limit).toWellFormed() : null;
+function text(value, limit, values) {
+  return typeof value === "string" ? redact(value, values).slice(0, limit).toWellFormed() : null;
 }
 
-function pathOnly(value) {
+function pathOnly(value, values) {
   if (typeof value !== "string" || !URL.canParse(value)) return null;
   const url = new URL(value);
   if (!["https:", "http:"].includes(url.protocol)) return null;
@@ -49,54 +50,62 @@ function pathOnly(value) {
   try {
     pathname = decodeURIComponent(pathname);
   } catch {
-    return null;
+    throw new Error("AI URL cannot be safely processed");
   }
-  return text(pathname.split(/[?#]/, 1)[0], 2048);
+  if (url.password) values.add(decodeURIComponent(url.password));
+  for (const [key, secret] of url.searchParams) redactAiSecrets(`${key}=${secret}`, values);
+  if (url.hash) redactAiSecrets(decodeURIComponent(url.hash), values);
+  return text(pathname.split(/[?#]/, 1)[0], 2048, values);
 }
 
 function dimension(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-function issueInput(issue, descriptionLimit) {
+function issueInput(issue, descriptionLimit, values) {
   const { context, environment, project } = issue;
   const element = context?.element;
   const viewport = context?.viewport;
+  const clean = (value, limit) => text(value, limit, values);
   return {
-    title: text(issue.title, 255),
-    description: text(issue.description, descriptionLimit),
+    title: clean(issue.title, 255),
+    description: clean(issue.description, descriptionLimit),
     type: issue.type,
-    pagePath: pathOnly(issue.pageUrl),
+    pagePath: pathOnly(issue.pageUrl, values),
     element: element ? {
-      tag: text(element.tagName, 50),
-      id: text(element.id, 100),
+      tag: clean(element.tagName, 50),
+      id: clean(element.id, 100),
       classes: Array.isArray(element.classList)
-        ? element.classList.slice(0, 25).map(value => text(value, 100)).filter(Boolean)
+        ? element.classList.slice(0, 25).map(value => clean(value, 100)).filter(Boolean)
         : [],
-      text: text(element.textContent, 200),
+      text: clean(element.textContent, 200),
     } : null,
-    selector: text(context?.selector, 1000),
+    selector: clean(context?.selector, 1000),
     viewport: viewport ? {
       width: dimension(viewport.width),
       height: dimension(viewport.height),
       devicePixelRatio: dimension(viewport.devicePixelRatio),
     } : null,
     browser: context?.browser ? {
-      userAgent: text(context.browser.userAgent, 512),
-      language: text(context.browser.language, 35),
+      userAgent: clean(context.browser.userAgent, 512),
+      language: clean(context.browser.language, 35),
     } : null,
-    projectName: text(project.name, 180),
-    environmentName: text(environment?.name, 100),
+    projectName: clean(project.name, 180),
+    environmentName: clean(environment?.name, 100),
   };
 }
 
-export function prepareAiInput(issue, candidates) {
-  const input = issueInput(issue, MAX_ISSUE_DESCRIPTION);
+export function prepareAiRequest(issue, candidates) {
+  const values = new Set();
+  const input = issueInput(issue, MAX_ISSUE_DESCRIPTION, values);
   if (candidates) input.candidates = candidates.slice(0, MAX_CANDIDATES).map(candidate => ({
     number: candidate.number,
-    ...issueInput(candidate, MAX_CANDIDATE_DESCRIPTION),
+    ...issueInput(candidate, MAX_CANDIDATE_DESCRIPTION, values),
   }));
-  return input;
+  const matchesInputSecret = createAiEchoCheck(values);
+  values.clear();
+  if (matchesInputSecret(input)) throw new Error("AI input could not be safely redacted");
+  return { input, matchesInputSecret };
 }
 
 // Hash the original editable fields so a later apply can detect a changed

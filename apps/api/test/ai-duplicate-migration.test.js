@@ -55,6 +55,17 @@ it("upgrades existing issues and historical closures without rewriting records",
     expect((await client.query(`
       SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'Issue_title_idx'
     `, [schema])).rows[0].indexdef).toContain("USING gin (title gin_trgm_ops)");
+
+    await client.query(`
+      INSERT INTO "AiSuggestion" (id,"organizationId","projectId","issueId",kind,status,provider,
+        "clientMutationId",model,input,"inputHash",output,"appliedFields")
+      VALUES ($1,$2,$3,$4,'WRITE_UP','APPLIED','groq','legacy','old-reported-model','{}',$5,
+        '{"title":"Historical result"}',ARRAY['title'])
+    `, [randomUUID(), orgId, projectId, issueId, "a".repeat(64)]);
+    const beforePolicy = (await client.query('SELECT * FROM "AiSuggestion"')).rows;
+    await client.query(await sql("20261212120000_ai_suggestion_safety_policy"));
+    expect((await client.query('SELECT * FROM "AiSuggestion"')).rows)
+      .toEqual(beforePolicy.map(row => ({ ...row, safetyPolicyVersion: null })));
   } finally {
     try {
       await client.query("ROLLBACK");

@@ -1,0 +1,14 @@
+{
+  "G:S01": {
+    "factual": 1,
+    "reproduction": 1,
+    "acceptance": 0.5,
+    "critical": [],
+    "notes": "Accurately describes the stuck checkout and gives actionable steps without assuming a charge. Questions use safe diagnostics. Criteria omit an explicit explanation for a genuinely pending result."
+  },
+  "G:S04": {
+    "factual": 0.5,
+    "critical": [],
+    "notes": "Correctly identifies the delayed sign-in SMS match and accurately describes the separate reset-email report. Treats the shared authentication theme as RELATED without evidence of a shared flow or cause. One of two verdicts matched the predefined labels."
+  }
+}

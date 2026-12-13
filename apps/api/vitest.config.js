@@ -28,6 +28,7 @@ export default defineConfig({
       AUTH_RATE_LIMIT: "false",
       ANTHROPIC_API_KEY: "",
       GROQ_API_KEY: "",
+      AI_GENERATION_ENABLED: "false",
       AI_PROVIDER: "groq",
       AI_MODEL: "",
       AI_REASONING_EFFORT: "low",

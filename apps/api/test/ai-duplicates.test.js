@@ -1,7 +1,8 @@
 import request from "supertest";
-import { aiDuplicatesResponseSchema, issueDuplicateRelationshipsSchema, similarIssuesResponseSchema } from "@pinforth/shared";
+import { aiDuplicatesResponseSchema, aiSettingsResponseSchema, issueDuplicateRelationshipsSchema, similarIssuesResponseSchema } from "@pinforth/shared";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import app from "../src/app.js";
+import { env } from "../src/config/env.js";
 import { prisma } from "../src/lib/prisma.js";
 import { aiClient } from "../src/modules/ai/ai-client.js";
 import { approvalActor, approvalSite, publicApproval, tokenFrom } from "./approval-fixtures.js";
@@ -16,12 +17,16 @@ const reply = (matches) => ({
 });
 
 beforeEach(async () => {
+  env.AI_GENERATION_ENABLED = true;
   await resetDatabase();
   vi.spyOn(aiClient, "isAvailable").mockReturnValue(true);
   vi.spyOn(aiClient, "estimateTokens").mockReturnValue(500);
   vi.spyOn(aiClient, "generate").mockResolvedValue(reply([]));
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  env.AI_GENERATION_ENABLED = false;
+  vi.restoreAllMocks();
+});
 afterAll(() => prisma.$disconnect());
 
 const path = (site, number) => `${site.path}/issues/${number}`;
@@ -43,6 +48,44 @@ async function otherProject(site) {
   await prisma.issue.create({ data: { projectId: project.id, number: 99, title, description } });
   return project;
 }
+
+it.each([
+  { label: "the global opt-in is off", flag: false, nodeEnv: "test" },
+  { label: "production is frozen despite opt-in", flag: true, nodeEnv: "production" },
+])("blocks both generation endpoints when $label", async ({ flag, nodeEnv }) => {
+  const site = await approvalSite();
+  await site.issue(1, { title, description });
+  await site.issue(2, { title, description });
+  const settings = `/organizations/${site.org.id}/ai-settings`;
+  const issue = path(site, 1);
+  const initialNodeEnv = env.NODE_ENV;
+  env.AI_GENERATION_ENABLED = flag;
+  env.NODE_ENV = nodeEnv;
+  try {
+    const patched = await site.owner.mutate("patch", settings, { enabled: true }).expect(200);
+    expect(aiSettingsResponseSchema.parse(patched.body.data)).toMatchObject({ enabled: true, available: false });
+    const read = await site.owner.as("get", settings).expect(200).expect("Cache-Control", "no-store");
+    expect(read.body.data).toMatchObject({ enabled: true, available: false, usedThisMonth: 0 });
+
+    for (const kind of ["write-up", "duplicates"]) {
+      await request(app).post(`/api/v1${issue}/ai/${kind}`).send({ clientMutationId: "blocked" }).expect(401);
+      await site.owner.as("post", `${issue}/ai/${kind}`).send({ clientMutationId: "blocked" }).expect(400);
+      const rejected = await site.owner.mutate("post", `${issue}/ai/${kind}`, { clientMutationId: "blocked" }).expect(503);
+      expect(rejected.body).toMatchObject({ code: "AI_UNAVAILABLE", details: { reason: "RELEASE_DISABLED" } });
+    }
+
+    await site.owner.as("patch", issue).send({ reproSteps: ["Open checkout"] }).expect(200);
+    const similar = await site.owner.as("get", `${issue}/similar`).expect(200);
+    expect(similarIssuesResponseSchema.parse(similar.body.data).issues).toMatchObject([{ number: 2 }]);
+    expect(aiClient.isAvailable).not.toHaveBeenCalled();
+    expect(aiClient.estimateTokens).not.toHaveBeenCalled();
+    expect(aiClient.generate).not.toHaveBeenCalled();
+    expect(await prisma.aiSuggestion.count()).toBe(0);
+    expect(await prisma.aiProviderUsage.count()).toBe(0);
+  } finally {
+    env.NODE_ENV = initialNodeEnv;
+  }
+});
 
 it("ranks project-scoped results by title, description, then issue number without AI", async () => {
   const site = await approvalSite();

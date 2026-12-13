@@ -1,7 +1,7 @@
 import Anthropic, { APIConnectionTimeoutError } from "@anthropic-ai/sdk";
 import { getCredentialsPath, loadConfig, loadCredentials } from "@anthropic-ai/sdk/core/credentials";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
-import { aiOutputSchemas, normalizeAiResult, retryAfterDelay } from "./ai-provider-result.js";
+import { aiOutputSchemas, defaultAiModels, normalizeAiResult, retryAfterDelay } from "./ai-provider-result.js";
 import { systemPrompt } from "./ai-prompt.js";
 import { aiUserMessage } from "./ai-input.js";
 
@@ -42,7 +42,7 @@ async function localOAuthConfig() {
 }
 
 // fetch can be replaced to test SDK request serialization without network use.
-export function createAnthropicAiClient({ apiKey, model = "claude-opus-5-5", effort = "low", allowLocalProfile = false, fetch } = {}) {
+export function createAnthropicAiClient({ apiKey, model = defaultAiModels.anthropic, effort = "low", allowLocalProfile = false, fetch } = {}) {
   const options = {
     baseURL: BASE_URL, timeout: SDK_TIMEOUT_MS, maxRetries: 1,
     logLevel: "off", logger: silentLogger, openTelemetry: false,
@@ -51,12 +51,13 @@ export function createAnthropicAiClient({ apiKey, model = "claude-opus-5-5", eff
   let keyedClient;
 
   return {
-    provider: "anthropic",
+    provider: "anthropic", model,
     async isAvailable() {
       return Boolean(apiKey || (allowLocalProfile && await localOAuthConfig()));
     },
 
-    async generate({ kind, input, signal }) {
+    async generate({ kind, input, signal, safety }) {
+      const normalize = value => normalizeAiResult("anthropic", kind, value, { ...safety, configuredModel: model });
       try {
         let sdk;
         if (apiKey) {
@@ -65,7 +66,7 @@ export function createAnthropicAiClient({ apiKey, model = "claude-opus-5-5", eff
           const config = await localOAuthConfig();
           if (config) sdk = new Anthropic({ ...options, config });
         }
-        if (!sdk) return normalizeAiResult("anthropic", kind, { failure: "NO_CREDENTIALS" });
+        if (!sdk) return normalize({ failure: "NO_CREDENTIALS" });
 
         const response = await sdk.beta.messages.parse({
           model,
@@ -76,8 +77,7 @@ export function createAnthropicAiClient({ apiKey, model = "claude-opus-5-5", eff
           messages: [{ role: "user", content: aiUserMessage(input) }],
           output_config: { effort, format: outputFormat(kind) },
         }, { signal });
-        return normalizeAiResult("anthropic", kind, {
-          model: response.model,
+        return normalize({
           output: response.parsed_output,
           usage: {
             inputTokens: response.usage?.input_tokens,
@@ -90,7 +90,7 @@ export function createAnthropicAiClient({ apiKey, model = "claude-opus-5-5", eff
         });
       } catch (error) {
         const timedOut = signal?.aborted || error instanceof APIConnectionTimeoutError;
-        return normalizeAiResult("anthropic", kind, {
+        return normalize({
           failure: timedOut ? "TIMEOUT" : error?.status === 429 ? "RATE_LIMITED" : "API_ERROR",
           retryAfterMs: retryAfterDelay(error?.headers?.get?.("retry-after")),
         });

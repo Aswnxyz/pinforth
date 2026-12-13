@@ -2,6 +2,7 @@ import request from "supertest";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { aiSettingsResponseSchema, aiSuggestionResponseSchema } from "@pinforth/shared";
 import app from "../src/app.js";
+import { env } from "../src/config/env.js";
 import { prisma } from "../src/lib/prisma.js";
 import { aiClient, AiClientFailure, createGroqAiClient } from "../src/modules/ai/ai-client.js";
 import { aiUserMessage, hashAiIssueFields } from "../src/modules/ai/ai-input.js";
@@ -33,8 +34,14 @@ const model = (generate = async () => modelReply()) => ({
   generate: vi.fn(generate),
 });
 
-beforeEach(resetDatabase);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(async () => {
+  env.AI_GENERATION_ENABLED = true;
+  await resetDatabase();
+});
+afterEach(() => {
+  env.AI_GENERATION_ENABLED = false;
+  vi.restoreAllMocks();
+});
 afterAll(() => prisma.$disconnect());
 
 async function setup({ enabled = true, limit = 300, issueFields = {}, slug } = {}) {
@@ -114,7 +121,7 @@ describe("provider-wide Groq budget", () => {
       }));
     }
     const firstResult = await first;
-    expect(firstResult.suggestion).toMatchObject({ provider: "groq", model: "openai/gpt-oss-20b", status: "READY" });
+    expect(firstResult.suggestion).toMatchObject({ provider: "groq", model: "openai/gpt-oss-120b", status: "READY" });
     const row = await prisma.aiSuggestion.findUniqueOrThrow({ where: { id: firstResult.suggestion.id } });
     expect(row).toMatchObject({ provider: "groq", inputTokens: 30, outputTokens: 10, cacheReadTokens: 5, cacheWriteTokens: null });
     await expect(one(args)).resolves.toMatchObject({ created: false, suggestion: firstResult.suggestion });
@@ -280,12 +287,12 @@ describe("AI execution", () => {
     expect(result.created).toBe(true);
     const { suggestion } = aiSuggestionResponseSchema.parse({ suggestion: result.suggestion });
     expect(suggestion).toMatchObject({
-      status: "READY", output: writeUp, model: "claude-opus-4-8", requestedBy: { id: args.actorId },
+      status: "READY", output: writeUp, model: "claude-opus-5-5", requestedBy: { id: args.actorId },
     });
     expect(await run(args)).toEqual({ created: false, suggestion });
     expect(provider.generate).toHaveBeenCalledTimes(1);
     expect(await prisma.aiSuggestion.findFirst()).toMatchObject({
-      status: "READY", model: "claude-opus-4-8", output: writeUp,
+      status: "READY", model: "claude-opus-5-5", output: writeUp,
       inputTokens: 41, outputTokens: 19, cacheReadTokens: 5, cacheWriteTokens: 3, completedAt: expect.any(Date),
     });
     expect(await prisma.issue.findUnique({ where: { id: issue.id } })).toEqual(issue);
@@ -391,7 +398,7 @@ describe("AI execution", () => {
     const row = await prisma.aiSuggestion.findFirstOrThrow();
     expect(row).toMatchObject({ status: "FAILED", errorCode: reason, output: null, completedAt: expect.any(Date) });
     if (reason === "REFUSED" || reason === "INVALID_OUTPUT") {
-      expect(row).toMatchObject({ model: "claude-opus-4-8", inputTokens: 41, outputTokens: 19 });
+      expect(row).toMatchObject({ model: "claude-opus-5-5", inputTokens: 41, outputTokens: 19 });
     }
     expect(await run(args)).toMatchObject({ created: false, suggestion: { id: row.id, status: "FAILED" } });
     expect(provider.generate).toHaveBeenCalledTimes(1);
@@ -433,7 +440,7 @@ describe("AI execution", () => {
       await ended;
     }
     const row = await prisma.aiSuggestion.findFirstOrThrow();
-    expect(row).toMatchObject({ status: "FAILED", errorCode: "TIMEOUT", output: null, completedAt: now, model: null });
+    expect(row).toMatchObject({ status: "FAILED", errorCode: "TIMEOUT", output: null, completedAt: now, model: "claude-opus-5-5" });
     expect(provider.generate).toHaveBeenCalledTimes(1);
   });
 

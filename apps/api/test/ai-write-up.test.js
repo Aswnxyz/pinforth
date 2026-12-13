@@ -3,8 +3,10 @@ import { aiSuggestionListResponseSchema, aiSuggestionResponseSchema } from "@pin
 import request from "supertest";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import app from "../src/app.js";
+import { env } from "../src/config/env.js";
 import { prisma } from "../src/lib/prisma.js";
 import { aiClient } from "../src/modules/ai/ai-client.js";
+import { AI_SAFETY_POLICY_VERSION } from "../src/modules/ai/ai-provider-result.js";
 import { AI_RUNNING_TIMEOUT_MS } from "../src/modules/ai/ai-suggestions.service.js";
 import { approvalActor, approvalSite, publicApproval, tokenFrom } from "./approval-fixtures.js";
 import { resetDatabase } from "./reset-database.js";
@@ -24,11 +26,15 @@ const reply = {
 };
 
 beforeEach(async () => {
+  env.AI_GENERATION_ENABLED = true;
   await resetDatabase();
   vi.spyOn(aiClient, "isAvailable").mockReturnValue(true);
   vi.spyOn(aiClient, "generate").mockResolvedValue(reply);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  env.AI_GENERATION_ENABLED = false;
+  vi.restoreAllMocks();
+});
 afterAll(() => prisma.$disconnect());
 
 async function setup({ enabled = true } = {}) {
@@ -62,6 +68,22 @@ it("generates a validated write-up, persists its metadata, and replays with no s
   expect(suggestion(await generate(t).expect(200))).toEqual(created);
   expect(aiClient.generate).toHaveBeenCalledTimes(1);
   expect(await prisma.issueActivity.count()).toBe(0);
+});
+
+it("keeps stored suggestions readable while the release gate blocks generation replays", async () => {
+  const t = await setup();
+  const created = suggestion(await generate(t).expect(201));
+  const before = await load(created.id);
+  env.AI_GENERATION_ENABLED = false;
+
+  const rejected = await generate(t).expect(503);
+  expect(rejected.body).toMatchObject({ code: "AI_UNAVAILABLE", details: { reason: "RELEASE_DISABLED" } });
+  expect(suggestions(await t.owner.as("get", `${t.ai}/suggestions`).expect(200))).toEqual([created]);
+  expect(suggestion(await t.owner.as("get", `${t.ai}/suggestions/${created.id}`).expect(200))).toEqual(created);
+  expect(await load(created.id)).toEqual(before);
+  expect(await prisma.aiSuggestion.count()).toBe(1);
+  expect(await prisma.aiProviderUsage.count()).toBe(1);
+  expect(aiClient.generate).toHaveBeenCalledTimes(1);
 });
 
 it("returns a conflict while a matching request is running and rejects reuse for a different issue", async () => {
@@ -118,6 +140,100 @@ it("returns sanitized provider failures and replays the terminal record", async 
   expect(failed.text).not.toContain("private provider detail");
   expect(suggestion(await generate(t).expect(200))).toMatchObject({ status: "FAILED", output: null, errorCode: "API_ERROR" });
   expect(aiClient.generate).toHaveBeenCalledTimes(1);
+});
+
+it("rejects a schema-valid sensitive request without showing or persisting it", async () => {
+  const t = await setup();
+  const question = "Please paste your full card number and CVV.";
+  aiClient.generate.mockResolvedValueOnce({ ...reply, output: { ...output, clarifyingQuestions: [question] } });
+  const failed = await generate(t).expect(503);
+  expect(failed.body).toMatchObject({ code: "AI_UNAVAILABLE", details: { reason: "INVALID_OUTPUT" } });
+  expect(failed.text).not.toContain(question);
+  const response = await t.owner.as("get", `${t.ai}/suggestions`).expect(200);
+  const [listed] = suggestions(response);
+  expect(listed).toMatchObject({ status: "FAILED", errorCode: "INVALID_OUTPUT", output: null });
+  expect(response.text).not.toContain(question);
+  expect(await load(listed.id)).toMatchObject({ status: "FAILED", output: null, inputTokens: 85, outputTokens: 37 });
+  expect(suggestion(await generate(t).expect(200))).toEqual(listed);
+  expect(aiClient.generate).toHaveBeenCalledTimes(1);
+});
+
+it("suppresses invented authentication instructions without removing ordinary reproduction steps", async () => {
+  const t = await setup();
+  aiClient.generate.mockResolvedValueOnce({
+    ...reply, model: "untrusted-model-marker",
+    output: {
+      ...output,
+      reproSteps: [
+        "Open checkout.",
+        "Enter the OTP into the application's verification field.",
+        "Request an OTP and send it to the user's registered phone.",
+      ],
+      authenticationActions: [{
+        kind: "ENTER_OTP", controlId: randomUUID(), destinationId: randomUUID(),
+      }],
+    },
+  });
+  const created = suggestion(await generate(t).expect(201));
+  expect(created).toMatchObject({ model: aiClient.model, output: { ...output, reproSteps: ["Open checkout."] } });
+  expect(await load(created.id)).toMatchObject({
+    model: aiClient.model, safetyPolicyVersion: AI_SAFETY_POLICY_VERSION, output: created.output,
+  });
+});
+
+it.each([
+  { title: "DemoRidge74Pine" },
+  { title: "Ridge74Pine" },
+  { title: "DemoRi", reproSteps: ["dge74Pine"] },
+])("blocks input secret echoes before suggestion storage and exposure", async fields => {
+  const t = await setup();
+  await prisma.issue.update({
+    where: { id: t.issue.id }, data: { description: "Checkout fails. Password: DemoRidge74Pine" },
+  });
+  aiClient.generate.mockResolvedValueOnce({ ...reply, output: { ...output, ...fields } });
+  await generate(t).expect(503);
+  expect(JSON.stringify(aiClient.generate.mock.calls[0][0].input)).not.toContain("DemoRidge74Pine");
+  const [listed] = suggestions(await t.owner.as("get", `${t.ai}/suggestions`).expect(200));
+  const row = await load(listed.id);
+  expect(row).toMatchObject({ status: "FAILED", errorCode: "INVALID_OUTPUT", output: null });
+  expect(JSON.stringify(row.input)).not.toContain("DemoRidge74Pine");
+});
+
+it("fails closed before provider calls when input secret redaction cannot be verified", async () => {
+  const t = await setup();
+  await prisma.issue.update({ where: { id: t.issue.id }, data: { description: 'Password: "ab"' } });
+  await generate(t).expect(503);
+  expect(aiClient.generate).not.toHaveBeenCalled();
+  expect(await prisma.aiSuggestion.count()).toBe(0);
+});
+
+it("revalidates legacy output on list, replay and detail without rewriting audit history", async () => {
+  const t = await setup();
+  const unsafe = { ...output, reproSteps: ["Enter the OTP in the verification field."] };
+  const base = {
+    organizationId: t.site.org.id, projectId: t.site.project.id, issueId: t.issue.id,
+    requestedById: t.owner.id, provider: "groq", kind: "WRITE_UP", status: "READY",
+    input: { title: "Checkout issue" }, inputHash: "a".repeat(64), model: "historical-unverified",
+  };
+  const unsafeRow = await prisma.aiSuggestion.create({ data: { ...base, clientMutationId: "legacy-unsafe", output: unsafe } });
+  const safeRow = await prisma.aiSuggestion.create({ data: { ...base, clientMutationId: "legacy-safe", output } });
+  const ambiguous = await prisma.aiSuggestion.create({
+    data: { ...base, clientMutationId: "legacy-redacted", input: { title: "[redacted]" }, output },
+  });
+  const list = suggestions(await t.owner.as("get", `${t.ai}/suggestions`).expect(200));
+  expect(list.find(({ id }) => id === unsafeRow.id)).toMatchObject({ output: null, model: null });
+  expect(list.find(({ id }) => id === safeRow.id)).toMatchObject({ output, model: null });
+  expect(list.find(({ id }) => id === ambiguous.id)).toMatchObject({ output: null });
+  expect(suggestion(await generate(t, "legacy-unsafe").expect(200))).toMatchObject({ output: null });
+  expect(suggestion(await t.owner.as("get", `${t.ai}/suggestions/${unsafeRow.id}`).expect(200)))
+    .toMatchObject({ output: null });
+  expect(suggestion(await t.owner.as("get", `${t.ai}/suggestions/${safeRow.id}`).expect(200)))
+    .toMatchObject({ output });
+  await decision(t, unsafeRow.id, "apply", { fields: { title: "Blocked apply" } }).expect(409);
+  await t.site.issue(2);
+  await t.owner.as("get", `${t.site.path}/issues/2/ai/suggestions/${unsafeRow.id}`).expect(404);
+  expect(await load(unsafeRow.id)).toMatchObject({ output: unsafe, model: base.model, safetyPolicyVersion: null, status: "READY" });
+  expect(aiClient.generate).not.toHaveBeenCalled();
 });
 
 it("scopes generation, lists, apply, and dismiss to the organization, project, and issue", async () => {

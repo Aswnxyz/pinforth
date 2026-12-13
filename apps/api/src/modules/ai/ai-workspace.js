@@ -1,7 +1,7 @@
 import { AppError, forbidden, notFound } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { lockOrganizationMembership } from "../organizations/members.service.js";
-import { aiClient } from "./ai-client.js";
+import { aiGenerationUnavailableReason } from "./ai-client.js";
 
 export async function aiDatabaseTime(tx) {
   const [row] = await tx.$queryRaw`SELECT clock_timestamp() AS now`;
@@ -52,7 +52,7 @@ async function settingsResponse(tx, { id, aiEnabled, aiMonthlyLimit }, now, avai
 const settingsSelect = { id: true, aiEnabled: true, aiMonthlyLimit: true };
 
 export async function readAiSettings(organizationId) {
-  const available = await aiClient.isAvailable();
+  const available = (await aiGenerationUnavailableReason()) === null;
   return prisma.$transaction(async (tx) => {
     const row = await tx.organization.findUnique({ where: { id: organizationId }, select: settingsSelect });
     if (!row) throw notFound("Organization not found");
@@ -61,7 +61,7 @@ export async function readAiSettings(organizationId) {
 }
 
 export async function writeAiSettings(organizationId, actorId, enabled) {
-  const available = await aiClient.isAvailable();
+  const available = (await aiGenerationUnavailableReason()) === null;
   return prisma.$transaction(async (tx) => {
     await lockOrganizationMembership(tx, organizationId);
     await requireVerifiedAiMember(tx, organizationId, actorId, true);

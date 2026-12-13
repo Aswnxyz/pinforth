@@ -62,7 +62,7 @@ export type UpdateAiSettingsInput = z.input<typeof updateAiSettingsSchema>;
 
 export interface AiSettingsResponse {
   enabled: boolean;
-  /** Whether the selected provider is configured on the server. */
+  /** Whether the server permits generation and the selected provider is configured. */
   available: boolean;
   monthlyLimit: number;
   usedThisMonth: number;

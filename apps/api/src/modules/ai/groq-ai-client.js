@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { aiUserMessage } from "./ai-input.js";
 import { systemPrompt } from "./ai-prompt.js";
-import { aiOutputSchemas, normalizeAiResult, retryAfterDelay } from "./ai-provider-result.js";
+import { aiOutputSchemas, defaultAiModels, normalizeAiResult, retryAfterDelay } from "./ai-provider-result.js";
 
 const endpoint = "https://api.groq.com/openai/v1/chat/completions";
-const defaultModel = "openai/gpt-oss-120b";
-const models = new Set([defaultModel, "openai/gpt-oss-20b"]);
+const defaultModel = defaultAiModels.groq;
+const qwenModel = "qwen/qwen3.8-27b";
+const models = new Set([defaultModel, "openai/gpt-oss-20b", qwenModel]);
 const completionTokens = { WRITE_UP: 3072, DUPLICATES: 2048 };
 const responseLimit = 128 * 1024;
 
@@ -51,7 +52,7 @@ export function createGroqAiClient({
   apiKey, model = defaultModel, effort = "low", fetch = globalThis.fetch, timeoutMs = 30_000,
 } = {}) {
   const available = Boolean(apiKey && models.has(model));
-  const normalize = (kind, result) => normalizeAiResult("groq", kind, result);
+  const normalize = (kind, result, safety) => normalizeAiResult("groq", kind, result, { ...safety, configuredModel: model });
 
   function request(kind, input) {
     return JSON.stringify({
@@ -62,18 +63,18 @@ export function createGroqAiClient({
         json_schema: { name: kind.toLowerCase(), strict: true, schema: wireSchemas[kind] },
       },
       reasoning_effort: effort,
-      include_reasoning: false,
+      ...(model === qwenModel ? { reasoning_format: "hidden" } : { include_reasoning: false }),
       max_completion_tokens: completionTokens[kind],
       stream: false,
     });
   }
 
   return {
-    provider: "groq",
+    provider: "groq", model,
     isAvailable: () => available,
     // Count UTF-8 bytes for the complete request, plus message framing and the full completion allowance.
     estimateTokens: (kind, input) => Buffer.byteLength(request(kind, input)) + 256 + completionTokens[kind],
-    async generate({ kind, input, signal }) {
+    async generate({ kind, input, signal, safety }) {
       if (!available) return normalize(kind, { failure: "NO_CREDENTIALS" });
       const timeout = AbortSignal.timeout(timeoutMs);
       const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -93,7 +94,6 @@ export function createGroqAiClient({
         const data = await readResponse(response);
         const choice = data?.choices?.[0];
         const result = {
-          model: data?.model,
           usage: {
             inputTokens: data?.usage?.prompt_tokens,
             outputTokens: data?.usage?.completion_tokens,
@@ -106,7 +106,7 @@ export function createGroqAiClient({
         if (choice?.finish_reason === "stop" && typeof choice.message?.content === "string") {
           try { result.output = JSON.parse(choice.message.content); } catch { /* Validated below. */ }
         }
-        return normalize(kind, result);
+        return normalize(kind, result, safety);
       } catch {
         return normalize(kind, { failure: requestSignal.aborted ? "TIMEOUT" : "API_ERROR" });
       }

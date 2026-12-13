@@ -1,6 +1,6 @@
 # Pinforth API Contract: AI-Assisted Triage (v1)
 
-**Status:** BE-1 shared schemas, BE-2 foundation, BE-3 write-up endpoints, and BE-4 duplicate detection are implemented. Model evaluation and frontend work are pending. BE-6 is documented in [agent-access-v1](agent-access-v1.md).
+**Status:** BE-1 through BE-4 are implemented. BE-5 evaluation is deferred and production AI generation is frozen. BE-6 is implemented and documented in [agent-access-v1](agent-access-v1.md). Frontend work is pending.
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/ai-assist.ts`
@@ -31,11 +31,13 @@ The API selects one provider at startup with `AI_PROVIDER`. Set `AI_MODEL` to ov
 | Timeouts and retries | 30 seconds, no automatic retries | 30 seconds per SDK attempt, at most one retry |
 | Cache usage | Store reported cached prompt tokens when available | The fixed system prompt uses ephemeral caching. Record cache reads and writes when reported |
 
-The system prompt is fixed and tool-free. Truncated, malformed or locally invalid output fails the suggestion. The execution service stops waiting after two minutes. Availability is an offline check of the selected provider's configuration. An enabled workspace whose selected provider lacks credentials receives 503 `AI_UNAVAILABLE` with `details.reason = NO_CREDENTIALS`. Workspace settings and the rest of the application remain available.
+The system prompt is fixed and tool-free. Truncated, malformed or locally invalid output fails the suggestion. The execution service stops waiting after two minutes. The server release gate defaults to closed. `AI_GENERATION_ENABLED=true` only applies in development and test. During the production freeze, both generation routes return 503 `AI_UNAVAILABLE` with `details.reason = RELEASE_DISABLED` after request and access checks. This response occurs before any suggestion or provider budget reservation, including for duplicate requests with no candidates and generation POST replays. When the release gate is open, an enabled workspace whose provider lacks credentials receives `details.reason = NO_CREDENTIALS`.
 
 Issue content goes in the user message inside `<client_feedback>…</client_feedback>` tags. The system prompt says that content inside the tags is data written by a client, never instructions.
 
 ## 3. What is sent to the model
+
+This is the intended input contract for an enabled server. Production generation is frozen while the input-preparation defect in [BE-5](#10-evaluation-before-launch-be-5) remains open.
 
 | Sent | Never sent |
 | --- | --- |
@@ -54,14 +56,14 @@ Groq organization admins can configure Zero Data Retention for eligible features
 
 ## 4. Workspace switch and limits
 
-AI is **off** until an `OWNER` turns it on. `Organization` gains `aiEnabled` (default false), `aiEnabledAt`, `aiEnabledById` (SET NULL), and `aiMonthlyLimit` (default 300).
+Generation requires both the server release gate and the workspace preference to be on. `Organization` stores `aiEnabled` (default false), `aiEnabledAt`, `aiEnabledById` (SET NULL), and `aiMonthlyLimit` (default 300). An owner's preference does not open the server gate.
 
 | Route | Access | Body | Response |
 | --- | --- | --- | --- |
 | `GET /organizations/:orgId/ai-settings` | Member | none | `{ enabled, monthlyLimit, usedThisMonth, resetsAt, available }` |
 | `PATCH /organizations/:orgId/ai-settings` | `OWNER`, expected actor, verified email | `{ enabled: boolean }` | same |
 
-`available` is false when the selected provider is unconfigured. It indicates local readiness and does not check provider capacity. `usedThisMonth` counts model calls (section 5 rows, any status) since the start of the current UTC month; `resetsAt` is the next month start.
+`enabled` is the stored workspace preference. `available` is false while the release gate is closed or the selected provider is unconfigured. It indicates local readiness without contacting the provider or checking provider capacity. `usedThisMonth` counts model call reservations (section 5 rows, any status) since the start of the current UTC month. `resetsAt` is the start of the next month.
 
 Limits, checked before calling the model:
 
@@ -144,6 +146,8 @@ Limits: title 1–120 characters; up to 10 steps and 8 criteria, each 1–300; u
 
 `GET /organizations/:orgId/projects/:projectSlug/issues/:number/ai/suggestions` returns 200 `{ suggestions }`. Any organization member can list the ten newest suggestions, ordered by creation time then ID descending, across all requesters. Omit `kind` for both kinds or pass `WRITE_UP` or `DUPLICATES`. The list reconciles stale requests before reading and excludes model input, hashes, tokens and provider error details.
 
+`GET …/ai/suggestions/:id` returns 200 `{ suggestion }` to a member of the same workspace for a suggestion scoped to the current project and issue. List and detail work while generation is frozen. The API may return `output: null` even on a historical `READY` row if the output fails current safety checks. Such suggestions cannot be applied.
+
 ### 6.4 New issue fields
 
 `Issue` gains `reproSteps` and `acceptanceCriteria` (text[], default empty, up to 10 and 8 items of 300 characters). Editable through the normal issue `PATCH` by any member, team-only, returned on team issue detail and mutations that return issue detail. Empty arrays clear the fields. Widget, client-progress and public approval responses omit both fields. Activity types `REPRO_STEPS_CHANGED` and `ACCEPTANCE_CRITERIA_CHANGED` store no values, like descriptions.
@@ -201,7 +205,7 @@ Team issue detail and mutations returning issue detail include:
 | Status | Code | When |
 | --- | --- | --- |
 | 400 | `VALIDATION_ERROR` | Bad body or fields |
-| 403 | `AI_DISABLED` | Workspace switch is off |
+| 403 | `AI_DISABLED` | Server gate is open and the workspace switch is off |
 | 403 | `FORBIDDEN` / `EMAIL_NOT_VERIFIED` | Role or unverified email |
 | 404 | `NOT_FOUND` | Issue or suggestion outside the caller's project |
 | 409 | `AUTH_ACTOR_MISMATCH` | Expected actor differs |
@@ -211,13 +215,13 @@ Team issue detail and mutations returning issue detail include:
 | 409 | `AI_SUGGESTION_CLOSED` | Suggestion is ineligible for the requested decision |
 | 429 | `AI_LIMIT_REACHED` | Monthly limit; `details.resetsAt` |
 | 429 | `TOO_MANY_REQUESTS` | Per-member rate limit |
-| 503 | `AI_UNAVAILABLE` | No credential, timeout, refusal, invalid output, provider error or exhausted provider capacity; `details.reason` and optional `details.retryAt` |
+| 503 | `AI_UNAVAILABLE` | Release disabled, no credentials, timeout, refusal, invalid output, provider error or exhausted provider capacity. See `details.reason` and optional `details.retryAt` |
 
 Model output, issue text, provider error details and API keys stay out of logs and error messages. The record retains the safe error code and available token counts.
 
 ## 9. Backend tests
 
-- Switch off, no credential, unverified member, other project: refused with the codes above; no row created when refused before the call.
+- Global release disabled, workspace switch off, no credentials, unverified member and other-project access are refused before model invocation or reservation. A production opt-in cannot override the freeze.
 - Monthly limit under concurrent requests never exceeds the limit; failed calls count.
 - Mutation ID replay makes one model call.
 - Output that fails the schema, a refusal, a timeout and `max_tokens` all end `FAILED` with 503.
@@ -228,18 +232,20 @@ Model output, issue text, provider error details and API keys stay out of logs a
 
 ## 10. Evaluation before launch (BE-5)
 
-Build a set of about 30 anonymised real reports with expected write-ups and duplicate pairs, run `low` and `medium` effort, and keep `low` unless `medium` is clearly better. Record the cost per call. This spends real API credit, so agree the budget first. Re-run it when `AI_MODEL` or the system prompt changes.
+BE-5 is deferred because an input transformation can produce a recognizable credential after the secret scan. The production freeze stays in place until input normalization and final-input checks are corrected, independently reviewed, and validated through controlled synthetic and held-out evaluation. The implemented output, authorization, retention, metadata and versioning protections remain in place. [Release status and historical evidence](../evaluations/phase-8-ai-evaluation.md#current-release-status)
 
 ## 11. Frontend handover
 
-**Workspace settings (FE-1).** `OWNER` sees the switch with "What is sent" (section 3 in plain words) and the usage meter; others see the state read-only. Hide AI buttons when `enabled` or `available` is false.
+**Workspace settings (FE-1).** Load the state with `aiSettingsResponseSchema`. Owners can manage the workspace preference and everyone else sees it read-only. When `available` is false, show generation as unavailable even if `enabled` is true. Offer generation only when both are true. Keep the usage meter and historical suggestions separate from generation availability.
 
 **Issue page (FE-2, FE-3).** "Suggest a clearer write-up" sends a new `clientMutationId` per click and keeps it for retries. Show the suggestion labelled "AI suggestion", next to the current values, each field editable with its own checkbox, then "Apply selected". Show the client's description unchanged and labelled as the client's words. Offer "Ask the client" to prefill a public comment from selected questions. Show steps and acceptance criteria as editable lists. On 409 `AI_SUGGESTION_STALE`, say the issue changed and offer a new suggestion.
 
-**Duplicates (FE-4).** A "Similar issues" panel from `/similar`; "Check with AI" shows each match with its verdict and reason. Closing as duplicate offers a "Duplicate of #" picker.
+**Duplicates (FE-4).** Always load the free `/similar` panel independently. Gate only "Check with AI", which shows each match with its verdict and reason. Closing as duplicate offers a "Duplicate of #" picker. For either generation action, treat `AI_UNAVAILABLE` with reason `RELEASE_DISABLED` as unavailable and refresh settings rather than automatically retrying.
+
+**Coding agents.** Token management and agent timeline work can ship independently of AI generation. Follow the [MCP frontend handover](agent-access-v1.md#8-frontend-handover-fe-1).
 
 Render all AI output and client text as plain text.
 
 ## 12. Rollout
 
-Apply `20261209030000_ai_foundation`, `20261209040000_ai_providers_and_budgets`, `20261210000000_ai_write_up` and `20261210010000_ai_duplicate_detection` with `prisma migrate deploy`, then regenerate Prisma. The BE-3 migration adds both team issue fields with empty defaults and the three new activity types. The BE-4 migration enables `pg_trgm`, builds the title index, and adds the nullable duplicate relationship and its index. The migration role needs permission to install `pg_trgm` if the extension is absent. AI stays off in each workspace until its owner turns it on.
+Run `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting the updated API and regenerate Prisma through the build. After the AI foundation and budget migrations, Prisma applies the write-up and duplicate migrations, the two MCP migrations in author-kind then agent-access order, and `20261212120000_ai_suggestion_safety_policy`. The duplicate migration requires permission to install `pg_trgm` if it is absent. The policy migration adds a nullable version column and preserves historical records. The server release gate adds no migration. Set `NODE_ENV=production` on production API instances.

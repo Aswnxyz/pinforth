@@ -519,6 +519,7 @@ model AiSuggestion {
   input            Json                   @db.JsonB
   inputHash        String                 @db.Char(64)
   output           Json?                  @db.JsonB
+  safetyPolicyVersion Int?
   appliedFields    String[]               @default([])
   errorCode        AiSuggestionErrorCode?
   inputTokens      Int?

@@ -54,6 +54,7 @@ const envSchema = z.object({
   APP_URL: z.url().default("http://localhost:3000"),
   ANTHROPIC_API_KEY: z.string().trim().optional(),
   GROQ_API_KEY: z.string().trim().optional(),
+  AI_GENERATION_ENABLED: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   AI_PROVIDER: z.enum(["groq", "anthropic"]).default("groq"),
   AI_MODEL: z.string().trim().optional(),
   AI_REASONING_EFFORT: z.enum(["low", "medium", "high"]).default("low"),
@@ -101,3 +102,8 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
+export function isAiGenerationEnabled() {
+  // Production stays locked during the BE-5 deferral, even with an opt-in.
+  return env.AI_GENERATION_ENABLED === true && ["development", "test"].includes(env.NODE_ENV);
+}

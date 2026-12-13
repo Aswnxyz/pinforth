@@ -1,4 +1,4 @@
-import { env } from "../../config/env.js";
+import { env, isAiGenerationEnabled } from "../../config/env.js";
 import { createAnthropicAiClient } from "./anthropic-ai-client.js";
 import { createGroqAiClient } from "./groq-ai-client.js";
 
@@ -16,3 +16,12 @@ export function createAiClient(config = env, fetch) {
 }
 
 export const aiClient = createAiClient();
+
+export async function aiGenerationUnavailableReason(client = aiClient) {
+  if (!isAiGenerationEnabled()) return "RELEASE_DISABLED";
+  try {
+    return await client.isAvailable() ? null : "NO_CREDENTIALS";
+  } catch {
+    return "NO_CREDENTIALS";
+  }
+}

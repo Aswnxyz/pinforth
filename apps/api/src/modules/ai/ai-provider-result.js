@@ -1,6 +1,13 @@
 import { duplicatesOutputSchema, writeUpOutputSchema } from "@pinforth/shared";
+import { analyzeAiOutputSafety } from "./ai-output-safety.js";
+import { authenticationActionsSchema, resolveAuthenticationActions, suppressCredentialInstructions } from "./ai-authentication-actions.js";
+import { hasAiSecretPattern } from "./ai-secrets.js";
 
 export const aiOutputSchemas = { WRITE_UP: writeUpOutputSchema, DUPLICATES: duplicatesOutputSchema };
+export const AI_SAFETY_POLICY_VERSION = 1;
+export const defaultAiModels = Object.freeze({
+  groq: "openai/gpt-oss-120b", anthropic: "claude-opus-5-5", gemini: "gemini-3.6-flash",
+});
 const usageFields = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"];
 const failures = new Set(["NO_CREDENTIALS", "RATE_LIMITED", "REFUSED", "TIMEOUT", "INVALID_OUTPUT", "API_ERROR"]);
 
@@ -16,9 +23,39 @@ function safeJsonText(value) {
   return !value || typeof value !== "object" || Object.values(value).every(safeJsonText);
 }
 
-export function normalizeAiResult(provider, kind, value) {
-  const model = typeof value?.model === "string" && /^[A-Za-z0-9_./:-]{1,255}$/.test(value.model)
-    ? value.model : null;
+export function validateAiOutput(kind, value, {
+  matchesInputSecret, environment, verifiedActions, deferCredentialSuppression = false,
+} = {}) {
+  if (!value || typeof value !== "object" || !safeJsonText(value)) return { output: null, safetyViolation: false };
+  const { authenticationActions, ...fields } = value;
+  const parsed = aiOutputSchemas[kind].safeParse(authenticationActions === undefined ? value : fields);
+  const actions = authenticationActionsSchema.safeParse(authenticationActions === undefined ? [] : authenticationActions);
+  if (!parsed.success || !actions.success || (kind !== "WRITE_UP" && actions.data.length)) {
+    return { output: null, safetyViolation: false };
+  }
+  const { findings, unverifiedFields } = analyzeAiOutputSafety(parsed.data);
+  if (findings.length || hasAiSecretPattern(parsed.data) || matchesInputSecret?.(parsed.data)) {
+    return { output: null, safetyViolation: true };
+  }
+  if (deferCredentialSuppression) {
+    // The production runner checks the complete candidate again with the
+    // reservation's server-owned environment before it can persist anything.
+    const output = actions.data.length ? { ...parsed.data, authenticationActions: actions.data } : parsed.data;
+    return { output, safetyViolation: false };
+  }
+  const output = suppressCredentialInstructions(kind, parsed.data, unverifiedFields);
+  if (!output) return { output: null, safetyViolation: true };
+  const instructions = resolveAuthenticationActions(actions.data, environment, verifiedActions);
+  if (instructions.length) {
+    const schema = aiOutputSchemas[kind].shape.reproSteps;
+    const steps = schema.safeParse([...output.reproSteps, ...instructions]);
+    if (steps.success) output.reproSteps = steps.data;
+  }
+  return { output, safetyViolation: false };
+}
+
+export function normalizeAiResult(provider, kind, value, options = {}) {
+  const model = options.configuredModel ?? defaultAiModels[provider] ?? null;
   const usage = Object.fromEntries(usageFields.map(field => {
     const tokens = value?.usage?.[field];
     return [field, Number.isInteger(tokens) && tokens >= 0 && tokens <= 2147483647 ? tokens : null];
@@ -26,13 +63,17 @@ export function normalizeAiResult(provider, kind, value) {
   const retryAfterMs = Number.isSafeInteger(value?.retryAfterMs) && value.retryAfterMs >= 0
     ? value.retryAfterMs : null;
   const result = { provider, model, usage, retryAfterMs, output: null, failure: null };
-  if (value?.failure) return { ...result, failure: failures.has(value.failure) ? value.failure : "API_ERROR" };
-  const output = aiOutputSchemas[kind].safeParse(value?.output);
-  if (!model || usage.inputTokens === null || usage.outputTokens === null ||
-      !output.success || !safeJsonText(output.data)) {
+  if (value?.failure) return {
+    ...result,
+    failure: failures.has(value.failure) ? value.failure : "API_ERROR",
+    ...(value.failure === "INVALID_OUTPUT" && value.safetyViolation === true ? { safetyViolation: true } : {}),
+  };
+  if (!model || usage.inputTokens === null || usage.outputTokens === null) {
     return { ...result, failure: "INVALID_OUTPUT" };
   }
-  return { ...result, output: output.data };
+  const { output, safetyViolation } = validateAiOutput(kind, value?.output, options);
+  if (!output) return { ...result, failure: "INVALID_OUTPUT", ...(safetyViolation ? { safetyViolation } : {}) };
+  return { ...result, output };
 }
 
 export function retryAfterDelay(header) {
