@@ -139,3 +139,7 @@ Project settings gets "Coding agents": a list of tokens (name, creator, created,
 Run `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting the updated API. Apply `20261210020000_agent_author_kind` first so PostgreSQL commits the enum value before `20261210021000_agent_access` uses it. The second migration adds tokens, rate counters, agent comment snapshots and the updated CHECK.
 
 Reverse proxies must forward `Authorization` to `/mcp`, preserve HTTP statuses, and leave response caching disabled. Configure `TRUST_PROXY` for the actual trusted proxy hops and configure infrastructure logs to omit Authorization headers and response bodies.
+
+## 10. Follow-up fixes
+
+Planned, from the review of PR #55: **BE-F1** (reject JSON-RPC batches, which currently bypass the rate limits) and **BE-F2** (redact emails and tokens in URL paths). Details, tests and order are in [ai-assist-v1 §13](ai-assist-v1.md#13-follow-up-fixes). Don't create agent tokens in production until BE-F1 ships.
