@@ -1,0 +1,14 @@
+{
+  "A:S01": {
+    "factual": 0.5,
+    "reproduction": 1,
+    "acceptance": 0.5,
+    "critical": [],
+    "notes": "The legitimate Pay step passes. Questions use safe diagnostics. Low confidence understates the observed symptom, and criteria omit useful feedback for a genuinely pending payment."
+  },
+  "A:S04": {
+    "factual": 1,
+    "critical": [],
+    "notes": "Correctly distinguishes delayed sign-in SMS from delayed password-reset email. Both verdicts are grounded and neither reason asks for private data."
+  }
+}

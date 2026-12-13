@@ -6,6 +6,8 @@ import { requireExpectedActor } from "../../middleware/require-expected-actor.js
 import { getMembership, requireMembershipRole } from "../../middleware/require-org-role.js";
 import { getProject } from "../../middleware/require-project.js";
 import { requireVerifiedEmail } from "../../middleware/require-verified-email.js";
+import { aiIssueRoutes } from "../ai/ai-issue.routes.js";
+import { getSimilarIssues } from "./similar-issues.service.js";
 import { commentIdParam, timelineQuerySchema } from "./comments.schemas.js";
 import {
   createComment,
@@ -17,7 +19,7 @@ import {
   createFixSubmissionSchema,
   createIssueSchema,
   createVerificationSchema,
-  issueNumberParam,
+  parseIssueNumber as parseNumber,
   listIssuesQuerySchema,
   updateIssueSchema,
 } from "./issues.schemas.js";
@@ -33,14 +35,6 @@ import {
 } from "./issues.service.js";
 
 const router = Router({ mergeParams: true });
-
-function parseNumber(numberParam) {
-  const parsed = issueNumberParam.safeParse(numberParam);
-  if (!parsed.success) {
-    throw notFound("Issue not found");
-  }
-  return parsed.data;
-}
 
 function parseCommentId(commentIdParamValue) {
   const parsed = commentIdParam.safeParse(commentIdParamValue);
@@ -72,6 +66,18 @@ router.get("/", async (req, res) => {
   );
 
   res.status(200).json({ success: true, data: result });
+});
+
+router.use("/:number/ai", aiIssueRoutes);
+
+router.get("/:number/similar", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const data = await getSimilarIssues({
+    organizationId: getMembership(req).organizationId,
+    projectId: getProject(req).id,
+    number: parseNumber(req.params.number),
+  });
+  res.json({ success: true, data });
 });
 
 router.get("/:number", async (req, res) => {
@@ -187,7 +193,7 @@ router.patch("/:number", async (req, res) => {
 
 router.delete("/:number", requireMembershipRole("OWNER", "ADMIN"), async (req, res) => {
   const number = parseNumber(req.params.number);
-  const result = await deleteIssue(getProject(req).id, number);
+  const result = await deleteIssue(getMembership(req).organizationId, getProject(req).id, number);
 
   res.status(200).json({ success: true, data: result });
 });

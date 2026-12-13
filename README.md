@@ -97,7 +97,7 @@ The key focus is not just reporting bugs, but ensuring that reported issues are 
 | Continuous Integration | GitHub Actions |
 | File Storage | S3-compatible object storage (MinIO locally, Cloudflare R2 in production), sharp for image processing |
 | Background Processing (planned) | Redis, BullMQ |
-| AI Integration (planned) | LLM APIs |
+| AI foundation | Groq Chat Completions by default, with optional Anthropic Messages |
 | Testing | Vitest, Supertest (API), Happy DOM (Widget) |
 
 The project is a pnpm workspaces monorepo. The frontend (`apps/web`), feedback widget (`packages/widget`), and shared package (`packages/shared`) use TypeScript; the backend (`apps/api`) is plain JavaScript (ES modules) and runs directly on Node.js with no build step.
@@ -435,6 +435,33 @@ In production, set `APP_URL` to the public dashboard HTTPS origin, configure `MA
 - A first approval decision notifies the request creator if still a member, plus owners and admins. A widget report notifies the round creator, falling back to owners and admins. A guest reply notifies the assignee, then the round creator, then owners and admins.
 - Feedback batches per recipient and round wait for two minutes of quiet or 15 minutes from the oldest fresh report. Individual sends run after commit and are recovered by the sweep if needed. The queue retries after 1, 5, 15 and 60 minutes and marks a fifth failure terminal. SMTP delivery is at least once because a message can be accepted before the send acknowledgement reaches the database.
 - Before deploying Phase 7, run `pnpm --filter @pinforth/api exec prisma migrate deploy` against the intended production database and regenerate Prisma through the build. Apply `20261209000000_guest_comment_authorship`, `20261209010000_notification_queue`, and `20261209020000_approval_link_email_attempts` in order. Start the scheduler with the deployment.
+
+### Workspace AI foundation
+
+The workspace AI settings, write-up, and duplicate suggestion APIs are implemented. Production generation is frozen while BE-5 validation is deferred. The server defaults `AI_GENERATION_ENABLED` to `false`, and setting it to `true` only permits development and test usage. A workspace owner can save an AI preference, but the settings API reports `available: false` while the release gate is closed.
+
+- Groq is the default provider. Set server-side `GROQ_API_KEY`. The default model is `openai/gpt-oss-120b`. Set `AI_MODEL=openai/gpt-oss-20b` to select the smaller model. `AI_REASONING_EFFORT` defaults to `low`.
+
+GPT-OSS 120B at low effort is still the provisional default. The remaining input-safety defect, deferred live validation, and release conditions are documented in the [Phase 8 evaluation](docs/evaluations/phase-8-ai-evaluation.md#current-release-status).
+- Set `AI_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` to opt in to paid Anthropic usage. Leave `AI_MODEL` unset for `claude-opus-5-5`. Local Anthropic development can use the configured `ant auth login` profile.
+- Configure the shared Groq budget with `GROQ_RPM`, `GROQ_RPD`, `GROQ_TPM` and `GROQ_TPD`. Defaults are 30 requests and 8,000 tokens per rolling minute, and 1,000 requests and 200,000 tokens per rolling 24 hours. All API instances sharing the database must use the same limits. These caps do not guarantee zero billing. [Groq rate limits](https://console.groq.com/docs/rate-limits)
+- The configured external provider receives the allowlisted issue content. Review its data controls and retention policy before enabling AI. Groq organization admins can enable Zero Data Retention in GroqCloud Data Controls. [Groq data controls](https://console.groq.com/docs/your-data)
+
+Apply the existing Phase 8 migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting this API. The release gate requires no database migration. Normal issue management, free similar-issue search, and coding-agent access are available independently. See the [AI assist contract and frontend handover](docs/contracts/ai-assist-v1.md).
+
+### Coding-agent access
+
+Owners and admins can create and revoke project-scoped agent tokens at `/api/v1/organizations/:orgId/projects/:projectSlug/agent-tokens`. Creation and revocation require verified email and `X-Pinforth-Expected-Actor`. Any project member can list token metadata. Copy the secret from the creation response. Tokens expire after 90 days by default, and note access can be disabled at creation.
+
+Use the configured API origin and the one-time secret with Claude Code:
+
+```bash
+claude mcp add --transport http pinforth https://api.example.com/mcp --header "Authorization: Bearer <ONE_TIME_AGENT_SECRET>"
+```
+
+The stateless MCP endpoint supports `list_issues`, `get_issue`, `get_issue_timeline`, `get_fix_attempts`, and `add_internal_note`. Tools are scoped to the token's project. Agent notes are internal and require a note-enabled token. The MCP server runs independently of external AI providers.
+
+Deploy the two agent-access migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy`. Configure your reverse proxy to forward `Authorization` to `/mcp`, disable caching and omit credentials from logs. PostgreSQL enforces the shared request and note limits. Tool audit events go to application stdout, with retention set by the deployment. Free-text issue data can still contain sensitive information. See [the coding-agent access contract](docs/contracts/agent-access-v1.md) for rate limits, tool responses and privacy details.
 
 ## API Reference
 

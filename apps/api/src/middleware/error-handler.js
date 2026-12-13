@@ -40,7 +40,7 @@ export const errorHandler = (err, _req, res, next) => {
       message: "Request validation failed",
       details: err.issues.map((issue) => ({
         path: issue.path.join("."),
-        message: (res.locals.sensitiveApproval || res.locals.sensitiveWidgetReport) && issue.code === "unrecognized_keys"
+        message: (res.locals.sensitiveApproval || res.locals.sensitiveWidgetReport || res.locals.sensitiveAgent) && issue.code === "unrecognized_keys"
           ? "Unexpected input fields"
           : issue.message,
       })),
@@ -62,6 +62,7 @@ export const errorHandler = (err, _req, res, next) => {
   if (env.NODE_ENV !== "test") {
     if (res.locals.sensitiveApproval) console.error("Unexpected approval API error");
     else if (res.locals.sensitiveWidgetReport) console.error("Unexpected widget report API error");
+    else if (res.locals.sensitiveAgent) console.error("Unexpected agent token API error");
     else console.error(err);
   }
 

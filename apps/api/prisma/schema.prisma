@@ -86,6 +86,7 @@ enum CommentVisibility {
 enum CommentAuthorKind {
   MEMBER
   GUEST
+  AGENT
 }
 
 enum NotificationKind {
@@ -100,6 +101,32 @@ enum NotificationStatus {
   SENT
   SKIPPED
   FAILED
+}
+
+enum AiSuggestionKind {
+  WRITE_UP
+  DUPLICATES
+}
+
+enum AiSuggestionStatus {
+  RUNNING
+  READY
+  FAILED
+  APPLIED
+  DISMISSED
+}
+
+enum AiSuggestionErrorCode {
+  TIMEOUT
+  REFUSED
+  INVALID_OUTPUT
+  API_ERROR
+  RATE_LIMITED
+}
+
+enum AiProvider {
+  groq
+  anthropic
 }
 
 enum IssueActivityType {
@@ -118,6 +145,9 @@ enum IssueActivityType {
   VERIFICATION_FAILED
   ISSUE_CLOSED
   ISSUE_REOPENED
+  REPRO_STEPS_CHANGED
+  ACCEPTANCE_CRITERIA_CHANGED
+  AI_SUGGESTION_APPLIED
 }
 
 model User {
@@ -154,6 +184,11 @@ model User {
   attachmentsDeleted  Attachment[] @relation("AttachmentDeleter")
   notifications       Notification[]
   notificationPreferences NotificationPreference[]
+  aiEnabledOrganizations Organization[] @relation("AiEnabledBy")
+  requestedAiSuggestions AiSuggestion[]  @relation("AiSuggestionRequester")
+  decidedAiSuggestions   AiSuggestion[]  @relation("AiSuggestionDecider")
+  agentTokensCreated     AgentToken[]    @relation("AgentTokenCreator")
+  agentTokensRevoked     AgentToken[]    @relation("AgentTokenRevoker")
 }
 
 // One row per refresh token. Rotation creates a new row in the same family;
@@ -201,12 +236,19 @@ model Organization {
   slug      String   @unique @db.VarChar(100)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  aiEnabled     Boolean   @default(false)
+  aiEnabledAt   DateTime? @db.Timestamptz(3)
+  aiEnabledById String?   @db.Uuid
+  aiMonthlyLimit Int     @default(300)
 
   members     OrganizationMember[]
   projects    Project[]
   invitations Invitation[]
   notifications Notification[]
   approvalLinkEmailAttempts ApprovalLinkEmailAttempt[]
+  aiEnabledBy User? @relation("AiEnabledBy", fields: [aiEnabledById], references: [id], onDelete: SetNull)
+  aiSuggestions AiSuggestion[]
+  agentTokens AgentToken[]
 }
 
 // The subject is resolved by kind at send time and may already be deleted.
@@ -305,6 +347,8 @@ model Project {
   approvalRequests ApprovalRequest[]
 
   attachments Attachment[]
+  aiSuggestions AiSuggestion[]
+  agentTokens AgentToken[]
 
   @@unique([organizationId, slug])
 }
@@ -407,6 +451,8 @@ model Issue {
   number           Int
   title            String        @db.VarChar(255)
   description      String?       @db.Text
+  reproSteps       String[]      @default([])
+  acceptanceCriteria String[]   @default([])
   type             IssueType     @default(BUG)
   priority         IssuePriority @default(MEDIUM)
   status           IssueStatus   @default(NEW)
@@ -425,6 +471,7 @@ model Issue {
   closeNote        String?       @db.Text
   closedAt         DateTime?      @db.Timestamptz(3)
   closedById       String?       @db.Uuid
+  duplicateOfId    String?       @db.Uuid
   createdAt        DateTime       @default(now()) @db.Timestamptz(3)
   updatedAt        DateTime       @updatedAt @db.Timestamptz(3)
 
@@ -435,12 +482,15 @@ model Issue {
   reviewRound    ReviewRound?        @relation(fields: [reviewRoundId], references: [id], onDelete: SetNull)
   guestLink      GuestAccessLink?    @relation(fields: [guestLinkId], references: [id], onDelete: SetNull)
   closedBy       User?               @relation("IssueCloser", fields: [closedById], references: [id], onDelete: SetNull)
+  duplicateOf    Issue?              @relation("IssueDuplicates", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates     Issue[]             @relation("IssueDuplicates")
   attachments    Attachment[] @relation("AttachmentIssue")
   intendedAttachments Attachment[] @relation("AttachmentTarget")
   comments       IssueComment[]
   activities     IssueActivity[]
   fixSubmissions FixSubmission[]
   verifications  Verification[]
+  aiSuggestions  AiSuggestion[]
 
   @@unique([projectId, number])
   @@index([projectId, status])
@@ -449,11 +499,107 @@ model Issue {
   @@index([reviewRoundId])
   @@index([guestLinkId])
   @@index([closedById])
+  @@index([duplicateOfId, number])
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin)
   @@unique([guestLinkId, clientMutationId])
+}
+
+model AiSuggestion {
+  id               String                 @id @default(uuid()) @db.Uuid
+  organizationId   String                 @db.Uuid
+  projectId        String                 @db.Uuid
+  issueId          String                 @db.Uuid
+  kind             AiSuggestionKind
+  status           AiSuggestionStatus     @default(RUNNING)
+  requestedById    String?                @db.Uuid
+  decidedById      String?                @db.Uuid
+  clientMutationId String                 @db.VarChar(128)
+  provider         AiProvider
+  model            String?                @db.VarChar(255)
+  input            Json                   @db.JsonB
+  inputHash        String                 @db.Char(64)
+  output           Json?                  @db.JsonB
+  safetyPolicyVersion Int?
+  appliedFields    String[]               @default([])
+  errorCode        AiSuggestionErrorCode?
+  inputTokens      Int?
+  outputTokens     Int?
+  cacheReadTokens  Int?
+  cacheWriteTokens Int?
+  createdAt        DateTime               @default(now()) @db.Timestamptz(3)
+  completedAt      DateTime?              @db.Timestamptz(3)
+  decidedAt        DateTime?              @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project      Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  issue        Issue        @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  requestedBy  User?        @relation("AiSuggestionRequester", fields: [requestedById], references: [id], onDelete: SetNull)
+  decidedBy    User?        @relation("AiSuggestionDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@unique([issueId, requestedById, clientMutationId])
+  @@unique([organizationId, requestedById, clientMutationId])
+  @@index([organizationId, createdAt])
+  @@index([organizationId, status, createdAt])
+  @@index([projectId, requestedById, createdAt])
+  @@index([issueId, createdAt, id])
+}
+
+// Provider-wide usage must survive deleting an issue or workspace. The ID
+// identifies a suggestion reservation without a cascading foreign key.
+model AiProviderUsage {
+  id           String     @id @db.Uuid
+  provider     AiProvider
+  requestedAt  DateTime   @db.Timestamptz(3)
+  tokensAt     DateTime   @db.Timestamptz(3)
+  tokens       BigInt
+  settledAt    DateTime?  @db.Timestamptz(3)
+
+  @@index([provider, requestedAt])
+  @@index([provider, tokensAt])
+}
+
+model AiProviderCooldown {
+  provider   AiProvider @id
+  retryAt    DateTime   @db.Timestamptz(3)
 }
 
 // Member comments can be soft-deleted. Guest replies keep their identity
 // snapshot after link deletion. The guest author/visibility check lives in SQL.
+model AgentToken {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  projectId      String    @db.Uuid
+  name           String    @db.VarChar(80)
+  tokenHash      String    @unique @db.Char(64)
+  canAddNotes    Boolean   @default(true)
+  createdById    String?   @db.Uuid
+  revokedById    String?   @db.Uuid
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt      DateTime  @db.Timestamptz(3)
+  lastUsedAt     DateTime? @db.Timestamptz(3)
+  revokedAt      DateTime? @db.Timestamptz(3)
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project      Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy    User?          @relation("AgentTokenCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  revokedBy    User?          @relation("AgentTokenRevoker", fields: [revokedById], references: [id], onDelete: SetNull)
+  notes        IssueComment[]
+
+  @@index([organizationId])
+  @@index([projectId, createdAt, id])
+  @@index([projectId, revokedAt, expiresAt])
+  @@index([createdById])
+  @@index([revokedById])
+}
+
+model AgentRateLimit {
+  key       String     @id @db.VarChar(80)
+  hits      DateTime[] @db.Timestamptz(3)
+  expiresAt DateTime   @db.Timestamptz(3)
+
+  @@index([expiresAt])
+}
+
 model IssueComment {
   id               String            @id @default(uuid()) @db.Uuid
   issueId          String            @db.Uuid
@@ -462,6 +608,8 @@ model IssueComment {
   guestLinkId      String?           @db.Uuid
   guestName        String?           @db.VarChar(160)
   guestEmail       String?           @db.VarChar(320)
+  agentTokenId     String?           @db.Uuid
+  agentName        String?           @db.VarChar(80)
   clientMutationId String?           @db.VarChar(128)
   body             String            @db.Text
   visibility       CommentVisibility @default(PUBLIC)
@@ -472,8 +620,10 @@ model IssueComment {
   issue     Issue            @relation(fields: [issueId], references: [id], onDelete: Cascade)
   author    User?            @relation(fields: [authorId], references: [id], onDelete: SetNull)
   guestLink GuestAccessLink? @relation(fields: [guestLinkId], references: [id], onDelete: SetNull)
+  agentToken AgentToken?    @relation(fields: [agentTokenId], references: [id], onDelete: SetNull)
 
   @@unique([guestLinkId, clientMutationId])
+  @@unique([agentTokenId, clientMutationId])
   @@index([issueId, createdAt])
   @@index([issueId, visibility, createdAt])
   @@index([authorId])

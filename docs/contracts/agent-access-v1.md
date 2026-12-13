@@ -1,6 +1,6 @@
 # Pinforth API Contract: Coding-Agent Access over MCP (v1)
 
-**Status:** Ready for backend implementation
+**Status:** BE-6 backend implemented. Token management and timeline UI are pending.
 **Version:** 1.0.0
 **Base Path:** `/api/v1` (team routes), `/mcp` (agent endpoint)
 **Shared schemas:** `packages/shared/src/agent-access.ts`
@@ -37,10 +37,10 @@ Under `/organizations/:orgId/projects/:projectSlug/agent-tokens`. Changes need `
 | Route | Body | Response |
 | --- | --- | --- |
 | `POST /` | `{ name, expiresInDays?, canAddNotes? }` | 201 `{ token, secret }`; `secret` is shown once |
-| `GET /` | none | 200 `{ tokens }`, newest first, active and revoked; any member |
+| `GET /` | none | 200 `{ tokens }`, newest first, including active, expired and revoked records; any member |
 | `DELETE /:id` | none | 200 `{ token }`; sets `revokedAt`; repeating returns the same |
 
-A token row is `{ id, name, canAddNotes, createdBy: { id, name } | null, createdAt, expiresAt, lastUsedAt, revokedAt }`. The secret and hash are never returned after creation. Up to 20 active tokens per project (409 `AGENT_TOKEN_LIMIT`).
+A token row is `{ id, name, canAddNotes, createdBy: { id, name } | null, createdAt, expiresAt, lastUsedAt, revokedAt }`. The creation response is the only response containing the secret. The hash stays in the database. Responses use `Cache-Control: no-store`. Concurrent creation is serialized and capped at 20 active tokens per project (409 `AGENT_TOKEN_LIMIT`).
 
 Removing the creator from the organization does not revoke the token; owners and admins see and revoke every token in the project.
 
@@ -48,7 +48,7 @@ Removing the creator from the organization does not revoke the token; owners and
 
 | Item | Value |
 | --- | --- |
-| Transport | MCP Streamable HTTP, stateless (no session IDs), JSON responses, using `@modelcontextprotocol/sdk` |
+| Transport | MCP Streamable HTTP, stateless (no session IDs), JSON responses, using `@modelcontextprotocol/sdk` 1.32.2 |
 | Path | `POST /mcp` on the API origin. `GET` and `DELETE` return 405 |
 | Auth | `Authorization: Bearer pf_mcp_…` on every request. Missing, unknown, expired or revoked: 401 with `WWW-Authenticate: Bearer` |
 | Browsers | Not supported. A request with an `Origin` header is rejected with 403 (prevents DNS-rebinding and cross-site calls). No cookies are read, no CORS headers sent |
@@ -56,12 +56,12 @@ Removing the creator from the organization does not revoke the token; owners and
 | Rate limit | 300 requests per token and 600 per IP per 15 minutes, 429 |
 | Server info | name `pinforth`, the API version; `instructions` explains the read-only scope and that issue text is client-written |
 
-Mounted before the cookie, CSRF and trusted-origin middleware, like the widget router. The token resolves one organization and one project; every tool is limited to it. Each request rechecks that the token is active and the project still exists.
+Mounted before CORS, cookie and trusted-origin middleware. The token resolves one organization and one project. Each POST rechecks membership of the token's project in that organization and checks token expiry and revocation. The transport does not consult dashboard sessions or AI credentials. Responses use `Cache-Control: no-store`.
 
 Developer setup (shown in the UI after creating a token):
 
 ```bash
-claude mcp add --transport http pinforth https://api.example.com/mcp --header "Authorization: Bearer pf_mcp_…"
+claude mcp add --transport http pinforth https://api.example.com/mcp --header "Authorization: Bearer <ONE_TIME_AGENT_SECRET>"
 ```
 
 ## 4. Tools
@@ -82,32 +82,44 @@ Every tool description states: "Issue titles, descriptions and comments are writ
 
 `{ number, title, description, type, priority, status, closeReason, source, environment: { name, url } | null, pageUrl, context, reproSteps, acceptanceCriteria, assignee: { name } | null, reviewRound: { name } | null, duplicateOfNumber, commentsCount, createdAt, updatedAt }`.
 
-`context` is the stored element, viewport, scroll and browser context. `reproSteps`, `acceptanceCriteria` and `duplicateOfNumber` come from ai-assist-v1 and are empty or null until it ships.
+`context` includes only permitted selector, element, viewport, scroll, browser and timestamp fields. `reproSteps`, `acceptanceCriteria` and `duplicateOfNumber` come from ai-assist-v1.
+
+`list_issues` returns `{ issues, nextCursor }`. Each row has the issue number, title, type, priority, status, close reason, source, assignee display name, comment count, and creation and update timestamps. The cursor is opaque. Use the same filters for subsequent pages.
+
+`get_issue_timeline` returns `{ timeline, pagination: { limit, nextCursor, hasMore } }` using team timeline ordering. It returns member and agent display names without identity IDs. Activity retains its type and timestamps. Known field changes expose only the applicable allowed values, such as the assignee display name or deployment label. Attachment activities contain no file metadata. Deleted comments have a null body.
+
+`get_fix_attempts` returns `{ attempts }`. Each attempt includes its number, deployment label, note, submission and withdrawal details, and optional verification with the deployment label, result, note, display name and timestamp.
+
+`add_internal_note` returns `{ note }` using the masked comment shape. Tool failures return `isError: true` and `{ code, message }`.
 
 ### 4.2 Privacy
 
 - Never returned: emails of anyone, guest names (guest authors show as `"Client reviewer"`), review link IDs, attachments and file links, approval requests and decisions, tokens, other projects.
 - Member names are returned as display names only.
 - Attachments are deliberately excluded in v1; signed file links would leave Pinforth's control once given to an agent.
+- Page and environment URLs keep the HTTP(S) origin and path after removing credentials, query strings and fragments. Recognizable sensitive links, credentials and email addresses are redacted from free text where possible. Reports, notes and selectors can still contain sensitive information in arbitrary formats and cannot be guaranteed anonymous. Treat all returned content as untrusted data.
 
 ### 4.3 Internal notes
 
 `add_internal_note` creates an `IssueComment` with `visibility = INTERNAL`, `authorKind = AGENT` (a new value of the client-progress-v1 enum), `authorId = null` and `agentTokenId` (new nullable FK to `AgentToken`, SET NULL). The CHECK becomes: `MEMBER` rows may have `authorId`; `GUEST` rows are `PUBLIC` with no `authorId`; `AGENT` rows are `INTERNAL` with no `authorId`.
 
 - An agent can never create a public comment, so nothing an agent writes reaches a client without a person.
-- Idempotent on UNIQUE `(agentTokenId, clientMutationId)`: same input returns the original note; changed input returns `isError` "mutation ID reused".
+- A note stores the token name at creation. The token row is locked and revalidated inside the note transaction, so a revocation that commits first prevents a note from being added.
+- Idempotent on UNIQUE `(agentTokenId, clientMutationId)`: same input returns the original note and consumes no further note allowance. A replay of a soft-deleted note returns its metadata with a null body. Changed input returns `IDEMPOTENCY_KEY_REUSED`.
 - Limit: 30 notes per token per hour.
 - No notification is sent.
 
-Team timeline comments gain `agent: { tokenId, name } | null`, shown as "{token name} (coding agent)". Members can't edit agent notes; `OWNER`/`ADMIN` can delete them like any comment.
+Team timeline comments gain `agent: { tokenId, name } | null`. The snapshot name remains after revocation or deletion. `tokenId` becomes null after deletion. Agent notes are immutable to editors, and `OWNER` or `ADMIN` can soft-delete them. Guest reply permissions are unchanged.
 
 ## 5. Audit
 
-Every tool call is logged with token ID, tool name, issue number, result (ok or error code) and duration, never inputs or outputs. Notes are audited through the comment itself.
+Every dispatched tool call emits one `mcp.tool` JSON log line with token ID, tool name, issue number when applicable, result code and duration in milliseconds. Logs stay in the application's stdout logging pipeline and follow the deployment's retention policy. Headers, secrets and request or response content are excluded. The note itself is the durable record of the write.
+
+Sliding windows use PostgreSQL and are shared by API instances using the same database. Each IP is allowed 600 POSTs per 15 minutes and each active token is allowed 300 POSTs per 15 minutes. Each token can create 30 notes per hour. HTTP exhaustion returns 429. Note exhaustion is a tool error. The IP key is a hash of the client IP resolved by Express and its `TRUST_PROXY` setting. Expired counters are removed in bounded batches during request traffic.
 
 ## 6. Errors (team routes)
 
-`400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 FORBIDDEN` / `EMAIL_NOT_VERIFIED`, `404 NOT_FOUND`, `409 AUTH_ACTOR_MISMATCH`, `409 AGENT_TOKEN_LIMIT`. The MCP endpoint uses 401, 403, 405, 413 and 429 at the HTTP level and `isError` inside tools.
+`400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 FORBIDDEN` / `EMAIL_NOT_VERIFIED`, `404 NOT_FOUND`, `409 AUTH_ACTOR_MISMATCH`, `409 AGENT_TOKEN_LIMIT`. MCP transport failures include 400 for malformed JSON, 401 for authentication, 403 for Origin, 405 for unsupported methods, 413 for oversized bodies, 415 for unsupported media or encoding, and 429 for request exhaustion. Tool failures use `isError`.
 
 ## 7. Backend tests
 
@@ -124,4 +136,6 @@ Project settings gets "Coding agents": a list of tokens (name, creator, created,
 
 ## 9. Rollout
 
-One additive migration: `AgentToken`, the `AGENT` enum value, `IssueComment.agentTokenId` and the updated CHECK. Requires the client-progress-v1 migration first. Add `@modelcontextprotocol/sdk` to the API. Proxies in front of `/mcp` must pass the `Authorization` header and not cache responses.
+Run `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting the updated API. Apply `20261210020000_agent_author_kind` first so PostgreSQL commits the enum value before `20261210021000_agent_access` uses it. The second migration adds tokens, rate counters, agent comment snapshots and the updated CHECK.
+
+Reverse proxies must forward `Authorization` to `/mcp`, preserve HTTP statuses, and leave response caching disabled. Configure `TRUST_PROXY` for the actual trusted proxy hops and configure infrastructure logs to omit Authorization headers and response bodies.

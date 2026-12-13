@@ -2,12 +2,14 @@ import {
   createFixSubmissionSchema,
   createIssueSchema,
   createVerificationSchema,
+  issueNumberSchema,
   issuePrioritySchema,
   issueStatusSchema,
   issueTypeSchema,
   updateIssueSchema,
 } from "@pinforth/shared";
 import { z } from "zod";
+import { notFound } from "../../lib/errors.js";
 
 export {
   createFixSubmissionSchema,
@@ -29,4 +31,10 @@ export const listIssuesQuerySchema = z
   })
   .strict();
 
-export const issueNumberParam = z.coerce.number().int().positive();
+export const issueNumberParam = z.coerce.number().pipe(issueNumberSchema);
+
+export function parseIssueNumber(value) {
+  const parsed = issueNumberParam.safeParse(value);
+  if (!parsed.success) throw notFound("Issue not found");
+  return parsed.data;
+}

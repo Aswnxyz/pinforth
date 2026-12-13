@@ -161,7 +161,7 @@ Exceeding a limit returns 429 `TOO_MANY_REQUESTS`.
 
 Constraints and indexes:
 
-- CHECK: `authorKind = 'MEMBER' OR (authorId IS NULL AND visibility = 'PUBLIC')`.
+- For `GUEST` comments, the database requires `authorId IS NULL` and `visibility = 'PUBLIC'`. The agent-access migration extends the authorship check to also cover internal `AGENT` notes.
 - UNIQUE `(guestLinkId, clientMutationId)`.
 - INDEX `(issueId, visibility, createdAt)`, the guest-timeline index the comments contract deferred.
 
@@ -176,6 +176,8 @@ The team timeline (`GET …/issues/:number/timeline`) and comment responses add 
 ```
 
 `guest` is non-null exactly when `authorKind = GUEST`; `author` is then null. The reviewer name and email are independently nullable, and the object is still present after link deletion. A member comment has `"guest": null`, and its `author` becomes null if the member account is deleted. `commentsCount` includes guest replies.
+
+Team responses also include `agent` as documented in [agent-access-v1](agent-access-v1.md). It is null for member and guest comments. Agent notes are internal and excluded from client report responses and public comment counts.
 
 ### 7.3 Permissions on guest replies
 
