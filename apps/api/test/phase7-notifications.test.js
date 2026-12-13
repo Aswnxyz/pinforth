@@ -108,7 +108,7 @@ it("batches newly created feedback for the round creator, produces one digest an
   const alice = await widgetGuest(site, round);
   const bob = await widgetGuest(site, round, "Bob Client");
   const repeated = { title: "Check <dialog>", clientMutationId: "new-feedback" };
-  await alice.feedback(repeated).expect(201);
+  const { body: { data: { issue: aliceIssue } } } = await alice.feedback(repeated).expect(201);
   await alice.feedback(repeated).expect(200);
   for (let i = 2; i <= 21; i++) await bob.feedback({ title: `Mobile ${i}`, clientMutationId: `r-${i}` }).expect(201);
   const rows = await prisma.notification.findMany();
@@ -116,7 +116,12 @@ it("batches newly created feedback for the round creator, produces one digest an
   expect(rows.every(row => row.kind === "GUEST_FEEDBACK" && row.batchKey === round.id &&
     row.recipientUserId === creator.id && row.status === "PENDING")).toBe(true);
   expect(mailer.testOutbox).toHaveLength(0);
-  await prisma.notification.updateMany({ data: { createdAt: new Date(Date.now() - 180_000) } });
+  const digestCreatedAt = new Date(Date.now() - 180_000);
+  await prisma.notification.updateMany({ data: { createdAt: digestCreatedAt } });
+  await prisma.notification.updateMany({
+    where: { kind: "GUEST_FEEDBACK", subjectId: aliceIssue.id },
+    data: { createdAt: new Date(digestCreatedAt.getTime() - 1000) },
+  });
   expect(await notificationQueue.sweep()).toMatchObject({ sent: 21, failed: 0 });
   expect(mailer.testOutbox).toHaveLength(1);
   const [mail] = mailer.testOutbox;
