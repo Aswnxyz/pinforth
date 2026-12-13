@@ -203,13 +203,17 @@ describe("F04: signed links in the viewer and thumbnails", () => {
   it("gets a fresh link when Download is clicked after the old one expired", async () => {
     const assign = vi.fn();
     vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign } as Location);
-    const refresh = vi.fn(async () => details(300_000, "fresh"));
+    // The viewer also refreshes an expired link on its own when it opens. That
+    // read returns nothing here, so only the click can supply the fresh link,
+    // however the two are scheduled.
+    let clicked = false;
+    const refresh = vi.fn(async () => (clicked ? details(300_000, "fresh") : null));
     render(<AttachmentViewer details={{ ...details(-1000, "old"), contentType: "application/pdf" }} refresh={refresh} onClose={vi.fn()} />);
     await flush();
-    refresh.mockClear();
+    clicked = true;
     await act(async () => { container.querySelector<HTMLAnchorElement>("a")!.click(); });
     await flush();
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalled();
     expect(assign).toHaveBeenCalledWith("http://api/f/fresh");
   });
 
