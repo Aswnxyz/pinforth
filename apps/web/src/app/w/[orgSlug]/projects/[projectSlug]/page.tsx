@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import { AgentTokensSection } from "@/components/agents/agent-tokens-section";
 import { AppHeader } from "@/components/app/app-header";
 import { EnvironmentDeployments } from "@/components/deployments/environment-deployments";
 import { EditProjectForm } from "@/components/projects/edit-project-form";
@@ -1137,6 +1138,8 @@ function ProjectDetailSection({
       </section>
 
       {project.environments.length > 0 ? <WidgetInstallCard /> : null}
+
+      <AgentTokensSection orgId={organization.id} projectSlug={project.slug} canManage={canManageProjects(organization.role)} />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 # Pinforth API Contract: AI-Assisted Triage (v1)
 
-**Status:** BE-1 through BE-4 are implemented. BE-5 evaluation is deferred and production AI generation is frozen. BE-6 is implemented and documented in [agent-access-v1](agent-access-v1.md). Frontend work is pending.
+**Status:** BE-1 through BE-4 are implemented. BE-5 evaluation is deferred and production AI generation is frozen. BE-6 is implemented and documented in [agent-access-v1](agent-access-v1.md). The frontend (FE-1 to FE-4) is implemented.
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/ai-assist.ts`

@@ -2,18 +2,22 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CloseIssueCard, IssueClosedSummary } from "@/components/issues/close-issue-card";
+import { SimilarIssues } from "@/components/ai/similar-issues";
+import { WriteUpPanel } from "@/components/ai/write-up-panel";
+import { CloseIssueCard, IssueClosedSummary, IssueDuplicates } from "@/components/issues/close-issue-card";
 import { IssueStatusBadge, IssuePriorityBadge } from "@/components/issues/issue-badges";
 import { IssueFiles } from "@/components/attachments/issue-files";
 import { IssueContext } from "@/components/issues/issue-context";
 import { IssueDeleteCard } from "@/components/issues/issue-delete-card";
 import { IssueFieldsPanel } from "@/components/issues/issue-fields-panel";
+import { IssuePlan } from "@/components/issues/issue-plan";
 import { BackLink, IssuePageShell, LoadStateView } from "@/components/issues/issue-page-shell";
 import { IssueTextEditor } from "@/components/issues/issue-text-editor";
 import { IssueTimeline } from "@/components/issues/timeline/issue-timeline";
 import { IssueVerification } from "@/components/issues/verification/issue-verification";
 import { useRetrySafeSend } from "@/components/issues/verification/use-retry-safe-send";
 import { FormAlert } from "@/components/ui/form-alert";
+import { canGenerate, getAiSettings } from "@/lib/ai/api";
 import { useAuth } from "@/lib/auth/context";
 import type { OrganizationSummary } from "@/lib/organizations/api";
 import { canManageProjects } from "@/lib/organizations/organization-access";
@@ -62,9 +66,13 @@ interface Session {
   key: string;
   pending: "save" | "delete" | null;
   editingText: boolean;
+  /** Steps and acceptance criteria are being edited. */
+  editingPlan: boolean;
   confirmingDelete: boolean;
   /** Closed was chosen; the reason step is open. */
   closing: boolean;
+  /** "Close as a duplicate of #N" opened the close step with N filled in. */
+  duplicateOf: number | null;
   message: string | null;
   notice: string | null;
   fields: IssueFieldErrors | null;
@@ -76,8 +84,10 @@ const idle = (key: string): Session => ({
   key,
   pending: null,
   editingText: false,
+  editingPlan: false,
   confirmingDelete: false,
   closing: false,
+  duplicateOf: null,
   message: null,
   notice: null,
   fields: null,
@@ -111,6 +121,13 @@ function IssueDetailSection({
       : resolveLoadState(await getIssue(organization.id, projectSlug, number)),
   );
 
+  // Only the switch matters here; a failed read just hides the AI actions.
+  const aiSettings = useGuardedLoad(`${organization.id}|ai`, async () => {
+    const outcome = await getAiSettings(organization.id);
+    return outcome.status === "success" ? { kind: "ready" as const, data: outcome.data } : { kind: "unavailable" as const, message: "" };
+  });
+  // Bumped after a comment is posted outside the timeline, so it re-reads.
+  const [timelineVersion, setTimelineVersion] = useState(0);
   const [stored, setSession] = useState<Session | null>(null);
   // Event handlers must see the lock before React renders the disabled controls.
   const currentSession = useRef<Session | null>(null);
@@ -123,7 +140,7 @@ function IssueDetailSection({
     issueLoad.state.kind === "ready" ? `${organization.id}|${issueLoad.state.data.id}` : null,
     () => {
       const current = getSession();
-      if (current.pending || current.unconfirmed || current.editingText || current.closing || current.confirmingDelete) return false;
+      if (current.pending || current.unconfirmed || current.editingText || current.editingPlan || current.closing || current.confirmingDelete) return false;
       issueLoad.guard.start();
       return true;
     },
@@ -184,7 +201,7 @@ function IssueDetailSection({
 
     if (outcome.status === "success") {
       issueLoad.update(key, () => outcome.data);
-      change({ pending: null, editingText: false, closing: false });
+      change({ pending: null, editingText: false, editingPlan: false, closing: false, duplicateOf: null });
       return;
     }
 
@@ -297,6 +314,9 @@ function IssueDetailSection({
 
   const parentLocked = session.pending !== null || session.unconfirmed !== null;
   const locked = parentLocked || sender.state !== null;
+  const editing = session.editingText || session.editingPlan || session.closing || session.confirmingDelete;
+  const issueHref = (target: number) => `${listHref}/${target}`;
+  const aiReady = aiSettings.state.kind === "ready" && canGenerate(aiSettings.state.data);
 
   return (
     <div className="space-y-6">
@@ -348,7 +368,7 @@ function IssueDetailSection({
                 <button
                   type="button"
                   onClick={() => {
-                    if (canChangeIssue()) change({ editingText: true, confirmingDelete: false, closing: false, message: null });
+                    if (canChangeIssue()) change({ editingText: true, editingPlan: false, confirmingDelete: false, closing: false, message: null });
                   }}
                   disabled={locked}
                   className="ml-auto inline-flex h-9 items-center rounded-md border border-border-strong bg-surface-raised px-3 text-sm font-semibold text-foreground shadow-xs transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60"
@@ -356,9 +376,13 @@ function IssueDetailSection({
                   Edit
                 </button>
               </div>
-              <IssueClosedSummary issue={issue} />
+              <IssueClosedSummary issue={issue} issueHref={issueHref} />
+              <IssueDuplicates issue={issue} issueHref={issueHref} />
 
               <div className="mt-5 rounded-xl border border-border bg-surface-raised p-5 shadow-xs">
+                {issue.source === "WIDGET" ? (
+                  <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">The client’s words</p>
+                ) : null}
                 {issue.description ? (
                   <p className="text-sm leading-6 wrap-break-word whitespace-pre-wrap text-foreground">
                     {issue.description}
@@ -370,15 +394,46 @@ function IssueDetailSection({
             </div>
           )}
 
+          {!session.editingText ? (
+            <IssuePlan
+              key={`${issue.id}|${issue.updatedAt}`}
+              issue={issue}
+              editing={session.editingPlan}
+              pending={session.pending === "save"}
+              disabled={locked || editing}
+              fieldErrors={session.editingPlan ? session.fields : null}
+              onEdit={() => {
+                if (canChangeIssue()) change({ editingPlan: true, editingText: false, closing: false, confirmingDelete: false, message: null, fields: null });
+              }}
+              onCancel={() => change({ editingPlan: false, message: null, fields: null })}
+              onSave={(changes) => void save(changes)}
+            />
+          ) : null}
+
+          <WriteUpPanel
+            orgId={organization.id}
+            projectSlug={projectSlug}
+            issue={issue}
+            aiReady={aiReady}
+            meId={meId}
+            locked={locked || editing}
+            onApplied={() => void resync()}
+            onCommentPosted={() => setTimelineVersion((version) => version + 1)}
+            onLogin={() => router.replace("/login")}
+          />
+
           {session.closing ? (
             <CloseIssueCard
+              // A different "duplicate of" choice starts the step afresh.
+              key={session.duplicateOf ?? "none"}
               number={issue.number}
               from={issue.status}
+              duplicateOf={session.duplicateOf}
               pending={session.pending === "save"}
               message={session.message}
               serverErrors={session.fields}
               onConfirm={(input) => void save(input)}
-              onCancel={() => change({ closing: false, message: null, fields: null })}
+              onCancel={() => change({ closing: false, duplicateOf: null, message: null, fields: null })}
             />
           ) : null}
 
@@ -400,7 +455,7 @@ function IssueDetailSection({
             environments={project.environments}
             meId={meId}
             memberCount={members ? members.length : null}
-            locked={parentLocked || session.editingText || session.closing || session.confirmingDelete}
+            locked={parentLocked || editing}
             sender={sender}
             onCheckActor={async () => (await checkSignedInUser())?.id ?? null}
             onIssue={(next) => {
@@ -419,6 +474,7 @@ function IssueDetailSection({
           <IssueContext issue={issue} />
 
           <IssueTimeline
+            key={timelineVersion}
             orgId={organization.id}
             projectSlug={projectSlug}
             issue={issue}
@@ -450,7 +506,7 @@ function IssueDetailSection({
               <button
                 type="button"
                 onClick={() => {
-                  if (canChangeIssue()) change({ confirmingDelete: true, editingText: false, closing: false, message: null });
+                  if (canChangeIssue()) change({ confirmingDelete: true, editingText: false, editingPlan: false, closing: false, message: null });
                 }}
                 disabled={locked}
                 className="text-sm font-medium text-danger underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger disabled:cursor-not-allowed disabled:opacity-60"
@@ -461,22 +517,40 @@ function IssueDetailSection({
           ) : null}
         </div>
 
+        <div className="space-y-6">
         <IssueFieldsPanel
           issue={issue}
           assignees={members ? assigneeOptions(members) : null}
           environments={project.environments}
           environmentLocked={issue.attemptCount > 0}
-          disabled={locked || session.editingText || session.closing || session.confirmingDelete}
-          fieldErrors={session.editingText || session.closing ? null : session.fields}
+          disabled={locked || editing}
+          fieldErrors={session.editingText || session.editingPlan || session.closing ? null : session.fields}
           onSave={(changes) => {
             if (!canChangeIssue()) return;
             if (changes.status === "CLOSED") {
-              change({ closing: true, confirmingDelete: false, editingText: false, message: null, fields: null });
+              change({ closing: true, duplicateOf: null, confirmingDelete: false, editingText: false, editingPlan: false, message: null, fields: null });
             } else {
               void save(changes);
             }
           }}
         />
+
+        <SimilarIssues
+          orgId={organization.id}
+          projectSlug={projectSlug}
+          issue={issue}
+          issueHref={issueHref}
+          aiReady={aiReady}
+          meId={meId}
+          onCloseAsDuplicate={
+            issue.status !== "CLOSED" && !locked && !editing
+              ? (target) => {
+                  if (canChangeIssue()) change({ closing: true, duplicateOf: target, editingText: false, editingPlan: false, confirmingDelete: false, message: null, fields: null });
+                }
+              : null
+          }
+        />
+        </div>
       </div>
     </div>
   );
