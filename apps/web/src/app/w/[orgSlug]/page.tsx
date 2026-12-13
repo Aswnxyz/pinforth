@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { AppHeader } from "@/components/app/app-header";
+import { AiSettingsCard } from "@/components/ai/ai-settings-card";
 import { AwaitingApprovals } from "@/components/approvals/awaiting-approvals";
 import { MembersEntry } from "@/components/workspace/members-entry";
 import { WorkspaceEmptyState } from "@/components/workspace/workspace-empty-state";
@@ -142,6 +143,8 @@ function WorkspaceView() {
           <MembersEntry slug={organization.slug} />
 
           <AwaitingApprovals orgId={organization.id} orgSlug={organization.slug} />
+
+          <AiSettingsCard orgId={organization.id} isOwner={organization.role === "OWNER"} />
 
           <WorkspaceEmptyState />
         </div>

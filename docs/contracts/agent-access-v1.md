@@ -1,6 +1,6 @@
 # Pinforth API Contract: Coding-Agent Access over MCP (v1)
 
-**Status:** BE-6 backend implemented. Token management and timeline UI are pending.
+**Status:** Implemented: backend, token management on the project page and agent notes in the issue timeline.
 **Version:** 1.0.0
 **Base Path:** `/api/v1` (team routes), `/mcp` (agent endpoint)
 **Shared schemas:** `packages/shared/src/agent-access.ts`

@@ -47,13 +47,18 @@ export const CLOSE_NOTE_MAX = 5000;
 export interface CloseValues {
   reason: CloseReason | "";
   note: string;
+  /** "Duplicate of #": the issue number as typed, only used for DUPLICATE. */
+  duplicateOf?: string;
 }
 
-/** The PATCH that closes the issue, or what is missing. */
+export type CloseErrors = { closeReason?: string; closeNote?: string; duplicateOfNumber?: string };
+
+/** The PATCH that closes the issue, or what is missing. `self` is the issue's own number. */
 export function prepareClose(
   from: IssueStatus,
   values: CloseValues,
-): { input: UpdateIssueInput } | { errors: { closeReason?: string; closeNote?: string } } {
+  self?: number,
+): { input: UpdateIssueInput } | { errors: CloseErrors } {
   const note = values.note.trim();
   if (note.length > CLOSE_NOTE_MAX) {
     return { errors: { closeNote: `Keep the note under ${CLOSE_NOTE_MAX.toLocaleString()} characters.` } };
@@ -68,7 +73,21 @@ export function prepareClose(
   if (values.reason === "OTHER" && !note) {
     return { errors: { closeNote: "Add a short note explaining why." } };
   }
-  return { input: { status: "CLOSED", closeReason: values.reason, ...(note ? { closeNote: note } : {}) } };
+  const typed = values.reason === "DUPLICATE" ? (values.duplicateOf ?? "").trim().replace(/^#/, "") : "";
+  if (typed && (!/^\d{1,9}$/.test(typed) || Number(typed) < 1)) {
+    return { errors: { duplicateOfNumber: "Enter an issue number, like 12." } };
+  }
+  if (typed && Number(typed) === self) {
+    return { errors: { duplicateOfNumber: "An issue can’t be a duplicate of itself." } };
+  }
+  return {
+    input: {
+      status: "CLOSED",
+      closeReason: values.reason,
+      ...(note ? { closeNote: note } : {}),
+      ...(typed ? { duplicateOfNumber: Number(typed) } : {}),
+    },
+  };
 }
 
 /** "Closed as Duplicate", for a closed issue. */

@@ -103,6 +103,11 @@ export function issueReflects(issue: Issue, changes: UpdateIssueInput): boolean 
         return (issue.assignee?.id ?? null) === value;
       case "environmentId":
         return (issue.environment?.id ?? null) === value;
+      case "reproSteps":
+      case "acceptanceCriteria":
+        return JSON.stringify(issue[field] ?? []) === JSON.stringify(value);
+      case "duplicateOfNumber":
+        return (issue.duplicateOfNumber ?? null) === value;
       default:
         return issue[field as keyof Issue] === value;
     }

@@ -93,6 +93,13 @@ export interface Issue extends IssueSummary {
   closedBy: { id: string; name: string | null } | null;
   /** Files on the issue itself; verification evidence is on its attempt. Absent on older responses. */
   attachments?: Attachment[];
+  /** Team-only lists (ai-assist-v1 §6.4). Absent on older responses: read as empty. */
+  reproSteps?: string[];
+  acceptanceCriteria?: string[];
+  /** The issue this one was closed as a duplicate of (ai-assist-v1 §7.3). */
+  duplicateOfNumber?: number | null;
+  /** Issues closed as duplicates of this one, up to 20. */
+  duplicates?: { issues: { number: number; title: string }[]; hasMore: boolean };
 }
 
 export type { Attachment, PendingFix, VerifiedOn };
@@ -133,7 +140,10 @@ export type IssueField =
   | "assigneeId"
   | "environmentId"
   | "closeReason"
-  | "closeNote";
+  | "closeNote"
+  | "reproSteps"
+  | "acceptanceCriteria"
+  | "duplicateOfNumber";
 
 export type IssueFieldErrors = Partial<Record<IssueField, string>>;
 
@@ -161,6 +171,10 @@ export interface UpdateIssueInput {
   /** Only with `status: "CLOSED"`. */
   closeReason?: CloseReason;
   closeNote?: string | null;
+  reproSteps?: string[];
+  acceptanceCriteria?: string[];
+  /** Only when closing as a duplicate. */
+  duplicateOfNumber?: number;
 }
 
 export interface IssueRemoval {
@@ -199,6 +213,9 @@ const ISSUE_FIELDS: readonly IssueField[] = [
   "environmentId",
   "closeReason",
   "closeNote",
+  "reproSteps",
+  "acceptanceCriteria",
+  "duplicateOfNumber",
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -314,7 +331,22 @@ export function isIssue(value: unknown): value is Issue {
     (value.closedBy === null || isActor(value.closedBy)) &&
     (value.attachments === undefined ||
       (Array.isArray(value.attachments) &&
-        value.attachments.every((file) => attachmentSchema.safeParse(file).success)))
+        value.attachments.every((file) => attachmentSchema.safeParse(file).success))) &&
+    (value.reproSteps === undefined || isStringList(value.reproSteps)) &&
+    (value.acceptanceCriteria === undefined || isStringList(value.acceptanceCriteria)) &&
+    (value.duplicateOfNumber === undefined || value.duplicateOfNumber === null || Number.isInteger(value.duplicateOfNumber)) &&
+    (value.duplicates === undefined || isDuplicates(value.duplicates))
+  );
+}
+
+const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString);
+
+function isDuplicates(value: unknown): value is NonNullable<Issue["duplicates"]> {
+  return (
+    isRecord(value) &&
+    typeof value.hasMore === "boolean" &&
+    Array.isArray(value.issues) &&
+    value.issues.every((item) => isRecord(item) && Number.isInteger(item.number) && isString(item.title))
   );
 }
 
@@ -363,8 +395,10 @@ function fieldErrorsFrom(details: unknown): IssueFieldErrors | undefined {
     if (!isRecord(detail) || !isString(detail.path) || !isString(detail.message)) {
       continue;
     }
-    if ((ISSUE_FIELDS as readonly string[]).includes(detail.path)) {
-      fields[detail.path as IssueField] ??= detail.message;
+    // A list item's error ("reproSteps.2") belongs to its list.
+    const field = detail.path.split(".")[0];
+    if ((ISSUE_FIELDS as readonly string[]).includes(field)) {
+      fields[field as IssueField] ??= detail.message;
     }
   }
 

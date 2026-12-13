@@ -12,7 +12,7 @@ import {
   UNCONFIRMED_EDIT_MESSAGE,
   validateCommentBody,
 } from "@/lib/issues/timeline";
-import { ClientBadge, CommentTextarea, InternalBadge, buttonClass } from "./timeline-ui";
+import { AgentBadge, ClientBadge, CommentTextarea, InternalBadge, buttonClass } from "./timeline-ui";
 
 type Mode = "view" | "editing" | "deleting";
 
@@ -104,6 +104,7 @@ export function CommentCard({
         <time dateTime={comment.createdAt}>{formatTimelineTime(comment.createdAt)}</time>
         {comment.editedAt ? <span title={formatTimelineTime(comment.editedAt)}>· edited</span> : null}
         {comment.guest ? <ClientBadge /> : null}
+        {comment.agent ? <AgentBadge /> : null}
         {internal ? <InternalBadge /> : null}
         {mode === "view" && (canEdit || canDelete) ? (
           <span className="ml-auto flex gap-3">

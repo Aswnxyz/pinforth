@@ -14,7 +14,6 @@ export const buttonClass = {
   dangerLink: `text-xs font-medium text-danger underline-offset-4 hover:underline ${focus} focus-visible:outline-danger`,
 };
 
-/** Marks a note the client never sees. */
 /** Marks a reply the client sent from the review widget; it is shown to them too. */
 export function ClientBadge() {
   return (
@@ -24,6 +23,16 @@ export function ClientBadge() {
   );
 }
 
+/** Marks a note a developer's coding agent wrote through its project token. */
+export function AgentBadge() {
+  return (
+    <span className="inline-flex items-center rounded-full border border-border-strong px-2 py-0.5 text-xs font-medium text-muted-foreground">
+      Coding agent
+    </span>
+  );
+}
+
+/** Marks a note the client never sees. */
 export function InternalBadge() {
   return (
     <span className="inline-flex items-center gap-1 rounded-full border border-status-qa-pending/40 px-2 py-0.5 text-xs font-medium text-status-qa-pending-foreground">

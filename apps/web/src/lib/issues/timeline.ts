@@ -74,8 +74,10 @@ export function actorName(actor: { name: string | null } | null): string {
 }
 
 /** Client replies carry the reviewer recorded on their link instead of a member. */
-export function commentAuthorName(comment: Pick<IssueComment, "author" | "guest">): string {
+export function commentAuthorName(comment: Pick<IssueComment, "author" | "guest"> & { agent?: IssueComment["agent"] }): string {
   if (comment.guest) return comment.guest.name?.trim() || comment.guest.email?.trim() || "Client reviewer";
+  // Agent notes are named after the token that wrote them.
+  if (comment.agent) return comment.agent.name.trim() || "A coding agent";
   return actorName(comment.author);
 }
 
@@ -150,6 +152,12 @@ export function describeActivity(entry: ActivityEntry): string {
       return `added ${fileIn(newValue)}`;
     case "ATTACHMENT_REMOVED":
       return `removed ${fileIn(newValue)}`;
+    case "REPRO_STEPS_CHANGED":
+      return "updated the steps to reproduce";
+    case "ACCEPTANCE_CRITERIA_CHANGED":
+      return "updated the acceptance criteria";
+    case "AI_SUGGESTION_APPLIED":
+      return "applied parts of an AI suggestion";
     default:
       return "updated this issue";
   }

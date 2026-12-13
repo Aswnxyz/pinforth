@@ -1,10 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { FormAlert } from "@/components/ui/form-alert";
 import type { Issue, IssueStatus, UpdateIssueInput } from "@/lib/issues/api";
 import { CLOSE_REASON_LABELS, formatIssueDate, issueReference } from "@/lib/issues/labels";
-import { closedAs, prepareClose, UNVERIFIED_CLOSE_REASONS, type CloseValues } from "@/lib/issues/lifecycle";
+import { closedAs, prepareClose, UNVERIFIED_CLOSE_REASONS, type CloseErrors, type CloseValues } from "@/lib/issues/lifecycle";
 
 const HINTS: Record<(typeof UNVERIFIED_CLOSE_REASONS)[number], string> = {
   WONT_FIX: "We decided not to change this.",
@@ -27,6 +28,7 @@ export function CloseIssueCard({
   pending,
   message,
   serverErrors,
+  duplicateOf = null,
   onConfirm,
   onCancel,
 }: {
@@ -34,14 +36,20 @@ export function CloseIssueCard({
   from: IssueStatus;
   pending: boolean;
   message: string | null;
-  serverErrors: { closeReason?: string; closeNote?: string } | null;
+  serverErrors: CloseErrors | null;
+  /** Opens with Duplicate chosen and this issue filled in. */
+  duplicateOf?: number | null;
   onConfirm: (input: UpdateIssueInput) => void;
   onCancel: () => void;
 }) {
   const id = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const [values, setValues] = useState<CloseValues>({ reason: "", note: "" });
-  const [errors, setErrors] = useState<{ closeReason?: string; closeNote?: string }>({});
+  const [values, setValues] = useState<CloseValues>(
+    duplicateOf && from !== "VERIFIED"
+      ? { reason: "DUPLICATE", note: "", duplicateOf: String(duplicateOf) }
+      : { reason: "", note: "", duplicateOf: "" },
+  );
+  const [errors, setErrors] = useState<CloseErrors>({});
   const verified = from === "VERIFIED";
   const shown = { ...serverErrors, ...errors };
 
@@ -56,7 +64,7 @@ export function CloseIssueCard({
   }, []);
 
   function submit() {
-    const result = prepareClose(from, values);
+    const result = prepareClose(from, values, number);
     if ("errors" in result) return setErrors(result.errors);
     setErrors({});
     onConfirm(result.input);
@@ -108,6 +116,28 @@ export function CloseIssueCard({
         </fieldset>
       )}
 
+      {!verified && values.reason === "DUPLICATE" ? (
+        <div>
+          <label htmlFor={`${id}-duplicate`} className="text-sm font-medium text-foreground">
+            Duplicate of <span className="font-normal text-muted-foreground">(optional issue number)</span>
+          </label>
+          <input
+            id={`${id}-duplicate`}
+            inputMode="numeric"
+            placeholder="#12"
+            value={values.duplicateOf ?? ""}
+            disabled={pending}
+            aria-invalid={shown.duplicateOfNumber ? true : undefined}
+            aria-describedby={shown.duplicateOfNumber ? `${id}-duplicate-error` : undefined}
+            onChange={(event) => edit({ duplicateOf: event.target.value })}
+            className="mt-1 block w-40 rounded-md border border-border-strong bg-surface px-3 py-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
+          />
+          {shown.duplicateOfNumber ? (
+            <p id={`${id}-duplicate-error`} className="mt-1 text-sm text-danger">{shown.duplicateOfNumber}</p>
+          ) : null}
+        </div>
+      ) : null}
+
       <div>
         <label htmlFor={`${id}-note`} className="text-sm font-medium text-foreground">
           Note {values.reason === "OTHER" ? null : <span className="font-normal text-muted-foreground">(optional)</span>}
@@ -144,9 +174,10 @@ export function CloseIssueCard({
 }
 
 /** "Closed as Duplicate by Priya on 12 Nov 2026", with the note when there is one. */
-export function IssueClosedSummary({ issue }: { issue: Issue }) {
+export function IssueClosedSummary({ issue, issueHref }: { issue: Issue; issueHref?: (number: number) => string }) {
   const as = closedAs(issue);
   if (!as) return null;
+  const original = issue.duplicateOfNumber ?? null;
   const by = issue.closedBy?.name?.trim();
   return (
     <div className="mt-3 rounded-md border border-border bg-surface-muted px-3 py-2 text-sm text-muted-foreground">
@@ -154,10 +185,36 @@ export function IssueClosedSummary({ issue }: { issue: Issue }) {
         {as}
         {by ? ` by ${by}` : ""}
         {issue.closedAt ? ` on ${formatIssueDate(issue.closedAt)}` : ""}.
+        {original !== null ? (
+          <>
+            {" "}Duplicate of{" "}
+            {issueHref ? <Link href={issueHref(original)} className="font-medium text-accent underline-offset-4 hover:underline">{issueReference(original)}</Link> : issueReference(original)}.
+          </>
+        ) : null}
       </p>
       {issue.closeNote ? (
         <p className="mt-1 wrap-break-word whitespace-pre-wrap text-foreground">{issue.closeNote}</p>
       ) : null}
+    </div>
+  );
+}
+
+/** Issues closed as duplicates of this one. */
+export function IssueDuplicates({ issue, issueHref }: { issue: Issue; issueHref: (number: number) => string }) {
+  const list = issue.duplicates?.issues ?? [];
+  if (list.length === 0) return null;
+  return (
+    <div className="mt-3 rounded-md border border-border px-3 py-2 text-sm text-muted-foreground">
+      <p>Closed as duplicates of this issue:</p>
+      <ul className="mt-1 space-y-0.5">
+        {list.map((item) => (
+          <li key={item.number} className="wrap-break-word">
+            <Link href={issueHref(item.number)} className="font-medium text-accent underline-offset-4 hover:underline">{issueReference(item.number)}</Link>{" "}
+            <span className="text-foreground">{item.title}</span>
+          </li>
+        ))}
+      </ul>
+      {issue.duplicates?.hasMore ? <p className="mt-1 text-xs">and more.</p> : null}
     </div>
   );
 }
