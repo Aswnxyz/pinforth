@@ -412,6 +412,55 @@ function requireUnexpired(request, now = new Date()) {
   }
 }
 
+// The PDF uses the frozen client copy and explicitly selected decision fields.
+const signoffSelect = {
+  id: true,
+  status: true,
+  createdAt: true,
+  snapshot: true,
+  project: { select: { slug: true, organization: { select: { name: true } } } },
+  deployment: { select: { commitSha: true } },
+  approvers: {
+    orderBy: { position: "asc" },
+    select: {
+      name: true,
+      email: true,
+      decision: {
+        select: {
+          ...decisionSummarySelect,
+          ...attributionSelect,
+          note: true,
+          requestStatusAfterDecision: true,
+          _count: { select: { evidence: true } },
+        },
+      },
+    },
+  },
+};
+
+export async function getTeamSignoff(projectId, id) {
+  return prisma.$transaction(async (tx) => {
+    const row = await tx.approvalRequest.findUnique({ where: { id, projectId }, select: signoffSelect });
+    if (!row) throw requestNotFound();
+    return row;
+  }, { isolationLevel: "RepeatableRead" });
+}
+
+export async function getPublicSignoff({ id, tokenHash }) {
+  return prisma.$transaction(async (tx) => {
+    const approver = await tx.approvalApprover.findUnique({
+      where: { id, tokenHash },
+      select: { expiresAt: true, approvalRequest: { select: signoffSelect } },
+    });
+    requireUnexpired(approver);
+    const request = approver.approvalRequest;
+    if (request.status !== "APPROVED" && request.status !== "CHANGES_REQUESTED") {
+      throw new AppError(409, "APPROVAL_NOT_DECIDED", "The approval request has not reached a final decision");
+    }
+    return request;
+  }, { isolationLevel: "RepeatableRead" });
+}
+
 const toReceipt = (row) => ({
   decision: row.decision, note: row.note, confirmedName: row.confirmedName, createdAt: row.createdAt.toISOString(),
   ...onBehalfAttribution(row),
