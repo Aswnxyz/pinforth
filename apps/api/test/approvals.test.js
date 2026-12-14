@@ -99,7 +99,7 @@ it("requires both blocker acknowledgement fields and freezes an explicit client 
   expect(new URL(response.body.data.link).pathname).toBe("/approve");
   expect(new Date(approval.expiresAt).getTime() - new Date(approval.createdAt).getTime()).toBe(7 * 24 * 3600 * 1000);
   expect(approval.snapshot).toEqual({
-    version: 1,
+    version: 2,
     projectName: "Client Website",
     environmentName: "Staging",
     deployment: { label: "v1", url: "https://staging.example.com/path", recordedAt: "2026-11-29T10:30:00.000Z" },
@@ -108,6 +108,7 @@ it("requires both blocker acknowledgement fields and freezes an explicit client 
       { number: 3, title: "Visible title", state: "OPEN" },
       { number: 4, title: "Removed later", state: "CLOSED" },
     ],
+    checklist: [],
     hasBlockers: true,
     createdAt: approval.createdAt,
   });

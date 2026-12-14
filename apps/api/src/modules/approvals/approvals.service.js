@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  anyFrozenApprovalSnapshotSchema,
   approvalClientStates,
   approvalDestinationUrl,
-  frozenApprovalSnapshotSchema,
+  frozenApprovalSnapshotV2Schema,
   publicApprovalDecisionSchema,
   readinessGroups,
 } from "@pinforth/shared";
@@ -77,7 +78,7 @@ function toDetail(row) {
     blockersAcknowledged: row.blockersAcknowledged,
     blockerNote: row.blockerNote,
     hiddenIssueIds: row.hiddenIssueIds,
-    snapshot: frozenApprovalSnapshotSchema.parse(row.snapshot.client),
+    snapshot: anyFrozenApprovalSnapshotSchema.parse(row.snapshot.client),
     createdById: row.createdById,
     withdrawnAt: row.withdrawnAt?.toISOString() ?? null,
     withdrawnById: row.withdrawnById,
@@ -177,7 +178,7 @@ export async function createApprovalRequest({ id: projectId, organizationId }, a
     }
 
     await lockEnvironment(tx, projectId, input.environmentId);
-    const { issues, readiness } = await evaluateReadiness(tx, projectId, input.environmentId, input.deploymentId);
+    const { issues, checklistBaseline, readiness } = await evaluateReadiness(tx, projectId, input.environmentId, input.deploymentId);
     if (supersedeRequestId) {
       await lockRequest(tx, supersedeRequestId, projectId);
       const replaced = await tx.approvalRequest.findUniqueOrThrow({
@@ -193,7 +194,7 @@ export async function createApprovalRequest({ id: projectId, organizationId }, a
       throw new AppError(409, "APPROVAL_ALREADY_OPEN", "An open approval request already exists for this environment");
     }
 
-    if (readiness.totalBlockingIssues > 0 && (!input.blockersAcknowledged || !input.blockerNote)) {
+    if (readiness.totalBlockers > 0 && (!input.blockersAcknowledged || !input.blockerNote)) {
       throw new AppError(409, "APPROVAL_BLOCKERS_UNACKNOWLEDGED", "Acknowledge the blockers and add an internal note");
     }
 
@@ -206,8 +207,8 @@ export async function createApprovalRequest({ id: projectId, organizationId }, a
     const { name: projectName } = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { name: true } });
     const { environment, deployment } = readiness;
     const now = new Date();
-    const client = frozenApprovalSnapshotSchema.parse({
-      version: 1,
+    const client = frozenApprovalSnapshotV2Schema.parse({
+      version: 2,
       projectName,
       environmentName: environment.name,
       deployment: {
@@ -219,7 +220,10 @@ export async function createApprovalRequest({ id: projectId, organizationId }, a
       issues: readinessGroups.flatMap((group) => readiness.groups[group]
         .filter((issue) => !hidden.has(issue.id))
         .map(({ number, title }) => ({ number, title, state: approvalClientStates[group] }))),
-      hasBlockers: readiness.totalBlockingIssues > 0,
+      checklist: readiness.checklist.entries
+        .filter(({ item }) => item.visibleToClient)
+        .map(({ item, checked }) => ({ title: item.title, done: checked })),
+      hasBlockers: readiness.totalBlockers > 0,
       createdAt: now.toISOString(),
     });
     const id = randomUUID();
@@ -234,7 +238,7 @@ export async function createApprovalRequest({ id: projectId, organizationId }, a
     const created = await tx.approvalRequest.create({
       data: {
         ...fields, id, projectId, createPayloadHash, createdById: actorId,
-        snapshot: { version: 1, client, baseline: issues },
+        snapshot: { version: 2, client, baseline: issues, checklistBaseline },
         tokenHash, expiresAt, createdAt: now,
       },
       select: detailSelect,
@@ -269,7 +273,7 @@ export async function getApprovalRequest(projectId, id) {
     const row = await tx.approvalRequest.findFirst({ where: { id, projectId }, select: detailSelect });
     if (!row) throw requestNotFound();
 
-    const { issues, readiness } = await evaluateReadiness(tx, projectId, row.environment.id, row.deployment.id);
+    const { issues, checklistBaseline, readiness } = await evaluateReadiness(tx, projectId, row.environment.id, row.deployment.id);
     const original = row.snapshot.baseline;
     const beforeById = new Map(original.map((issue) => [issue.id, issue]));
     const currentById = new Map(issues.map((issue) => [issue.id, issue]));
@@ -288,6 +292,10 @@ export async function getApprovalRequest(projectId, id) {
         removedIssues: original.filter((issue) => !currentById.has(issue.id)),
         latestDeployment: readiness.latestDeployment,
         hasNewerDeployment: readiness.hasNewerDeployment,
+        checklistChanged: !isDeepStrictEqual(
+          row.snapshot.checklistBaseline ?? { deploymentId: row.deployment.id, entries: [] },
+          checklistBaseline,
+        ),
       },
     };
   }, { isolationLevel: "RepeatableRead" });
@@ -362,7 +370,7 @@ export async function getPublicApproval(id, tokenHash) {
     return {
       status: request.status,
       expiresAt: request.expiresAt.toISOString(),
-      snapshot: frozenApprovalSnapshotSchema.parse(request.snapshot.client),
+      snapshot: anyFrozenApprovalSnapshotSchema.parse(request.snapshot.client),
       decision: request.decision ? toReceipt(request.decision) : null,
     };
   }, { isolationLevel: "RepeatableRead" });

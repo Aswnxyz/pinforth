@@ -1,6 +1,7 @@
 import { readinessGroups } from "@pinforth/shared";
 import { AppError, notFound } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
+import { evaluateChecklist } from "../checklists/checklists.service.js";
 
 export const environmentSummarySelect = { id: true, name: true, slug: true, url: true };
 export const deploymentSummarySelect = { id: true, environmentId: true, label: true, url: true, createdAt: true };
@@ -62,8 +63,10 @@ export async function evaluateReadiness(tx, projectId, environmentId, deployment
     return issue;
   });
 
+  const { checklist, baseline: checklistBaseline } = await evaluateChecklist(tx, projectId, deployment.id);
   return {
     issues,
+    checklistBaseline,
     readiness: {
       environment,
       deployment: toDeploymentSummary(deployment),
@@ -73,6 +76,8 @@ export async function evaluateReadiness(tx, projectId, environmentId, deployment
       counts: Object.fromEntries(readinessGroups.map((group) => [group, groups[group].length])),
       unscopedIssues,
       totalBlockingIssues: blockingIssues.length,
+      checklist,
+      totalBlockers: blockingIssues.length + checklist.missingRequired,
       blockingIssues,
       calculatedAt: new Date().toISOString(),
     },
