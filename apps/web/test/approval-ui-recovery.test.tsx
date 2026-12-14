@@ -17,6 +17,7 @@ vi.mock("@/lib/approvals/public-api", async () => {
 });
 vi.mock("next/link", () => ({ default: ({ href, children, ...props }: { href: string; children: React.ReactNode }) => createElement("a", { href, ...props }, children) }));
 
+import { ApproveContent } from "@/app/approve/approve-content";
 import { ApprovalLinkOnce } from "@/components/approvals/approval-link-once";
 import { ClientSnapshot } from "@/components/approvals/client-snapshot";
 import { ReadinessPanel } from "@/components/approvals/readiness-panel";
@@ -202,6 +203,87 @@ describe("blocker acknowledgement with either readiness version", () => {
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0][1].body).toEqual(expect.stringContaining('"blockersAcknowledged":false'));
     expect(send.mock.calls[0][1].body).toEqual(expect.stringContaining('"blockerNote":null'));
+  });
+});
+
+describe("public approval request status", () => {
+  const token = `pf_ap_${"a".repeat(43)}`;
+  const ownApproval = {
+    decision: "APPROVED", confirmedName: "Your name", createdAt: "2026-11-30T07:15:00.000Z", note: "Your approval note",
+  } as const;
+  const otherApprover = {
+    name: "Other approver", isYou: false, decision: "CHANGES_REQUESTED", onBehalf: false,
+    note: "PRIVATE-PEER-NOTE", createdAt: "PRIVATE-PEER-TIME", email: "PRIVATE-PEER-EMAIL",
+  } as const;
+  const expiresAt = "2026-12-07T07:00:00.000Z";
+  function reply(status: "OPEN" | "APPROVED" | "CHANGES_REQUESTED", decision: typeof ownApproval | null) {
+    const approvers = [
+      { name: "Your name", isYou: true, decision: decision?.decision ?? null, onBehalf: false },
+      { ...otherApprover, decision: status === "OPEN" ? null : status },
+    ];
+    return Response.json({ data: { status, decision, expiresAt, snapshot: finalSnapshot, approvers } });
+  }
+
+  async function open() {
+    vi.spyOn(window.location, "hash", "get").mockReturnValue(`#token=${token}`);
+    vi.spyOn(window.history, "replaceState").mockImplementation(() => {});
+    await act(async () => { root?.render(createElement(ApproveContent)); });
+  }
+
+  it("shows a recorded approval while waiting for other approvers", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => reply("OPEN", ownApproval)));
+    await open();
+    expect(container.textContent).toContain("Your approval is recorded; awaiting other approvers");
+    expect(container.textContent).toContain("Your approval note");
+    expect(container.querySelector("#decision-heading")).toBeNull();
+  });
+
+  it("keeps the decision controls available for an open request with no receipt", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => reply("OPEN", null)));
+    await open();
+    expect(container.textContent).toContain("Review and approve");
+    expect(container.querySelector("#decision-heading")).not.toBeNull();
+    expect(button("Approve v2")).toBeDefined();
+  });
+
+  it.each([ownApproval, null])("shows a closed changes request and only the viewer's own receipt", async (decision) => {
+    vi.stubGlobal("fetch", vi.fn(async () => reply("CHANGES_REQUESTED", decision)));
+    await open();
+    expect(container.textContent).toContain("Another approver requested changes. This request is closed");
+    expect(container.querySelector("#decision-heading")).toBeNull();
+    if (decision) expect(container.textContent).toContain("Your approval note");
+    else expect(container.textContent).not.toContain("Your approval note");
+    expect(container.textContent).not.toMatch(/PRIVATE-PEER-|Other approver/);
+  });
+
+  it("checks the overall status after a successful individual approval", async () => {
+    const fetchApproval = vi.fn()
+      .mockImplementationOnce(async () => reply("OPEN", null))
+      .mockImplementationOnce(async () => reply("OPEN", ownApproval));
+    vi.stubGlobal("fetch", fetchApproval);
+    mocks.record.mockResolvedValue({ status: "success", outcome: "APPROVED", decision: ownApproval });
+    await open();
+    await click("Approve v2");
+    await act(() => {
+      fill("confirmedName", "Your name");
+      fill("confirmedEmail", "client@example.com");
+    });
+    await act(() => submit());
+
+    expect(mocks.record).toHaveBeenCalledOnce();
+    expect(fetchApproval).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Your approval is recorded; awaiting other approvers");
+    expect(container.querySelector("#decision-heading")).toBeNull();
+  });
+
+  it("keeps the original receipt view for an approved single-approver link", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      data: { status: "APPROVED", decision: ownApproval, expiresAt, snapshot: finalSnapshot },
+    })));
+    await open();
+    expect(container.querySelector("h1")?.textContent).toBe("You approved v2");
+    expect(container.textContent).toContain("Your approval note");
+    expect(container.textContent).not.toMatch(/awaiting other approvers|Another approver requested changes/);
   });
 });
 
