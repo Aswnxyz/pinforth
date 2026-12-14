@@ -37,6 +37,19 @@ describe("the link", () => {
 });
 
 describe("reading the request", () => {
+  it.each([
+    snapshot,
+    { ...snapshot, version: 2, checklist: [{ title: "Check checkout", done: true }] },
+  ])("reads both open and decided client links with snapshot version $version", async (candidate) => {
+    const data = { status: "OPEN", expiresAt: "2026-12-07T07:00:00.000Z", snapshot: candidate, decision: null };
+    stubFetch({ success: true, data });
+    expect(await getCurrentApproval(TOKEN)).toEqual({ status: "success", data });
+
+    const decided = { ...data, status: receipt.decision, decision: receipt };
+    stubFetch({ success: true, data: decided });
+    expect(await getCurrentApproval(TOKEN)).toEqual({ status: "success", data: decided });
+  });
+
   it("sends the token as a Bearer header without cookies", async () => {
     const calls = stubFetch({ success: true, data: { status: "OPEN", expiresAt: "2026-12-07T07:00:00.000Z", snapshot, decision: null } });
     expect(await getCurrentApproval(TOKEN)).toMatchObject({ status: "success", data: { status: "OPEN" } });

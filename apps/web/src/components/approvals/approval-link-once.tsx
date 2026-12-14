@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import type { ApprovalLinkEmailStatus, FrozenApprovalSnapshot } from "@pinforth/shared";
+import type { ApprovalLinkEmailStatus, AnyFrozenApprovalSnapshot } from "@pinforth/shared";
 import type { ApprovalRequestDetail } from "@/lib/approvals/api";
 import { formatDateTime, linkEmailNotice, REQUEST_STATUS_LABELS } from "@/lib/approvals/approval-values";
 import { LinkEmailNotice } from "./link-email-notice";
@@ -23,7 +23,7 @@ export function ApprovalLinkOnce({
   link: string | null;
   /** Result of the optional email to the approver, sent when the request was created. */
   linkEmail?: ApprovalLinkEmailStatus | null;
-  provisionalSnapshot: FrozenApprovalSnapshot | null;
+  provisionalSnapshot: AnyFrozenApprovalSnapshot | null;
   requestHref: string;
   onDone?: () => void;
 }) {
@@ -90,7 +90,10 @@ export function ApprovalLinkOnce({
             onChange={(event) => setReviewed(event.currentTarget.checked)}
             className="mt-1 accent-accent"
           />
-          <span>I reviewed the final deployment, visible issues, client message and blocker warning, and approve sharing this snapshot.</span>
+          <span>
+            I reviewed the final deployment, visible issues{request.snapshot.version === 2 ? ", release checklist" : ""},
+            {" "}client message and blocker warning, and approve sharing this snapshot.
+          </span>
         </label>
       ) : null}
 
@@ -108,12 +111,15 @@ export function ApprovalLinkOnce({
   );
 }
 
-function changedSnapshotFields(before: FrozenApprovalSnapshot, after: FrozenApprovalSnapshot): string[] {
+function changedSnapshotFields(before: AnyFrozenApprovalSnapshot, after: AnyFrozenApprovalSnapshot): string[] {
   const changed: string[] = [];
   if (JSON.stringify(before.deployment) !== JSON.stringify(after.deployment)) changed.push("deployment");
   if (before.message !== after.message) changed.push("client message");
   if (before.hasBlockers !== after.hasBlockers) changed.push("blocker warning");
   if (JSON.stringify(before.issues) !== JSON.stringify(after.issues)) changed.push("visible issue list");
+  const beforeChecklist = before.version === 2 ? before.checklist : undefined;
+  const afterChecklist = after.version === 2 ? after.checklist : undefined;
+  if (JSON.stringify(beforeChecklist) !== JSON.stringify(afterChecklist)) changed.push("release checklist");
   if (before.projectName !== after.projectName || before.environmentName !== after.environmentName) changed.push("project or environment name");
   return changed;
 }

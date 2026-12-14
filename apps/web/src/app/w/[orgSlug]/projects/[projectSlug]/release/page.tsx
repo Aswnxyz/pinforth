@@ -14,7 +14,7 @@ import { useEnvironmentDeployments } from "@/components/issues/verification/use-
 import { FormAlert } from "@/components/ui/form-alert";
 import { SelectField } from "@/components/ui/select-field";
 import type { ApprovalRequestDetail } from "@/lib/approvals/api";
-import type { ApprovalLinkEmailStatus, FrozenApprovalSnapshot } from "@pinforth/shared";
+import type { ApprovalLinkEmailStatus, AnyFrozenApprovalSnapshot } from "@pinforth/shared";
 import { useAuth } from "@/lib/auth/context";
 import { formatDeploymentTime } from "@/lib/deployments/deployment-values";
 import { loadIssueWorkspace } from "@/lib/issues/issue-loading";
@@ -88,7 +88,7 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
     request: ApprovalRequestDetail;
     link: string | null;
     linkEmail: ApprovalLinkEmailStatus | null;
-    provisionalSnapshot: FrozenApprovalSnapshot | null;
+    provisionalSnapshot: AnyFrozenApprovalSnapshot | null;
   }>("view");
   const [notice, setNotice] = useState<string | null>(null);
 
