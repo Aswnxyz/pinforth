@@ -37,19 +37,28 @@ export const notificationHandlers = {
     loadSubjects: rows => loadByOrganization(rows, (id, organizationId) => prisma.approvalDecision.findMany({
       where: { id, approvalRequest: { project: { organizationId } } },
       select: {
-        id: true, decision: true, confirmedName: true, note: true, createdAt: true,
+        id: true, decision: true, confirmedName: true, note: true, createdAt: true, requestStatusAfterDecision: true,
         approvalRequest: {
-          select: { id: true, deployment: { select: { label: true } }, project: { select: projectSelect } },
+          select: {
+            id: true, deployment: { select: { label: true } }, project: { select: projectSelect },
+            _count: { select: { approvers: true } },
+          },
         },
       },
     })),
     render({ entries: [{ subject }] }) {
-      const { id, deployment, project } = subject.approvalRequest;
+      const { id, deployment, project, _count } = subject.approvalRequest;
       const decision = subject.decision === "APPROVED" ? "approved" : "changes requested";
+      const requestOutcome = _count.approvers > 1 ? {
+        OPEN: "The request is awaiting other approvers.",
+        APPROVED: `All approvers approved ${deployment.label}.`,
+        CHANGES_REQUESTED: `${subject.confirmedName} requested changes. The request is closed.`,
+      }[subject.requestStatusAfterDecision] : null;
       return {
         subject: teamSubject(`${project.name}: ${deployment.label} ${decision}`),
         paragraphs: [
           teamText(`${subject.confirmedName} marked ${deployment.label} as "${decision}" on ${formatEmailDate(subject.createdAt)}.`),
+          ...(requestOutcome ? [teamText(requestOutcome)] : []),
           ...(subject.note ? [teamExcerpt(subject.note, 500)] : []),
         ],
         action: { label: "View release decision", url: dashboardLink(`${projectPath(project)}/release/requests/${id}`) },

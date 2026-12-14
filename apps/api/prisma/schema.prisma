@@ -180,6 +180,7 @@ model User {
   approvalsWithdrawn  ApprovalRequest[]    @relation("ApprovalWithdrawer")
   approvalsSuperseded ApprovalRequest[]    @relation("ApprovalSuperseder")
   approvalRotations   ApprovalLinkRotation[]
+  recordedApprovalDecisions ApprovalDecision[] @relation("ApprovalDecisionRecorder")
   checklistItemsCreated ChecklistItem[]
   checklistChecksCreated ChecklistCheck[] @relation("ChecklistChecker")
   checklistChecksUnchecked ChecklistCheck[] @relation("ChecklistUnchecker")
@@ -777,6 +778,18 @@ model Verification {
   @@index([verifiedById])
 }
 
+enum ApprovalDecisionSource {
+  APPROVER_LINK
+  TEAM_ON_BEHALF
+}
+
+enum ApprovalDecisionMethod {
+  EMAIL
+  CALL
+  MEETING
+  OTHER
+}
+
 model ApprovalRequest {
   id                    String                @id @default(uuid()) @db.Uuid
   projectId             String                @db.Uuid
@@ -788,9 +801,9 @@ model ApprovalRequest {
   blockerNote           String?               @db.VarChar(5000)
   snapshot              Json                  @db.JsonB
   hiddenIssueIds        String[]              @default([]) @db.Uuid
-  approverName          String                @db.VarChar(160)
-  approverEmail         String                @db.VarChar(320)
-  tokenHash             String                @unique @db.Char(64)
+  approverName          String?               @db.VarChar(160)
+  approverEmail         String?               @db.VarChar(320)
+  tokenHash             String?               @unique @db.Char(64)
   expiresAt             DateTime              @db.Timestamptz(3)
   createdById           String?               @db.Uuid
   createdAt             DateTime              @default(now()) @db.Timestamptz(3)
@@ -801,6 +814,7 @@ model ApprovalRequest {
   supersededAt          DateTime?             @db.Timestamptz(3)
   clientMutationId      String                @db.VarChar(128)
   createPayloadHash     String                @db.Char(64)
+  legacyCreatePayloadHash String?              @db.Char(64)
 
   project             Project                @relation(fields: [projectId], references: [id], onDelete: Restrict)
   environment         Environment            @relation(fields: [environmentId, projectId], references: [id, projectId], onDelete: Restrict)
@@ -810,7 +824,8 @@ model ApprovalRequest {
   supersededBy        User?                  @relation("ApprovalSuperseder", fields: [supersededById], references: [id], onDelete: SetNull)
   supersededByRequest ApprovalRequest?       @relation("ApprovalReplacement", fields: [supersededByRequestId], references: [id], onDelete: Restrict)
   supersedesRequest   ApprovalRequest?       @relation("ApprovalReplacement")
-  decision            ApprovalDecision?
+  approvers           ApprovalApprover[]
+  decisions           ApprovalDecision[]
   linkRotations       ApprovalLinkRotation[]
   linkEmailAttempts   ApprovalLinkEmailAttempt[]
 
@@ -822,9 +837,34 @@ model ApprovalRequest {
   @@index([deploymentId])
 }
 
+model ApprovalApprover {
+  id                String   @id @default(uuid()) @db.Uuid
+  approvalRequestId String   @db.Uuid
+  position          Int
+  name              String   @db.VarChar(160)
+  email             String   @db.VarChar(320)
+  tokenHash         String   @unique @db.Char(64)
+  expiresAt         DateTime @db.Timestamptz(3)
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  decision        ApprovalDecision?
+  linkRotations   ApprovalLinkRotation[]
+
+  @@unique([approvalRequestId, position])
+  @@unique([approvalRequestId, email])
+  @@unique([id, approvalRequestId])
+}
+
 model ApprovalDecision {
   id                String                 @id @default(uuid()) @db.Uuid
-  approvalRequestId String                 @unique @db.Uuid
+  approvalRequestId String                 @db.Uuid
+  approverId       String                  @unique @db.Uuid
+  source           ApprovalDecisionSource  @default(APPROVER_LINK)
+  recordedById     String?                 @db.Uuid
+  method           ApprovalDecisionMethod?
+  evidenceNote     String?                 @db.VarChar(2000)
+  requestStatusAfterDecision ApprovalRequestStatus
   decision          ApprovalDecisionResult
   note              String?                @db.VarChar(5000)
   confirmedName     String                 @db.VarChar(160)
@@ -835,19 +875,27 @@ model ApprovalDecision {
   createdAt         DateTime               @default(now()) @db.Timestamptz(3)
 
   approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  approver ApprovalApprover @relation(fields: [approverId, approvalRequestId], references: [id, approvalRequestId], onDelete: Restrict)
+  recordedBy User? @relation("ApprovalDecisionRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@unique([approverId, approvalRequestId])
+  @@index([approvalRequestId])
 }
 
 model ApprovalLinkRotation {
   id                String   @id @default(uuid()) @db.Uuid
   approvalRequestId String   @db.Uuid
+  approverId        String   @db.Uuid
   rotatedById       String?  @db.Uuid
   createdAt         DateTime @default(now()) @db.Timestamptz(3)
   expiresAt         DateTime @db.Timestamptz(3)
 
   approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  approver ApprovalApprover @relation(fields: [approverId, approvalRequestId], references: [id, approvalRequestId], onDelete: Restrict)
   rotatedBy       User?           @relation(fields: [rotatedById], references: [id], onDelete: SetNull)
 
   @@index([approvalRequestId, createdAt, id])
+  @@index([approverId])
 }
 
 // A reserved direct email attempt, without the link or message contents.

@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { approvalLinkEmailOptionsSchema, type ApprovalLinkEmailStatus } from "./notifications.js";
 import type { IssueCloseReason, IssuePriority, IssueStatus } from "./issues.js";
-import type { AnyFrozenApprovalSnapshot, ReadinessChecklist } from "./release-signoff.js";
+import type {
+  AnyFrozenApprovalSnapshot, ApprovalLinkEntry, ApprovalProgress, ApproverSummary,
+  PublicCurrentApprovalV2Response, ReadinessChecklist,
+} from "./release-signoff.js";
 import type { VerificationResult } from "./verification.js";
 
 export const approvalRequestStatusSchema = z.enum([
@@ -177,6 +180,8 @@ export interface ApprovalRequestSummary {
   deployment: ReadinessDeployment;
   approverName: string;
   approverEmail: string;
+  approvers?: ApproverSummary[];
+  approvalProgress?: ApprovalProgress;
   expiresAt: string;
   createdAt: string;
   decision: ApprovalDecisionSummary | null;
@@ -194,7 +199,7 @@ export interface ApprovalRequestDetail extends ApprovalRequestSummary {
   supersededAt: string | null;
   supersededByRequestId: string | null;
   supersededById: string | null;
-  linkRotations: { id: string; rotatedById: string | null; createdAt: string; expiresAt: string }[];
+  linkRotations: { id: string; approverId?: string; rotatedById: string | null; createdAt: string; expiresAt: string }[];
   decision: TeamApprovalDecision | null;
 }
 
@@ -221,6 +226,10 @@ export interface ApprovalLinkResponse {
   linkEmail: ApprovalLinkEmailStatus | null;
 }
 
+export interface CreateApprovalResponse extends ApprovalLinkResponse {
+  links: ApprovalLinkEntry[];
+}
+
 export interface WithdrawApprovalResponse {
   request: ApprovalRequestDetail;
 }
@@ -230,11 +239,12 @@ export interface ApprovalCountResponse {
 }
 
 export type PublicCurrentApprovalResponse =
+  | PublicCurrentApprovalV2Response
   | { status: "WITHDRAWN" | "SUPERSEDED" }
   | { status: "OPEN"; expiresAt: string; snapshot: AnyFrozenApprovalSnapshot; decision: null }
   | { status: ApprovalDecisionResult; expiresAt: string; snapshot: AnyFrozenApprovalSnapshot; decision: PublicApprovalReceipt };
 
 export interface PublicApprovalDecisionResponse {
-  status: ApprovalDecisionResult;
+  status: "OPEN" | ApprovalDecisionResult;
   decision: PublicApprovalReceipt;
 }

@@ -96,7 +96,7 @@ it("enqueues only the first approval decision for its creator and deduplicated m
   const second = await site.owner.mutate("post", site.approvals, site.createInput()).expect(201);
   await publicApproval("post", tokenFrom(second), decisionInput()).expect(201);
   const ownerCreatedDecision = await prisma.approvalDecision.findUniqueOrThrow({
-    where: { approvalRequestId: second.body.data.request.id },
+    where: { approverId: second.body.data.request.approvers[0].id },
   });
   expect(await queueRecipients("APPROVAL_DECIDED", ownerCreatedDecision.id)).toEqual([site.owner.id, admin.id].sort());
 });
@@ -258,7 +258,8 @@ it("emails a committed creation and rotation, preserves the legacy hash and neve
   const { request: approval, link, linkEmail } = res.body.data;
   expect(linkEmail).toBe("SENT");
   const stored = await prisma.approvalRequest.findUniqueOrThrow({ where: { id: approval.id } });
-  expect(stored.createPayloadHash).toBe(hashToken(JSON.stringify(normalizedBeforeEmail)));
+  expect(stored.createPayloadHash).toBe(hashToken(JSON.stringify(input)));
+  expect(stored.legacyCreatePayloadHash).toBe(hashToken(JSON.stringify(normalizedBeforeEmail)));
   expect(mailer.testOutbox[0]).toMatchObject({ to: input.approverEmail });
   expect(mailer.testOutbox[0].text).toContain(link);
   expect(mailer.testOutbox[0].html).toContain("&#60;checkout&#62;");
@@ -276,7 +277,7 @@ it("emails a committed creation and rotation, preserves the legacy hash and neve
   await publicApproval("get", tokenFrom(res)).expect(401);
   await publicApproval("get", tokenFrom(rotated)).expect(200);
   const persisted = JSON.stringify(await prisma.approvalRequest.findMany({
-    include: { linkEmailAttempts: true, linkRotations: true },
+    include: { approvers: true, linkEmailAttempts: true, linkRotations: true },
   }));
   for (const token of [tokenFrom(res), tokenFrom(rotated)]) expect(persisted).not.toContain(token);
   expect(await prisma.approvalLinkEmailAttempt.count()).toBe(2);

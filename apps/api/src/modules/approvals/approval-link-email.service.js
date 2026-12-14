@@ -23,21 +23,21 @@ async function reserveEmailAttempt(organizationId, approvalRequestId) {
   }, { isolationLevel: "ReadCommitted" });
 }
 
-export async function deliverApprovalLink(organizationId, { request, link }, emailLink) {
+export async function deliverApprovalLink(organizationId, request, approver, link, emailLink) {
   if (!emailLink || !link) return null;
   try {
     const organization = await reserveEmailAttempt(organizationId, request.id);
     if (organization === null) return "RATE_LIMITED";
     const invitation = `${organization} asks you to review ${request.snapshot.projectName}, version ${request.deployment.label}`;
     await sendMailWithDeadline({
-      to: request.approverEmail,
+      to: approver.email,
       subject: emailSubject(invitation),
       ...renderEmail({
-        greetingName: withoutCapabilities(request.approverName),
+        greetingName: withoutCapabilities(approver.name),
         paragraphs: [
           withoutCapabilities(invitation),
           ...(request.message ? [emailExcerpt(request.message, 1000)] : []),
-          `This link expires at ${formatEmailDate(request.expiresAt)}. This personal link is for you. Please keep it private.`,
+          `This link expires at ${formatEmailDate(approver.expiresAt)}. This personal link is for you. Please keep it private.`,
         ],
         action: { label: "Review release", url: link },
       }),

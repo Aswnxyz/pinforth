@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  createApprovalRequestSchema,
   frozenApprovalSnapshotSchema,
   type ApprovalDecisionResult,
   type ApprovalRequestStatus,
@@ -8,7 +9,7 @@ import {
 } from "./approvals.js";
 import type { ApprovalLinkEmailStatus } from "./notifications.js";
 
-/** docs/contracts/release-signoff-v1.md. New exports only; approvals.ts changes land with the backend. */
+/** docs/contracts/release-signoff-v1.md */
 
 const noNullCharacter = (value: string) => !value.includes("\0");
 const text = (max: number) => z.string().trim().min(1).max(max).refine(noNullCharacter);
@@ -108,6 +109,10 @@ export const approversSchema = z.array(approverInputSchema).min(1).max(MAX_APPRO
     message: "Each approver needs a different email address",
   });
 export type ApproverInput = z.input<typeof approverInputSchema>;
+
+export const createMultipleApproverRequestSchema = createApprovalRequestSchema
+  .omit({ approverName: true, approverEmail: true }).extend({ approvers: approversSchema });
+export type CreateMultipleApproverRequestInput = z.input<typeof createMultipleApproverRequestSchema>;
 
 export const decisionSourceSchema = z.enum(["APPROVER_LINK", "TEAM_ON_BEHALF"]);
 export const onBehalfMethodSchema = z.enum(["EMAIL", "CALL", "MEETING", "OTHER"]);
