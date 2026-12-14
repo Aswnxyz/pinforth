@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReadinessChecklist } from "@pinforth/shared";
 import {
   createApprovalRequest,
   getApprovalCount,
   getApprovalRequest,
   getReadiness,
+  isSnapshot,
   replaceApprovalLink,
   withdrawApprovalRequest,
 } from "@/lib/approvals/api";
@@ -57,6 +59,18 @@ const snapshot = {
   message: null, issues: [{ number: 1, title: "Issue 1", state: "VERIFIED" }], hasBlockers: true,
   createdAt: "2026-11-30T07:00:00.000Z",
 };
+const checklist: ReadinessChecklist = {
+  entries: [
+    { item: { id: issue(10, "UNRESOLVED").id, title: "Second alphabetically", required: true, visibleToClient: true }, checked: false },
+    { item: { id: issue(11, "UNRESOLVED").id, title: "Internal check", required: true, visibleToClient: false }, checked: false },
+    { item: { id: issue(12, "UNRESOLVED").id, title: "First alphabetically", required: false, visibleToClient: true }, checked: true },
+  ],
+  total: 3, checked: 1, missingRequired: 2,
+};
+const checklistSnapshot = {
+  ...snapshot, version: 2,
+  checklist: [{ title: "Second alphabetically", done: false }, { title: "First alphabetically", done: true }],
+};
 const detail = (over = {}) => ({
   id: REQUEST_ID, projectId: "p-1", status: "OPEN", environment, deployment: deployment(),
   approverName: "Client Reviewer", approverEmail: "reviewer@example.com", expiresAt: "2026-12-07T07:00:00.000Z",
@@ -94,6 +108,28 @@ describe("readiness", () => {
     expect((await getReadiness(ORG_ID, "website", ENV_ID, DEP_ID)).status).toBe("unavailable");
   });
 
+  it.each([readiness(), readiness({ checklist, totalBlockers: 4 })])(
+    "preserves issue readiness and reads checklist readiness when present",
+    async (data) => {
+      stubFetch({ success: true, data });
+      expect(await getReadiness(ORG_ID, "website", ENV_ID, DEP_ID)).toMatchObject({ status: "success", data });
+    },
+  );
+
+  it.each([
+    { checklist: null, totalBlockers: 4 },
+    { checklist: { ...checklist, entries: [{ item: checklist.entries[0].item, checked: "yes" }] }, totalBlockers: 4 },
+    { checklist: { ...checklist, missingRequired: 1 }, totalBlockers: 3 },
+    { checklist, totalBlockers: "4" },
+    { checklist, totalBlockers: -1 },
+    { checklist, totalBlockers: 2 },
+    { checklist },
+    { totalBlockers: 4 },
+  ])("rejects malformed or incomplete checklist readiness %#", async (extra) => {
+    stubFetch({ success: true, data: readiness(extra) });
+    expect((await getReadiness(ORG_ID, "website", ENV_ID, DEP_ID)).status).toBe("unavailable");
+  });
+
   it("lists only the environment's issues as in scope", () => {
     const data = readiness() as never;
     expect(scopedIssues(data).map((item: { number: number }) => item.number)).toEqual([1, 3, 2]);
@@ -111,6 +147,7 @@ describe("client preview", () => {
     ]);
     // Hidden and unscoped blockers still raise the warning.
     expect(preview.hasBlockers).toBe(true);
+    expect(preview.version).toBe(1);
     expect(preview.message).toBe("Please review");
   });
 
@@ -118,6 +155,30 @@ describe("client preview", () => {
     const preview = previewSnapshot(readiness() as never, "Client Website", "", new Set());
     expect(preview.deployment.url).toBe("https://staging.example.com/");
     expect(preview.message).toBeNull();
+  });
+
+  it("previews only client-visible checklist entries in release order with their frozen completion state", async () => {
+    stubFetch({ success: true, data: readiness({ totalBlockingIssues: 0, blockingIssues: [], checklist, totalBlockers: 2 }) });
+    const outcome = await getReadiness(ORG_ID, "website", ENV_ID, DEP_ID);
+    if (outcome.status !== "success") throw new Error("Expected checklist readiness");
+    expect(previewSnapshot(outcome.data, "Client Website", "", new Set())).toMatchObject({
+      version: 2, hasBlockers: true, checklist: checklistSnapshot.checklist,
+    });
+  });
+});
+
+describe("frozen snapshot validation", () => {
+  it.each([snapshot, checklistSnapshot])("accepts version $version", (candidate) => {
+    expect(isSnapshot(candidate)).toBe(true);
+  });
+
+  it.each([
+    { ...snapshot, version: 3 },
+    { ...snapshot, version: 2 },
+    { ...checklistSnapshot, checklist: [{ title: "A", done: "yes" }] },
+    { ...checklistSnapshot, checklist: [{ title: "A", done: true, visibleToClient: false }] },
+  ])("rejects invalid versions and checklist shapes %#", (candidate) => {
+    expect(isSnapshot(candidate)).toBe(false);
   });
 });
 
@@ -167,6 +228,41 @@ describe("request form", () => {
 });
 
 describe("team writes", () => {
+  it.each([snapshot, checklistSnapshot])("reads version $version on create, detail, link replacement and withdrawal", async (candidate) => {
+    const request = detail({ snapshot: candidate });
+    const link = "https://app/approve#token=x";
+    stubFetch({ success: true, data: { request, link } }, 201);
+    const input = { environmentId: ENV_ID, deploymentId: DEP_ID, approverName: "Client", approverEmail: "client@example.com", clientMutationId: "m-1" };
+    expect(await createApprovalRequest(ORG_ID, "website", input, ACTOR)).toMatchObject({ status: "success", data: { request } });
+
+    const comparison = { changedIssues: [], newIssues: [], removedIssues: [], latestDeployment: deployment(), hasNewerDeployment: false };
+    stubFetch({ success: true, data: { request, comparison } });
+    expect(await getApprovalRequest(ORG_ID, "website", REQUEST_ID)).toMatchObject({ status: "success", data: { request, comparison } });
+
+    stubFetch({ success: true, data: { request, link } });
+    expect(await replaceApprovalLink(ORG_ID, "website", REQUEST_ID, ACTOR)).toMatchObject({ status: "success", data: { request } });
+
+    const withdrawn = { ...request, status: "WITHDRAWN" };
+    stubFetch({ success: true, data: { request: withdrawn } });
+    expect(await withdrawApprovalRequest(ORG_ID, "website", REQUEST_ID, ACTOR)).toMatchObject({ status: "success", data: { request: withdrawn } });
+  });
+
+  it.each([
+    [{}, "success"],
+    [{ checklistChanged: false }, "success"],
+    [{ checklistChanged: true }, "success"],
+    [{ checklistChanged: "true" }, "unavailable"],
+    [{ checklistChanged: null }, "unavailable"],
+  ])("validates optional checklist comparison %j", async (extra, expectedStatus) => {
+    const comparison = {
+      changedIssues: [], newIssues: [], removedIssues: [], latestDeployment: deployment(), hasNewerDeployment: false, ...extra,
+    };
+    stubFetch({ success: true, data: { request: detail(), comparison } });
+    const outcome = await getApprovalRequest(ORG_ID, "website", REQUEST_ID);
+    expect(outcome.status).toBe(expectedStatus);
+    if (outcome.status === "success") expect(outcome.data.comparison).toEqual(comparison);
+  });
+
   it("binds create to the signed-in actor and tells a new link from a replay", async () => {
     const calls = stubFetch({ success: true, data: { request: detail(), link: "https://app/approve#token=x" } }, 201);
     const created = await createApprovalRequest(ORG_ID, "website", { clientMutationId: "m-1" } as never, ACTOR);

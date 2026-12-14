@@ -1,4 +1,4 @@
-import type { FrozenApprovalSnapshot } from "@pinforth/shared";
+import type { AnyFrozenApprovalSnapshot } from "@pinforth/shared";
 import { CLIENT_STATE_LABELS, CLIENT_STATE_TONES, formatDateTime, type ClientState } from "@/lib/approvals/approval-values";
 
 const STATE_ORDER: ClientState[] = ["VERIFIED", "NEEDS_RETEST", "WAITING_FOR_RETEST", "OPEN", "CLOSED"];
@@ -11,10 +11,11 @@ export function ClientSnapshot({
   snapshot,
   headingLevel = 3,
 }: {
-  snapshot: FrozenApprovalSnapshot;
+  snapshot: AnyFrozenApprovalSnapshot;
   headingLevel?: 2 | 3;
 }) {
   const Heading = headingLevel === 2 ? "h2" : "h3";
+  const ChecklistHeading = headingLevel === 2 ? "h3" : "h4";
   const counts = STATE_ORDER.map((state) => ({
     state,
     count: snapshot.issues.filter((issue) => issue.state === state).length,
@@ -50,7 +51,9 @@ export function ClientSnapshot({
 
       {snapshot.hasBlockers ? (
         <p className="rounded-md border border-status-blocked/40 bg-status-blocked/10 px-3 py-2 text-sm leading-6 text-status-blocked-foreground">
-          Some important issues are still open in this version. The team chose to ask for your decision anyway.
+          {snapshot.version === 2
+            ? "Some release checks or fixes are still outstanding for this version."
+            : "Some important issues are still open in this version."} The team chose to ask for your decision anyway.
         </p>
       ) : null}
 
@@ -75,6 +78,22 @@ export function ClientSnapshot({
           </ul>
         </>
       )}
+
+      {snapshot.version === 2 ? (
+        <div className="space-y-2">
+          <ChecklistHeading className="text-sm font-semibold text-foreground">Release checklist</ChecklistHeading>
+          {snapshot.checklist.length > 0 ? (
+            <ul className="divide-y divide-border rounded-md border border-border">
+              {snapshot.checklist.map(({ title, done }, index) => (
+                <li key={index} className="flex flex-wrap items-start justify-between gap-2 px-3 py-2.5 text-sm">
+                  <span className="min-w-0 flex-1 break-words text-foreground">{title}</span>
+                  <span className="shrink-0 text-muted-foreground">{done ? "Completed" : "Not completed"}</span>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="text-sm text-muted-foreground">No checklist items are listed for this version.</p>}
+        </div>
+      ) : null}
     </div>
   );
 }

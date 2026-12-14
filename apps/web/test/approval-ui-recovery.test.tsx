@@ -2,8 +2,9 @@
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FrozenApprovalSnapshot } from "@pinforth/shared";
-import type { ApprovalRequestDetail } from "@/lib/approvals/api";
+import type { FrozenApprovalSnapshot, ReadinessChecklist } from "@pinforth/shared";
+import type { ApprovalRequestDetail, ReadinessResponse } from "@/lib/approvals/api";
+import { previewSnapshot } from "@/lib/approvals/approval-values";
 
 const mocks = vi.hoisted(() => ({ replace: vi.fn(), withdraw: vi.fn(), record: vi.fn() }));
 vi.mock("@/lib/approvals/api", async () => {
@@ -17,6 +18,10 @@ vi.mock("@/lib/approvals/public-api", async () => {
 vi.mock("next/link", () => ({ default: ({ href, children, ...props }: { href: string; children: React.ReactNode }) => createElement("a", { href, ...props }, children) }));
 
 import { ApprovalLinkOnce } from "@/components/approvals/approval-link-once";
+import { ClientSnapshot } from "@/components/approvals/client-snapshot";
+import { ReadinessPanel } from "@/components/approvals/readiness-panel";
+import { RequestApprovalForm } from "@/components/approvals/request-approval-form";
+import { RequestComparison } from "@/components/approvals/request-comparison";
 import { RequestActions } from "@/components/approvals/request-actions";
 import { DecisionForm } from "@/components/approvals/client/decision-form";
 import type { CurrentApproval } from "@/lib/approvals/public-api";
@@ -28,14 +33,38 @@ const finalSnapshot: FrozenApprovalSnapshot = {
   hasBlockers: true, createdAt: "2026-11-30T07:00:00.000Z",
 };
 const provisional = { ...finalSnapshot, issues: [], hasBlockers: false };
-const request = {
+const request: ApprovalRequestDetail = {
   id: "request-1", projectId: "project-1", status: "OPEN", environment: { id: "env-1", name: "Staging", slug: "staging", url: "https://example.com" },
   deployment: { id: "deployment-2", environmentId: "env-1", label: "v2", url: null, createdAt: "2026-11-29T10:30:00.000Z" },
   approverName: "Test Client", approverEmail: "client@example.com", expiresAt: "2026-12-07T07:00:00.000Z",
   createdAt: "2026-11-30T07:00:00.000Z", decision: null, message: "Review checkout.", blockersAcknowledged: true,
   blockerNote: "Internal", hiddenIssueIds: [], snapshot: finalSnapshot, createdById: "actor-a", withdrawnAt: null,
   withdrawnById: null, supersededAt: null, supersededByRequestId: null, supersededById: null, linkRotations: [],
-} as unknown as ApprovalRequestDetail;
+};
+
+const environment = { ...request.environment, id: "f88bfd7e-ecc8-42f7-9282-f9bdd1b75086" };
+const deployment = { ...request.deployment, environmentId: environment.id, id: "645b21c1-7566-4d3f-a72d-ce99c14b3b8c" };
+const legacyReadiness = {
+  environment, deployment, latestDeployment: deployment, hasNewerDeployment: false,
+  groups: {
+    VERIFIED_ON_DEPLOYMENT: [], NEEDS_REVERIFICATION: [], AWAITING_VERIFICATION: [],
+    UNRESOLVED: [], CLOSED_WITHOUT_RESOLUTION: [],
+  },
+  counts: {
+    VERIFIED_ON_DEPLOYMENT: 0, NEEDS_REVERIFICATION: 0, AWAITING_VERIFICATION: 0,
+    UNRESOLVED: 0, CLOSED_WITHOUT_RESOLUTION: 0,
+  },
+  unscopedIssues: [], totalBlockingIssues: 0, blockingIssues: [], calculatedAt: finalSnapshot.createdAt,
+} satisfies ReadinessResponse;
+const checklist: ReadinessChecklist = {
+  entries: [
+    { item: { id: "11903332-521f-47fa-8dac-135969ab5857", title: "Mobile check", required: true, visibleToClient: true }, checked: true },
+    { item: { id: "7934e458-2f3d-4ef8-a8ef-211aa40fdb9d", title: "Checkout check", required: true, visibleToClient: true }, checked: false },
+    { item: { id: "7d160690-1594-432d-a0a3-ff26b7ebadef", title: "Internal audit", required: true, visibleToClient: false }, checked: false },
+  ],
+  total: 3, checked: 1, missingRequired: 2,
+};
+const checklistReadiness = { ...legacyReadiness, checklist, totalBlockers: 2 } satisfies ReadinessResponse;
 
 let root: Root | null = null;
 let container: HTMLDivElement;
@@ -74,6 +103,106 @@ afterEach(async () => {
   container.remove();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("release checklist compatibility", () => {
+  it("keeps the legacy snapshot copy and displays only the frozen client checklist for version 2", async () => {
+    await act(() => root?.render(createElement(ClientSnapshot, { snapshot: finalSnapshot })));
+    expect(container.textContent).toContain("Checkout issue");
+    expect(container.textContent).toContain("Some important issues are still open in this version.");
+    expect(container.textContent).not.toContain("Release checklist");
+
+    const snapshot = previewSnapshot(checklistReadiness, "Client Website", "", new Set());
+    await act(() => root?.render(createElement(ClientSnapshot, { snapshot, headingLevel: 2 })));
+    expect(container.querySelector("h3")?.textContent).toBe("Release checklist");
+    expect([...container.querySelectorAll("li")].map((row) => row.textContent)).toEqual([
+      "Mobile checkCompleted",
+      "Checkout checkNot completed",
+    ]);
+    expect(container.textContent).not.toContain("Internal audit");
+  });
+
+  it("shows the checklist summary and missing required titles only when checklist readiness is present", async () => {
+    await act(() => root?.render(createElement(ReadinessPanel, { readiness: legacyReadiness, issuesHref: "/issues" })));
+    expect(container.textContent).toContain("No blocking issues.");
+    expect(container.textContent).not.toContain("Release checklist");
+
+    await act(() => root?.render(createElement(ReadinessPanel, { readiness: checklistReadiness, issuesHref: "/issues" })));
+    expect(container.textContent).toContain("3 checklist items · 1 completed · 2 required remaining");
+    expect([...container.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["Checkout check", "Internal audit"]);
+  });
+
+  it("explains checklist changes and keeps the original client copy", async () => {
+    const comparison = {
+      changedIssues: [], newIssues: [], removedIssues: [], latestDeployment: deployment, hasNewerDeployment: false,
+    };
+    await act(() => root?.render(createElement(RequestComparison, { request, comparison, issuesHref: "/issues" })));
+    expect(container.textContent).toContain("Nothing has changed");
+
+    await act(() => root?.render(createElement(RequestComparison, {
+      request, comparison: { ...comparison, checklistChanged: true }, issuesHref: "/issues",
+    })));
+    expect(container.textContent).toContain("The checklist has changed since this request was sent.");
+    expect(container.textContent).toContain("The client still sees the original frozen snapshot.");
+    expect(container.textContent).not.toContain("Nothing has changed");
+  });
+});
+
+describe("blocker acknowledgement with either readiness version", () => {
+  async function mountRequestForm(readiness: ReadinessResponse) {
+    const send = vi.fn(async (_url: string, init: RequestInit) => {
+      expect(init.method).toBe("POST");
+      return Response.json({ success: true, data: { request, link: null, linkEmail: null } }, { status: 201 });
+    });
+    vi.stubGlobal("fetch", send);
+    await act(() => root?.render(createElement(RequestApprovalForm, {
+      orgId: "organization", projectSlug: "website", projectName: "Client Website", readiness,
+      openRequest: null, meId: crypto.randomUUID(), refreshing: false, onCheckActor: async () => null,
+      onCreated: vi.fn(), onCancel: vi.fn(), onStale: vi.fn(), onLogin: vi.fn(),
+    })));
+    await act(() => {
+      fill("approverName", "Client Reviewer");
+      fill("approverEmail", "client@example.com");
+    });
+    return send;
+  }
+
+  it.each([
+    { label: "legacy issue blockers", readiness: { ...legacyReadiness, totalBlockingIssues: 2 }, legend: "2 blocking issues are open" },
+    { label: "checklist-only blockers", readiness: checklistReadiness, legend: "2 release blockers", detail: "2 required release checklist items remain incomplete." },
+    { label: "combined blockers", readiness: { ...checklistReadiness, totalBlockingIssues: 1, totalBlockers: 3 }, legend: "3 release blockers", detail: "1 blocking issue remains open. 2 required release checklist items remain incomplete." },
+  ])("requires acknowledgement and a note for $label", async ({ readiness, legend, detail }) => {
+    const send = await mountRequestForm(readiness);
+    expect(container.querySelector("legend")?.textContent?.trim()).toBe(legend);
+    if (detail) expect(container.textContent).toContain(detail);
+    await act(() => submit());
+    expect(container.textContent).toContain("Confirm you want to send it with blockers open.");
+    expect(container.textContent).toContain("Say why it can go to the client with blockers open.");
+    expect(send).not.toHaveBeenCalled();
+
+    await act(() => container.querySelector<HTMLInputElement>('input[name="acknowledged"]')?.click());
+    await act(() => submit());
+    expect(container.textContent).toContain("Say why it can go to the client with blockers open.");
+    expect(send).not.toHaveBeenCalled();
+
+    await act(() => fill("blockerNote", "Retest scheduled"));
+    await act(() => submit());
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][1].body).toEqual(expect.stringContaining('"blockersAcknowledged":true'));
+    expect(send.mock.calls[0][1].body).toEqual(expect.stringContaining('"blockerNote":"Retest scheduled"'));
+  });
+
+  it("submits without acknowledgement or a note when totalBlockers is zero", async () => {
+    const send = await mountRequestForm({
+      ...legacyReadiness, checklist: { entries: [], checked: 0, total: 0, missingRequired: 0 }, totalBlockers: 0,
+    });
+    expect(container.querySelector('input[name="acknowledged"]')).toBeNull();
+    expect(container.querySelector('textarea[name="blockerNote"]')).toBeNull();
+    await act(() => submit());
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][1].body).toEqual(expect.stringContaining('"blockersAcknowledged":false'));
+    expect(send.mock.calls[0][1].body).toEqual(expect.stringContaining('"blockerNote":null'));
+  });
 });
 
 describe("frozen snapshot link review", () => {

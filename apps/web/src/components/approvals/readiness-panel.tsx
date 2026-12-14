@@ -11,7 +11,8 @@ const link =
 
 /** Where a version stands: what is verified on it, what isn't, and what blocks it. */
 export function ReadinessPanel({ readiness, issuesHref }: { readiness: ReadinessResponse; issuesHref: string }) {
-  const { deployment, latestDeployment, counts, totalBlockingIssues, blockingIssues, unscopedIssues } = readiness;
+  const { deployment, latestDeployment, counts, totalBlockingIssues, blockingIssues, unscopedIssues, checklist } = readiness;
+  const missingRequired = checklist?.entries.filter(({ item, checked }) => item.required && !checked) ?? [];
   const total = readinessGroups.reduce((sum, group) => sum + counts[group], 0);
 
   return (
@@ -47,6 +48,21 @@ export function ReadinessPanel({ readiness, issuesHref }: { readiness: Readiness
       ) : (
         <p className="text-sm text-muted-foreground">No blocking issues.</p>
       )}
+
+      {checklist ? (
+        <section className="space-y-1 rounded-md border border-border px-3 py-2.5 text-sm">
+          <h3 className="font-semibold text-foreground">Release checklist</h3>
+          <p className="text-muted-foreground">
+            {checklist.total} checklist {checklist.total === 1 ? "item" : "items"} · {checklist.checked} completed ·{" "}
+            {checklist.missingRequired} required remaining
+          </p>
+          {missingRequired.length > 0 ? (
+            <ul className="list-disc space-y-1 pl-5 text-foreground">
+              {missingRequired.map(({ item }) => <li key={item.id}>{item.title}</li>)}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
 
       {total === 0 ? (
         <p className="text-sm text-muted-foreground">No issues are linked to {readiness.environment.name} yet.</p>

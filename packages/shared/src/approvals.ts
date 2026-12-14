@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { approvalLinkEmailOptionsSchema, type ApprovalLinkEmailStatus } from "./notifications.js";
 import type { IssueCloseReason, IssuePriority, IssueStatus } from "./issues.js";
+import type { AnyFrozenApprovalSnapshot, ReadinessChecklist } from "./release-signoff.js";
 import type { VerificationResult } from "./verification.js";
 
 export const approvalRequestStatusSchema = z.enum([
@@ -133,7 +134,7 @@ export interface ReadinessIssue extends ReadinessIssueReference {
   } | null;
 }
 
-export interface ReadinessResponse {
+interface ReadinessBase {
   environment: ReadinessEnvironment;
   deployment: ReadinessDeployment;
   latestDeployment: ReadinessDeployment;
@@ -145,6 +146,11 @@ export interface ReadinessResponse {
   blockingIssues: ReadinessIssueReference[];
   calculatedAt: string;
 }
+
+export type ReadinessResponse = ReadinessBase & (
+  | { checklist?: never; totalBlockers?: never }
+  | { checklist: ReadinessChecklist; totalBlockers: number }
+);
 
 export interface ApprovalDecisionSummary {
   decision: ApprovalDecisionResult;
@@ -181,7 +187,7 @@ export interface ApprovalRequestDetail extends ApprovalRequestSummary {
   blockersAcknowledged: boolean;
   blockerNote: string | null;
   hiddenIssueIds: string[];
-  snapshot: FrozenApprovalSnapshot;
+  snapshot: AnyFrozenApprovalSnapshot;
   createdById: string | null;
   withdrawnAt: string | null;
   withdrawnById: string | null;
@@ -205,6 +211,7 @@ export interface ApprovalRequestDetailResponse {
     removedIssues: ReadinessIssue[];
     latestDeployment: ReadinessDeployment;
     hasNewerDeployment: boolean;
+    checklistChanged?: boolean;
   };
 }
 
@@ -224,8 +231,8 @@ export interface ApprovalCountResponse {
 
 export type PublicCurrentApprovalResponse =
   | { status: "WITHDRAWN" | "SUPERSEDED" }
-  | { status: "OPEN"; expiresAt: string; snapshot: FrozenApprovalSnapshot; decision: null }
-  | { status: ApprovalDecisionResult; expiresAt: string; snapshot: FrozenApprovalSnapshot; decision: PublicApprovalReceipt };
+  | { status: "OPEN"; expiresAt: string; snapshot: AnyFrozenApprovalSnapshot; decision: null }
+  | { status: ApprovalDecisionResult; expiresAt: string; snapshot: AnyFrozenApprovalSnapshot; decision: PublicApprovalReceipt };
 
 export interface PublicApprovalDecisionResponse {
   status: ApprovalDecisionResult;

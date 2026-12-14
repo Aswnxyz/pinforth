@@ -44,8 +44,14 @@ export function RequestComparison({
         </p>
       ) : null}
 
+      {comparison.checklistChanged ? (
+        <p className="rounded-md border border-status-qa-pending/40 bg-status-qa-pending-bg px-3 py-2 text-sm text-status-qa-pending-foreground">
+          The checklist has changed since this request was sent. The client still sees the original frozen snapshot.
+        </p>
+      ) : null}
+
       {changes === 0 ? (
-        <p className="text-sm text-muted-foreground">Nothing has changed since it was sent.</p>
+        comparison.checklistChanged ? null : <p className="text-sm text-muted-foreground">Nothing has changed since it was sent.</p>
       ) : (
         <div className="space-y-2">
           <p className="rounded-md border border-status-qa-pending/40 bg-status-qa-pending-bg px-3 py-2 text-sm text-status-qa-pending-foreground">

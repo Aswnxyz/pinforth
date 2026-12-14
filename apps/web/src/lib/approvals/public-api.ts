@@ -1,6 +1,6 @@
 import {
   publicApprovalDecisionSchema,
-  type FrozenApprovalSnapshot,
+  type AnyFrozenApprovalSnapshot,
   type PublicApprovalDecisionInput,
   type PublicApprovalReceipt,
 } from "@pinforth/shared";
@@ -19,8 +19,8 @@ export type { PublicApprovalDecisionInput, PublicApprovalReceipt };
 export type CurrentApproval =
   | { status: "WITHDRAWN" }
   | { status: "SUPERSEDED" }
-  | { status: "OPEN"; expiresAt: string; snapshot: FrozenApprovalSnapshot; decision: null }
-  | { status: "APPROVED" | "CHANGES_REQUESTED"; expiresAt: string; snapshot: FrozenApprovalSnapshot; decision: PublicApprovalReceipt };
+  | { status: "OPEN"; expiresAt: string; snapshot: AnyFrozenApprovalSnapshot; decision: null }
+  | { status: "APPROVED" | "CHANGES_REQUESTED"; expiresAt: string; snapshot: AnyFrozenApprovalSnapshot; decision: PublicApprovalReceipt };
 
 type Failure =
   /** Unknown, malformed or replaced by a newer link. */

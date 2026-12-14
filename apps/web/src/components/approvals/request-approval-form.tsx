@@ -92,7 +92,9 @@ export function RequestApprovalForm({
   const issues = scopedIssues(readiness);
   // A hidden issue that left the environment isn't sent; the API would refuse it.
   const hidden = new Set([...values.hiddenIssueIds].filter((id) => issues.some((issue) => issue.id === id)));
-  const blocking = readiness.totalBlockingIssues;
+  const blocking = readiness.totalBlockers ?? readiness.totalBlockingIssues;
+  const issueBlockers = readiness.totalBlockingIssues;
+  const checklistBlockers = readiness.checklist?.missingRequired ?? 0;
   const locked = sender.pending || sender.unconfirmed !== null || refreshing;
 
   useEffect(() => {
@@ -208,10 +210,22 @@ export function RequestApprovalForm({
       {blocking > 0 ? (
         <fieldset className="space-y-3 rounded-md border border-status-blocked/40 bg-status-blocked/5 p-3">
           <legend className="px-1 text-sm font-semibold text-foreground">
-            {blocking === 1 ? "1 blocking issue is open" : `${blocking} blocking issues are open`}
+            {checklistBlockers > 0
+              ? (blocking === 1 ? "1 release blocker" : `${blocking} release blockers`)
+              : (blocking === 1 ? "1 blocking issue is open" : `${blocking} blocking issues are open`)}
           </legend>
+          {checklistBlockers > 0 ? (
+            <p className="text-sm text-foreground">
+              {issueBlockers > 0 ? `${issueBlockers} blocking ${issueBlockers === 1 ? "issue remains" : "issues remain"} open. ` : null}
+              {checklistBlockers === 1
+                ? "1 required release checklist item remains incomplete."
+                : `${checklistBlockers} required release checklist items remain incomplete.`}
+            </p>
+          ) : null}
           <p className="text-xs leading-5 text-muted-foreground">
-            The client sees a warning that important issues are still open. The note stays with the team.
+            {checklistBlockers > 0
+              ? "The client sees a warning that some release checks or fixes are still outstanding."
+              : "The client sees a warning that important issues are still open."} The note stays with the team.
           </p>
           <label className="flex items-start gap-2 text-sm text-foreground">
             <input type="checkbox" name="acknowledged" checked={values.acknowledged} disabled={locked}

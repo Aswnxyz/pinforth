@@ -3,6 +3,7 @@ import {
   approvalDestinationUrl,
   createApprovalRequestSchema,
   readinessGroups,
+  type AnyFrozenApprovalSnapshot,
   type ApprovalLinkEmailStatus,
   type ApprovalRequestStatus,
   type CreateApprovalRequestInput,
@@ -86,10 +87,9 @@ export function previewSnapshot(
   projectName: string,
   message: string,
   hidden: ReadonlySet<string>,
-): FrozenApprovalSnapshot {
+): AnyFrozenApprovalSnapshot {
   const { environment, deployment } = readiness;
-  return {
-    version: 1,
+  const common: Omit<FrozenApprovalSnapshot, "version"> = {
     projectName,
     environmentName: environment.name,
     deployment: {
@@ -103,8 +103,16 @@ export function previewSnapshot(
         .filter((issue) => !hidden.has(issue.id))
         .map(({ number, title }) => ({ number, title, state: approvalClientStates[group] })),
     ),
-    hasBlockers: readiness.totalBlockingIssues > 0,
+    hasBlockers: (readiness.totalBlockers ?? readiness.totalBlockingIssues) > 0,
     createdAt: readiness.calculatedAt,
+  };
+  if (!readiness.checklist) return { ...common, version: 1 };
+  return {
+    ...common,
+    version: 2,
+    checklist: readiness.checklist.entries
+      .filter(({ item }) => item.visibleToClient)
+      .map(({ item, checked }) => ({ title: item.title, done: checked })),
   };
 }
 

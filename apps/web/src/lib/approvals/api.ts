@@ -1,7 +1,8 @@
 import {
   approvalLinkEmailStatusSchema,
   approvalRequestStatusSchema,
-  frozenApprovalSnapshotSchema,
+  anyFrozenApprovalSnapshotSchema,
+  MAX_CHECKLIST_ITEMS,
   readinessGroups,
   type ApprovalCountResponse,
   type ApprovalLinkResponse,
@@ -10,12 +11,14 @@ import {
   type ApprovalRequestListResponse,
   type ApprovalRequestSummary,
   type CreateApprovalRequestInput,
-  type FrozenApprovalSnapshot,
+  type AnyFrozenApprovalSnapshot,
   type ListApprovalRequestsQuery,
   type ReadinessDeployment,
+  type ReadinessChecklist,
   type ReadinessIssue,
   type ReadinessResponse,
 } from "@pinforth/shared";
+import { z } from "zod";
 import { apiFetch, type ApiResult } from "@/lib/auth/api";
 import { CLOSE_REASONS, ISSUE_PRIORITIES, ISSUE_STATUSES } from "@/lib/issues/api";
 
@@ -29,7 +32,6 @@ export type {
   ApprovalRequestDetailResponse,
   ApprovalRequestSummary,
   CreateApprovalRequestInput,
-  FrozenApprovalSnapshot,
   ReadinessDeployment,
   ReadinessIssue,
   ReadinessResponse,
@@ -97,6 +99,25 @@ const isIssueList = isListOf(isReadinessIssue);
 const isReference = (value: unknown) =>
   isRecord(value) && isString(value.id) && isCount(value.number) && isNullableString(value.environmentId);
 
+const checklistItemId = z.uuid();
+const isChecklistEntry = (value: unknown): value is ReadinessChecklist["entries"][number] => {
+  if (!isRecord(value) || !isRecord(value.item)) return false;
+  const { id, title, required, visibleToClient } = value.item;
+  return checklistItemId.safeParse(id).success && isString(title) &&
+    title.trim().length > 0 && title.length <= 200 && !title.includes("\0") && typeof required === "boolean" &&
+    typeof visibleToClient === "boolean" && typeof value.checked === "boolean";
+};
+const isChecklistEntryList = isListOf(isChecklistEntry);
+
+function isReadinessChecklist(value: unknown): value is ReadinessChecklist {
+  if (!isRecord(value) || !isChecklistEntryList(value.entries)) return false;
+  const { entries } = value;
+  return entries.length <= MAX_CHECKLIST_ITEMS && value.total === entries.length &&
+    new Set(entries.map(({ item }) => item.id.toLowerCase())).size === entries.length &&
+    value.checked === entries.filter((entry) => entry.checked).length &&
+    value.missingRequired === entries.filter(({ item, checked }) => item.required && !checked).length;
+}
+
 function isReadiness(value: unknown): value is ReadinessResponse {
   if (!isRecord(value) || !isRecord(value.groups) || !isRecord(value.counts)) return false;
   const { groups, counts } = value;
@@ -104,11 +125,16 @@ function isReadiness(value: unknown): value is ReadinessResponse {
     isReadinessDeployment(value.latestDeployment) && typeof value.hasNewerDeployment === "boolean" &&
     readinessGroups.every((group) => isIssueList(groups[group]) && isCount(counts[group])) &&
     isIssueList(value.unscopedIssues) && isCount(value.totalBlockingIssues) &&
-    Array.isArray(value.blockingIssues) && value.blockingIssues.every(isReference) && isString(value.calculatedAt);
+    Array.isArray(value.blockingIssues) && value.blockingIssues.every(isReference) && isString(value.calculatedAt) &&
+    (("checklist" in value || "totalBlockers" in value)
+      ? isReadinessChecklist(value.checklist) &&
+        Number.isSafeInteger(value.totalBlockers) &&
+        value.totalBlockers === value.totalBlockingIssues + value.checklist.missingRequired
+      : true);
 }
 
-export const isSnapshot = (value: unknown): value is FrozenApprovalSnapshot =>
-  frozenApprovalSnapshotSchema.safeParse(value).success;
+export const isSnapshot = (value: unknown): value is AnyFrozenApprovalSnapshot =>
+  anyFrozenApprovalSnapshotSchema.safeParse(value).success;
 
 function isSummary(value: unknown): value is ApprovalRequestSummary {
   if (!isRecord(value)) return false;
@@ -125,8 +151,9 @@ const isRotation = (value: unknown): value is ApprovalRequestDetail["linkRotatio
   isString(value.createdAt) && isString(value.expiresAt);
 
 function isDetail(value: unknown): value is ApprovalRequestDetail {
+  if (!isRecord(value)) return false;
+  const row = value;
   if (!isSummary(value)) return false;
-  const row = value as unknown as Record<string, unknown>;
   const decision = row.decision;
   return isNullableString(row.message) && typeof row.blockersAcknowledged === "boolean" &&
     isNullableString(row.blockerNote) && isListOf(isString)(row.hiddenIssueIds) && isSnapshot(row.snapshot) &&
@@ -143,7 +170,8 @@ const isComparison = (value: unknown): value is ApprovalComparison =>
   isRecord(value) && Array.isArray(value.changedIssues) &&
   value.changedIssues.every((row) => isRecord(row) && isReadinessIssue(row.before) && isReadinessIssue(row.current)) &&
   isIssueList(value.newIssues) && isIssueList(value.removedIssues) &&
-  isReadinessDeployment(value.latestDeployment) && typeof value.hasNewerDeployment === "boolean";
+  isReadinessDeployment(value.latestDeployment) && typeof value.hasNewerDeployment === "boolean" &&
+  (!("checklistChanged" in value) || typeof value.checklistChanged === "boolean");
 
 const isDetailResponse = (value: unknown): value is ApprovalRequestDetailResponse =>
   isRecord(value) && isDetail(value.request) && isComparison(value.comparison);
