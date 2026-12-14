@@ -250,6 +250,7 @@ model Organization {
   invitations Invitation[]
   notifications Notification[]
   approvalLinkEmailAttempts ApprovalLinkEmailAttempt[]
+  approvalOnBehalfNotices ApprovalOnBehalfNotice[]
   aiEnabledBy User? @relation("AiEnabledBy", fields: [aiEnabledById], references: [id], onDelete: SetNull)
   aiSuggestions AiSuggestion[]
   agentTokens AgentToken[]
@@ -828,6 +829,7 @@ model ApprovalRequest {
   decisions           ApprovalDecision[]
   linkRotations       ApprovalLinkRotation[]
   linkEmailAttempts   ApprovalLinkEmailAttempt[]
+  evidenceUploads     Attachment[] @relation("ApprovalEvidenceRequest")
 
   // The partial unique index on OPEN environment requests lives in SQL.
   @@unique([projectId, createdById, clientMutationId])
@@ -877,7 +879,11 @@ model ApprovalDecision {
   approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
   approver ApprovalApprover @relation(fields: [approverId, approvalRequestId], references: [id, approvalRequestId], onDelete: Restrict)
   recordedBy User? @relation("ApprovalDecisionRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+  evidence Attachment[] @relation("ApprovalDecisionEvidence")
+  onBehalfNotice ApprovalOnBehalfNotice?
 
+  @@unique([id, approvalRequestId])
+  @@unique([recordedById, clientMutationId])
   @@unique([approverId, approvalRequestId])
   @@index([approvalRequestId])
 }
@@ -913,6 +919,24 @@ model ApprovalLinkEmailAttempt {
 }
 
 // Durable upload intent, ownership record and deletion retry queue.
+enum ApprovalOnBehalfNoticeStatus {
+  SENT
+  FAILED
+  RATE_LIMITED
+}
+
+model ApprovalOnBehalfNotice {
+  decisionId     String @id @db.Uuid
+  organizationId String @db.Uuid
+  attemptedAt    DateTime? @db.Timestamptz(3)
+  status         ApprovalOnBehalfNoticeStatus?
+
+  decision     ApprovalDecision @relation(fields: [decisionId], references: [id], onDelete: Restrict)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, attemptedAt])
+}
+
 model Attachment {
   id String @id @default(uuid()) @db.Uuid
   organizationId String @db.Uuid
@@ -920,6 +944,8 @@ model Attachment {
   issueId String? @db.Uuid
   verificationId String? @db.Uuid
   intendedIssueId String? @db.Uuid
+  approvalRequestId String? @db.Uuid
+  approvalDecisionId String? @db.Uuid
   purpose String @db.VarChar(20)
   uploaderId String? @db.Uuid
   guestSessionId String? @db.Uuid
@@ -949,9 +975,13 @@ model Attachment {
   uploader User? @relation("AttachmentUploader", fields: [uploaderId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "Attachment_uploader_fkey")
   deletedBy User? @relation("AttachmentDeleter", fields: [deletedById], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "Attachment_deleter_fkey")
   guestSession GuestSession? @relation(fields: [guestSessionId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "Attachment_session_fkey")
+  approvalRequest ApprovalRequest? @relation("ApprovalEvidenceRequest", fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  approvalDecision ApprovalDecision? @relation("ApprovalDecisionEvidence", fields: [approvalDecisionId, approvalRequestId], references: [id, approvalRequestId], onDelete: Restrict)
   @@unique([projectId, uploaderKey, clientUploadId])
   @@index([issueId, deletedAt])
   @@index([verificationId])
+  @@index([approvalRequestId])
+  @@index([approvalDecisionId])
   @@index([state, expiresAt])
   @@index([state, createdAt])
 }

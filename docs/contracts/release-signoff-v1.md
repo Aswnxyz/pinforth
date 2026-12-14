@@ -188,12 +188,12 @@ Link replacement becomes per approver: `POST P/approval-requests/:id/approvers/:
 }
 ```
 
-- `method`: `EMAIL`, `CALL`, `MEETING` or `OTHER`. `evidenceNote` required, 1–2,000 characters, team-only. `note` is the client-facing decision note, required for `CHANGES_REQUESTED` as usual. `evidenceIds` optional, up to 5.
-- Allowed while the request is `OPEN` and that approver has not decided, including when their link has expired.
+- `method`: `EMAIL`, `CALL`, `MEETING` or `OTHER`. Lowercase input is normalized to these values. `evidenceNote` required, 1–2,000 characters, team-only. `note` is the client-facing decision note, required for `CHANGES_REQUESTED` as usual. `evidenceIds` optional, up to 5.
+- Allowed while the request is `OPEN` and that approver has not decided, including when their link has expired. A closed request or an already-decided approver returns 409 `APPROVER_ALREADY_DECIDED`, except for an identical replay.
 - Stored as that approver's decision with `source = TEAM_ON_BEHALF`, `recordedById`, `method`, `evidenceNote`; `confirmedName` and `confirmedEmail` are the approver's own. Status rules in 4.2 apply.
-- Evidence uses attachments-v1 uploads with a new purpose `APPROVAL_EVIDENCE` and field `approvalRequestId` (required for that purpose). Evidence is immutable once used, team-only, never on client screens or in the PDF (the PDF says how many files are attached).
+- Evidence uses attachments-v1 uploads with a new purpose `APPROVAL_EVIDENCE` and field `approvalRequestId` (required for that purpose). Evidence is immutable once used and team-only. Its signed delivery link also requires a session for the member it was issued to. It never appears on client screens or in the PDF (the PDF says how many files are attached).
 - Idempotent per `(recordedById, clientMutationId)`; changed input returns 409 `IDEMPOTENCY_KEY_REUSED`.
-- **Approver email:** after commit, the approver is emailed: "{Member} recorded that you approved / requested changes to {Project} {label} on {date}, after your {method}. If this is wrong, contact {organization}." It reuses the approval-link email limits and never contains a link token. Failure does not undo the decision; the response reports `approverEmail: "SENT" | "FAILED" | "RATE_LIMITED"`.
+- **Approver email:** after commit, the approver is emailed: "{Member} recorded that you approved / requested changes to {Project} {label} on {date}, after your {method}. If this is wrong, contact {organization}." The notice never contains a link token. It has independent send counters with the same limits as link emails: up to three attempts per approval request and twenty per organization in a rolling hour. The server reserves an attempt after committing the decision and before sending. Failed attempts count. Retrying the decision never reserves an additional attempt, and these notices never consume the approval-link email quota. Failure does not undo the decision; the response reports `approverEmail: "SENT" | "FAILED" | "RATE_LIMITED"`.
 
 Everywhere a decision appears, team screens, the client page and the PDF label it "Recorded by {member} on behalf of {approver} ({method})".
 
@@ -224,7 +224,7 @@ Built with `pdfkit` on the server, embedding Noto Sans (OFL) so names in Latin, 
 | 400 | `VALIDATION_ERROR` | Both approver shapes, duplicate approver emails, more than 5 approvers, bad checklist order |
 | 409 | `CHECKLIST_LIMIT` | More than 50 active items |
 | 409 | `APPROVER_REQUIRED` | Old link route on a multi-approver request |
-| 409 | `APPROVER_ALREADY_DECIDED` | On-behalf decision for an approver who decided |
+| 409 | `APPROVER_ALREADY_DECIDED` | On-behalf decision when the request is closed or the approver has decided |
 | 409 | `APPROVAL_NOT_DECIDED` | Client PDF before a final decision |
 
 Existing approvals-v1 and attachments-v1 codes keep their meanings.

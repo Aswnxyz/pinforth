@@ -4,6 +4,7 @@ import {
   createMultipleApproverRequestSchema,
   emptyApprovalMutationSchema,
   listApprovalRequestsQuerySchema,
+  onBehalfDecisionSchema,
   readinessQuerySchema,
 } from "@pinforth/shared";
 import { Router } from "express";
@@ -25,9 +26,11 @@ import {
   getApprovalRequest,
   getPublicApproval,
   listApprovalRequests,
+  recordDecisionOnBehalf,
   recordPublicDecision,
 } from "./approvals.service.js";
 import { deliverApprovalLink } from "./approval-link-email.service.js";
+import { deliverOnBehalfNotice } from "./approval-on-behalf-email.service.js";
 import { getReadiness } from "./readiness.service.js";
 
 export const teamApprovalRoutes = Router({ mergeParams: true });
@@ -104,6 +107,19 @@ async function replaceLink(req, res) {
 
 teamApprovalRoutes.post("/:id/link", canManage, replaceLink);
 teamApprovalRoutes.post("/:id/approvers/:approverId/link", canManage, replaceLink);
+
+teamApprovalRoutes.post("/:id/approvers/:approverId/decision-on-behalf", canManage, async (req, res) => {
+  const approvalRequestId = parseRequestId(req);
+  const parsed = idSchema.safeParse(req.params.approverId);
+  if (!parsed.success) throw notFound("Approver not found");
+  const approverId = parsed.data.toLowerCase();
+  const input = onBehalfDecisionSchema.parse(req.body);
+  const { created, decisionId, status } = await recordDecisionOnBehalf(
+    getProject(req), getAuth(req).userId, approvalRequestId, approverId, input,
+  );
+  const approverEmail = await deliverOnBehalfNotice(decisionId);
+  res.status(created ? 201 : 200).json({ success: true, data: { approverId, status, approverEmail } });
+});
 
 const windowMs = 15 * 60 * 1000;
 const readIpLimit = limiter({ windowMs, limit: 90, keyGenerator: clientIp });

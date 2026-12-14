@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { uploadFieldsSchema } from "@pinforth/shared";
 import { pipeline } from "node:stream/promises";
-import { getAuth } from "../../middleware/require-auth.js";
+import { getAuth, requireAuth } from "../../middleware/require-auth.js";
 import { getMembership } from "../../middleware/require-org-role.js";
 import { getProject } from "../../middleware/require-project.js";
 import { requireExpectedActor } from "../../middleware/require-expected-actor.js";
@@ -45,7 +45,9 @@ router.post("/uploads", requireExpectedActor, requireVerifiedEmail, uploadIpLimi
   const intendedIssueId = fields.issueNumber ? await findUploadIssue(projectId, fields.issueNumber) : null;
   const file = await processFile(input);
   const result = await uploadAttachment({ organizationId: getMembership(req).organizationId, projectId,
-    uploaderId: getAuth(req).userId, intendedIssueId }, fields, file, input.bytes);
+    uploaderId: getAuth(req).userId, intendedIssueId,
+    ...(fields.approvalRequestId ? { approvalRequestId: fields.approvalRequestId } : {}),
+  }, fields, file, input.bytes);
   res.status(result.created ? 201 : 200).json({ success: true, data: { attachment: result.attachment } });
 }));
 router.post("/issues/:number/attachments", requireExpectedActor, requireVerifiedEmail, uploadIpLimiter, uploadIdentityLimiter, uploadCapacity(async (req, res) => {
@@ -77,7 +79,10 @@ export default router;
 export const deliveryRouter = Router();
 deliveryRouter.get("/:token", async (req, res, next) => {
   res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
-  const { row, body, thumbnail } = await resolveDelivery(req.params.token);
+  const { row, body, thumbnail } = await resolveDelivery(req.params.token, async () => {
+    await requireAuth(req, res, () => {});
+    return getAuth(req).userId;
+  });
   res.set({
     "Content-Type": thumbnail ? "image/webp" : row.contentType,
     "Content-Disposition": `attachment; filename="${thumbnail ? "thumbnail.webp" : row.originalFilename}"`,

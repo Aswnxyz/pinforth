@@ -1,3 +1,4 @@
+import { onBehalfMethodLabels } from "@pinforth/shared";
 import { env } from "../../config/env.js";
 import { formatEmailDate } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
@@ -38,6 +39,7 @@ export const notificationHandlers = {
       where: { id, approvalRequest: { project: { organizationId } } },
       select: {
         id: true, decision: true, confirmedName: true, note: true, createdAt: true, requestStatusAfterDecision: true,
+        source: true, method: true, recordedBy: { select: { name: true } },
         approvalRequest: {
           select: {
             id: true, deployment: { select: { label: true } }, project: { select: projectSelect },
@@ -57,7 +59,9 @@ export const notificationHandlers = {
       return {
         subject: teamSubject(`${project.name}: ${deployment.label} ${decision}`),
         paragraphs: [
-          teamText(`${subject.confirmedName} marked ${deployment.label} as "${decision}" on ${formatEmailDate(subject.createdAt)}.`),
+          subject.source === "TEAM_ON_BEHALF"
+            ? teamText(`Recorded by ${subject.recordedBy?.name ?? "A team member"} on behalf of ${subject.confirmedName} (${onBehalfMethodLabels[subject.method]}) on ${formatEmailDate(subject.createdAt)}.`)
+            : teamText(`${subject.confirmedName} marked ${deployment.label} as "${decision}" on ${formatEmailDate(subject.createdAt)}.`),
           ...(requestOutcome ? [teamText(requestOutcome)] : []),
           ...(subject.note ? [teamExcerpt(subject.note, 500)] : []),
         ],
