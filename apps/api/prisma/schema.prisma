@@ -180,6 +180,9 @@ model User {
   approvalsWithdrawn  ApprovalRequest[]    @relation("ApprovalWithdrawer")
   approvalsSuperseded ApprovalRequest[]    @relation("ApprovalSuperseder")
   approvalRotations   ApprovalLinkRotation[]
+  checklistItemsCreated ChecklistItem[]
+  checklistChecksCreated ChecklistCheck[] @relation("ChecklistChecker")
+  checklistChecksUnchecked ChecklistCheck[] @relation("ChecklistUnchecker")
   attachmentsUploaded Attachment[] @relation("AttachmentUploader")
   attachmentsDeleted  Attachment[] @relation("AttachmentDeleter")
   notifications       Notification[]
@@ -345,6 +348,7 @@ model Project {
   issues       Issue[]
   reviewRounds ReviewRound[]
   approvalRequests ApprovalRequest[]
+  checklistItems ChecklistItem[]
 
   attachments Attachment[]
   aiSuggestions AiSuggestion[]
@@ -664,10 +668,56 @@ model Deployment {
   fixSubmissions FixSubmission[]
   verifications  Verification[]
   approvalRequests ApprovalRequest[]
+  checklistChecks ChecklistCheck[] @relation("ChecklistDeployment")
+  checklistCopies ChecklistCheck[] @relation("ChecklistCopySource")
 
   @@unique([environmentId, label])
   @@unique([id, environmentId])
   @@index([environmentId, createdAt, id])
+}
+
+model ChecklistItem {
+  id              String    @id @default(uuid()) @db.Uuid
+  projectId       String    @db.Uuid
+  title           String    @db.VarChar(200)
+  description     String?   @db.VarChar(1000)
+  required        Boolean   @default(true)
+  visibleToClient Boolean   @default(true)
+  position        Int
+  archivedAt      DateTime? @db.Timestamptz(3)
+  createdById     String?   @db.Uuid
+  createdAt       DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @db.Timestamptz(3)
+
+  project   Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy User?            @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  checks    ChecklistCheck[]
+
+  // The migration enforces unique (projectId, position) for active rows.
+  @@index([projectId])
+}
+
+model ChecklistCheck {
+  id                     String    @id @default(uuid()) @db.Uuid
+  itemId                 String    @db.Uuid
+  deploymentId           String    @db.Uuid
+  checkedById            String?   @db.Uuid
+  checkedAt              DateTime  @default(now()) @db.Timestamptz(3)
+  note                   String?   @db.VarChar(1000)
+  copiedFromDeploymentId String?   @db.Uuid
+  uncheckedAt            DateTime? @db.Timestamptz(3)
+  uncheckedById          String?   @db.Uuid
+
+  item                 ChecklistItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  deployment           Deployment    @relation("ChecklistDeployment", fields: [deploymentId], references: [id], onDelete: Restrict)
+  checkedBy            User?         @relation("ChecklistChecker", fields: [checkedById], references: [id], onDelete: SetNull)
+  copiedFromDeployment Deployment?   @relation("ChecklistCopySource", fields: [copiedFromDeploymentId], references: [id], onDelete: Restrict)
+  uncheckedBy          User?         @relation("ChecklistUnchecker", fields: [uncheckedById], references: [id], onDelete: SetNull)
+
+  // The migration allows only one active tick per item and deployment.
+  @@index([itemId, deploymentId])
+  @@index([deploymentId])
+  @@index([copiedFromDeploymentId])
 }
 
 // A developer's claim that a specific deployment contains the fix for an issue.

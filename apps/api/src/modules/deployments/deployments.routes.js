@@ -3,6 +3,7 @@ import { notFound } from "../../lib/errors.js";
 import { getAuth } from "../../middleware/require-auth.js";
 import { getEnvironment, requireEnvironment } from "../../middleware/require-environment.js";
 import { requireVerifiedEmail } from "../../middleware/require-verified-email.js";
+import { deploymentChecklistRoutes } from "../checklists/checklists.routes.js";
 import {
   createDeploymentSchema,
   deploymentIdParam,
@@ -18,6 +19,7 @@ import { createDeployment, getDeployment, listDeployments } from "./deployments.
 const router = Router({ mergeParams: true });
 
 router.use(requireEnvironment);
+router.use("/:deploymentId/checklist", deploymentChecklistRoutes);
 
 router.post("/", requireVerifiedEmail, async (req, res) => {
   const input = createDeploymentSchema.parse(req.body);
