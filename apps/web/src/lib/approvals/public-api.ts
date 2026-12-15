@@ -1,6 +1,7 @@
 import {
   publicApprovalDecisionSchema,
   type AnyFrozenApprovalSnapshot,
+  type ApprovalDecisionResult,
   type PublicApprovalDecisionInput,
   type PublicApprovalReceipt,
 } from "@pinforth/shared";
@@ -16,11 +17,18 @@ import { isSnapshot } from "./api";
 
 export type { PublicApprovalDecisionInput, PublicApprovalReceipt };
 
+type RequestStatus = "OPEN" | ApprovalDecisionResult;
+
 export type CurrentApproval =
   | { status: "WITHDRAWN" }
   | { status: "SUPERSEDED" }
-  | { status: "OPEN"; expiresAt: string; snapshot: AnyFrozenApprovalSnapshot; decision: null }
-  | { status: "APPROVED" | "CHANGES_REQUESTED"; expiresAt: string; snapshot: AnyFrozenApprovalSnapshot; decision: PublicApprovalReceipt };
+  | {
+      status: RequestStatus;
+      expiresAt: string;
+      snapshot: AnyFrozenApprovalSnapshot;
+      decision: PublicApprovalReceipt | null;
+      multipleApprovers?: boolean;
+    };
 
 type Failure =
   /** Unknown, malformed or replaced by a newer link. */
@@ -35,7 +43,7 @@ export type CurrentOutcome = { status: "success"; data: CurrentApproval } | Fail
 export type DecisionField = "note" | "confirmedName" | "confirmedEmail";
 
 export type DecisionOutcome =
-  | { status: "success"; decision: PublicApprovalReceipt; outcome: "APPROVED" | "CHANGES_REQUESTED" }
+  | { status: "success"; decision: PublicApprovalReceipt; outcome: RequestStatus }
   | Failure
   /** Decided, withdrawn or replaced meanwhile: read it again. */
   | { status: "not-open"; message: string }
@@ -54,24 +62,36 @@ export function readApprovalToken(hash: string): string | null {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const isDecision = (value: unknown): value is "APPROVED" | "CHANGES_REQUESTED" =>
+const isDecision = (value: unknown): value is ApprovalDecisionResult =>
   value === "APPROVED" || value === "CHANGES_REQUESTED";
+const isRequestStatus = (value: unknown): value is RequestStatus => value === "OPEN" || isDecision(value);
 
-const isReceipt = (value: unknown): value is PublicApprovalReceipt =>
-  isRecord(value) && isDecision(value.decision) && (value.note === null || typeof value.note === "string") &&
-  typeof value.confirmedName === "string" && typeof value.createdAt === "string";
+function readReceipt(value: unknown): PublicApprovalReceipt | null {
+  if (!isRecord(value)) return null;
+  const { decision, note, confirmedName, createdAt } = value;
+  if (!isDecision(decision) || (note !== null && typeof note !== "string") ||
+    typeof confirmedName !== "string" || typeof createdAt !== "string") return null;
+  return { decision, note, confirmedName, createdAt };
+}
+
+function matchesRequestStatus(status: RequestStatus, receipt: PublicApprovalReceipt | null): boolean {
+  if (status === "OPEN") return receipt?.decision !== "CHANGES_REQUESTED";
+  if (status === "APPROVED") return receipt?.decision === "APPROVED";
+  return true;
+}
 
 function readCurrent(data: unknown): CurrentApproval | null {
   if (!isRecord(data)) return null;
   if (data.status === "WITHDRAWN" || data.status === "SUPERSEDED") return { status: data.status };
-  if (typeof data.expiresAt !== "string" || !isSnapshot(data.snapshot)) return null;
-  if (data.status === "OPEN" && data.decision === null) {
-    return { status: "OPEN", expiresAt: data.expiresAt, snapshot: data.snapshot, decision: null };
-  }
-  if (isDecision(data.status) && isReceipt(data.decision) && data.decision.decision === data.status) {
-    return { status: data.status, expiresAt: data.expiresAt, snapshot: data.snapshot, decision: data.decision };
-  }
-  return null;
+  const { status, expiresAt, snapshot } = data;
+  if (!isRequestStatus(status) || typeof expiresAt !== "string" || !isSnapshot(snapshot)) return null;
+  const decision = readReceipt(data.decision);
+  if ((data.decision !== null && !decision) || !matchesRequestStatus(status, decision)) return null;
+
+  // The page only needs to know whether a decision can leave other approvers pending.
+  // Keep the peer progress records out of the parsed result.
+  const multipleApprovers = Array.isArray(data.approvers) && data.approvers.length > 1;
+  return { status, expiresAt, snapshot, decision, ...(multipleApprovers ? { multipleApprovers: true } : {}) };
 }
 
 async function call(token: string, path: string, body?: unknown) {
@@ -131,9 +151,13 @@ export async function recordDecision(token: string, input: PublicApprovalDecisio
   const res = await call(token, "/decision", input);
   if (res.status === 200 || res.status === 201) {
     const data = res.data;
-    return isRecord(data) && isDecision(data.status) && isReceipt(data.decision)
-      ? { status: "success", decision: data.decision, outcome: data.status }
-      : { status: "unavailable", message: MALFORMED_MESSAGE };
+    if (isRecord(data) && isRequestStatus(data.status)) {
+      const decision = readReceipt(data.decision);
+      if (decision && matchesRequestStatus(data.status, decision)) {
+        return { status: "success", decision, outcome: data.status };
+      }
+    }
+    return { status: "unavailable", message: MALFORMED_MESSAGE };
   }
   if (res.status === 409 && res.code === "APPROVAL_NOT_OPEN") return { status: "not-open", message: res.message };
   if (res.status === 409) return { status: "conflict", message: res.message, code: res.code };
