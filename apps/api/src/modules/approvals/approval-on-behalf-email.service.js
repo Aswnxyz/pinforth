@@ -5,7 +5,7 @@ import { formatEmailDate, MAIL_SEND_TIMEOUT_SECONDS, renderEmail, sendMailWithDe
 import { emailSubject, withoutCapabilities } from "../notifications/notification-handlers.js";
 
 async function reserveNotice(decision) {
-  const { id, approvalRequest: { id: requestId, project: { organizationId } } } = decision;
+  const { id, approverId, approvalRequest: { id: requestId, project: { organizationId } } } = decision;
   return prisma.$transaction(async (tx) => {
     const key = `approval-on-behalf-notice:${organizationId}`;
     await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
@@ -13,13 +13,13 @@ async function reserveNotice(decision) {
     if (existing) return { notice: existing, send: false };
 
     const [{ now }] = await tx.$queryRaw`SELECT clock_timestamp() AS now`;
-    const perRequest = await tx.approvalOnBehalfNotice.count({
-      where: { decision: { approvalRequestId: requestId }, attemptedAt: { not: null } },
+    const perApprover = await tx.approvalOnBehalfNotice.count({
+      where: { decision: { approvalRequestId: requestId, approverId }, attemptedAt: { not: null } },
     });
     const recent = await tx.approvalOnBehalfNotice.count({
       where: { organizationId, attemptedAt: { gt: new Date(now.getTime() - 60 * 60 * 1000) } },
     });
-    const limited = perRequest >= 3 || recent >= 20;
+    const limited = perApprover >= 3 || recent >= 20;
     const notice = await tx.approvalOnBehalfNotice.create({
       data: {
         decisionId: id, organizationId, attemptedAt: limited ? null : now,
@@ -27,7 +27,7 @@ async function reserveNotice(decision) {
       },
     });
     return { notice, send: !limited };
-  });
+  }, { isolationLevel: "ReadCommitted" });
 }
 
 async function readExistingNotice(notice) {
@@ -35,14 +35,19 @@ async function readExistingNotice(notice) {
   // A retry can arrive during SMTP. Wait briefly for the existing send instead
   // of claiming it again. An abandoned reservation stays used.
   const deadline = notice.attemptedAt.getTime() + (MAIL_SEND_TIMEOUT_SECONDS + 1) * 1000;
-  while (Date.now() < deadline) {
-    await delay(100);
+  const readStatus = async () => {
     const current = await prisma.approvalOnBehalfNotice.findUniqueOrThrow({
       where: { decisionId: notice.decisionId }, select: { status: true },
     });
-    if (current.status) return current.status;
+    return current.status;
+  };
+  while (Date.now() < deadline) {
+    await delay(100);
+    const status = await readStatus();
+    if (status) return status;
   }
-  return "FAILED";
+  // The reservation snapshot can be stale by the time the replay reaches this deadline.
+  return (await readStatus()) ?? "FAILED";
 }
 
 export async function deliverOnBehalfNotice(decisionId) {
@@ -50,7 +55,7 @@ export async function deliverOnBehalfNotice(decisionId) {
     const decision = await prisma.approvalDecision.findUniqueOrThrow({
       where: { id: decisionId, source: "TEAM_ON_BEHALF" },
       select: {
-        id: true, decision: true, confirmedEmail: true, confirmedName: true, method: true, createdAt: true,
+        id: true, approverId: true, decision: true, confirmedEmail: true, confirmedName: true, method: true, createdAt: true,
         recordedBy: { select: { name: true } },
         approvalRequest: {
           select: {

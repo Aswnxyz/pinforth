@@ -1,5 +1,6 @@
 import {
-  approvalLinkEmailOptionsSchema,
+  keyedReplaceApprovalLinkSchema,
+  replaceApprovalLinkSchema,
   createApprovalRequestSchema,
   createMultipleApproverRequestSchema,
   emptyApprovalMutationSchema,
@@ -7,8 +8,10 @@ import {
   onBehalfDecisionSchema,
   readinessQuerySchema,
 } from "@pinforth/shared";
+import { setTimeout as delay } from "node:timers/promises";
 import { Router } from "express";
 import { z } from "zod";
+import { env } from "../../config/env.js";
 import { notFound, unauthorized } from "../../lib/errors.js";
 import { getAuth } from "../../middleware/require-auth.js";
 import { getEnvironment, requireEnvironment } from "../../middleware/require-environment.js";
@@ -31,7 +34,7 @@ import {
   recordDecisionOnBehalf,
   recordPublicDecision,
 } from "./approvals.service.js";
-import { deliverApprovalLink } from "./approval-link-email.service.js";
+import { deliverApprovalLinks } from "./approval-link-email.service.js";
 import { deliverOnBehalfNotice } from "./approval-on-behalf-email.service.js";
 import { getReadiness } from "./readiness.service.js";
 import { renderSignoffPdf, sendSignoffPdf } from "./signoff-pdf.js";
@@ -39,6 +42,11 @@ import { renderSignoffPdf, sendSignoffPdf } from "./signoff-pdf.js";
 export const teamApprovalRoutes = Router({ mergeParams: true });
 export const publicApprovalRoutes = Router();
 const canManage = [requireMembershipRole("OWNER", "ADMIN"), requireVerifiedEmail, requireExpectedActor];
+const teamSignoffLimit = limiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  keyGenerator: (req) => getAuth(req).userId,
+});
 const idSchema = z.uuid();
 
 function parseRequestId(req) {
@@ -70,19 +78,14 @@ teamApprovalRoutes.post("/", canManage, async (req, res) => {
   const input = schema.parse(req.body);
   const project = getProject(req);
   const { request, links: issued } = await createApprovalRequest(project, getAuth(req).userId, input, req.body);
-  const links = [];
-  for (const { approverId, link } of issued) {
-    const approver = request.approvers.find(({ id }) => id === approverId);
-    const linkEmail = await deliverApprovalLink(project.organizationId, request, approver, link, input.emailLink);
-    links.push({ approverId, link, linkEmail });
-  }
+  const links = await deliverApprovalLinks(request.id, issued);
   const single = links.length === 1 ? links[0] : null;
   res.status(links.length ? 201 : 200).json({
     success: true, data: { request, links, link: single?.link ?? null, linkEmail: single?.linkEmail ?? null },
   });
 });
 
-teamApprovalRoutes.get("/:id/signoff.pdf", async (req, res) => {
+teamApprovalRoutes.get("/:id/signoff.pdf", teamSignoffLimit, async (req, res) => {
   const row = await getTeamSignoff(getProject(req).id, parseRequestId(req));
   sendSignoffPdf(res, await renderSignoffPdf(row));
 });
@@ -99,18 +102,31 @@ teamApprovalRoutes.post("/:id/withdraw", canManage, async (req, res) => {
   res.json({ success: true, data });
 });
 
+async function replaceAfterDelivery(project, actorId, id, options) {
+  const deadline = performance.now() + 12_000;
+  for (;;) {
+    try {
+      return await changeOpenApproval(project, actorId, id, "link", options);
+    } catch (error) {
+      if (error.code !== "APPROVAL_LINK_DELIVERY_IN_PROGRESS" || performance.now() >= deadline) throw error;
+      // Wait outside the database transaction. An interrupted send can outlive this HTTP wait.
+      await delay(100);
+    }
+  }
+}
+
 async function replaceLink(req, res) {
   const id = parseRequestId(req);
-  const { emailLink } = approvalLinkEmailOptionsSchema.parse(req.body);
+  const schema = env.APPROVAL_REPLACEMENT_REQUIRE_MUTATION_KEY ? keyedReplaceApprovalLinkSchema : replaceApprovalLinkSchema;
+  const { emailLink, clientMutationId } = schema.parse(req.body);
   const project = getProject(req);
   const parsed = idSchema.optional().safeParse(req.params.approverId);
   if (!parsed.success) throw notFound("Approver not found");
-  const { request, link, approverId } = await changeOpenApproval(
-    project, getAuth(req).userId, id, "link", parsed.data?.toLowerCase(),
+  const { request, replayed, link, issued } = await replaceAfterDelivery(
+    project, getAuth(req).userId, id, { approverId: parsed.data?.toLowerCase(), clientMutationId, emailLink },
   );
-  const approver = request.approvers.find(({ id: entryId }) => entryId === approverId);
-  const linkEmail = await deliverApprovalLink(project.organizationId, request, approver, link, emailLink);
-  res.json({ success: true, data: { request, link, linkEmail } });
+  const [delivery] = await deliverApprovalLinks(id, issued ? [issued] : []);
+  res.json({ success: true, data: { request, replayed, link, linkEmail: delivery?.linkEmail ?? null } });
 }
 
 teamApprovalRoutes.post("/:id/link", canManage, replaceLink);

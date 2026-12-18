@@ -3,10 +3,14 @@ import {
   approvalRequestStatusSchema,
   anyFrozenApprovalSnapshotSchema,
   MAX_CHECKLIST_ITEMS,
+  MAX_APPROVERS,
+  decisionSourceSchema,
   readinessGroups,
   type ApprovalCountResponse,
   type ApprovalLinkResponse,
+  type KeyedReplaceApprovalLinkInput,
   type ApprovalRequestDetail,
+  type ApproverSummary,
   type ApprovalRequestDetailResponse,
   type ApprovalRequestListResponse,
   type ApprovalRequestSummary,
@@ -136,6 +140,20 @@ function isReadiness(value: unknown): value is ReadinessResponse {
 export const isSnapshot = (value: unknown): value is AnyFrozenApprovalSnapshot =>
   anyFrozenApprovalSnapshotSchema.safeParse(value).success;
 
+const approverId = z.uuid();
+const approverEmail = z.email();
+const approvalTimestamp = z.iso.datetime({ offset: true });
+const isDecisionSummary = (value: unknown) => isRecord(value) &&
+  isDecision(value.decision) && approvalTimestamp.safeParse(value.createdAt).success;
+const isApproverEntry = (value: unknown): value is ApproverSummary =>
+  isRecord(value) && approverId.safeParse(value.id).success &&
+  isCount(value.position) && value.position < MAX_APPROVERS &&
+  isString(value.name) && value.name.trim().length > 0 &&
+  approverEmail.safeParse(value.email).success && approvalTimestamp.safeParse(value.expiresAt).success &&
+  (value.decision === null || isDecisionSummary(value.decision)) &&
+  (value.decisionSource === null || decisionSourceSchema.safeParse(value.decisionSource).success);
+const isApproverList = isListOf(isApproverEntry);
+
 function isSummary(value: unknown): value is ApprovalRequestSummary {
   if (!isRecord(value)) return false;
   const decision = value.decision;
@@ -143,6 +161,7 @@ function isSummary(value: unknown): value is ApprovalRequestSummary {
     isEnvironment(value.environment) && isReadinessDeployment(value.deployment) &&
     isString(value.approverName) && isString(value.approverEmail) && isString(value.expiresAt) &&
     isString(value.createdAt) &&
+    (!("approvers" in value) || isApproverList(value.approvers)) &&
     (decision === null || (isRecord(decision) && isDecision(decision.decision) && isString(decision.createdAt)));
 }
 
@@ -179,7 +198,8 @@ const isDetailResponse = (value: unknown): value is ApprovalRequestDetailRespons
 const isLinkEmail = (value: unknown) =>
   value === undefined || value === null || approvalLinkEmailStatusSchema.safeParse(value).success;
 const isLinkResponse = (value: unknown): value is ApprovalLinkResponse =>
-  isRecord(value) && isDetail(value.request) && isNullableString(value.link) && isLinkEmail(value.linkEmail);
+  isRecord(value) && isDetail(value.request) && isNullableString(value.link) && isLinkEmail(value.linkEmail) &&
+  (value.replayed === undefined || (typeof value.replayed === "boolean" && (!value.replayed || value.link === null)));
 const withLinkEmail = <T extends ApprovalLinkResponse>(outcome: ApprovalApiOutcome<T>): ApprovalApiOutcome<T> =>
   outcome.status === "success" ? { ...outcome, data: { ...outcome.data, linkEmail: outcome.data.linkEmail ?? null } } : outcome;
 const isRequestOnly = (value: unknown): value is { request: ApprovalRequestDetail } =>
@@ -266,23 +286,29 @@ export async function withdrawApprovalRequest(orgId: string, projectSlug: string
   return mapOutcome(res, isRequestOnly);
 }
 
-/**
- * Not idempotent: every call makes a new link and stops the previous one.
- * With `emailLink`, the API also emails the new link to the approver.
- */
+/** The caller owns the mutation key and reuses it for the same replacement intent. */
 export async function replaceApprovalLink(
   orgId: string,
   projectSlug: string,
   requestId: string,
   expectedActorId: string,
-  emailLink = false,
+  input: KeyedReplaceApprovalLinkInput,
+  approverId?: string,
 ) {
-  const res = await apiFetch(`${requestsPath(orgId, projectSlug)}/${encodeURIComponent(requestId)}/link`, {
+  const scope = approverId ? `/approvers/${encodeURIComponent(approverId)}` : "";
+  const res = await apiFetch(`${requestsPath(orgId, projectSlug)}/${encodeURIComponent(requestId)}${scope}/link`, {
     method: "POST",
     headers: actorHeader(expectedActorId),
-    body: emailLink ? JSON.stringify({ emailLink: true }) : "{}",
+    body: JSON.stringify(input),
   });
-  return withLinkEmail(mapOutcome(res, isLinkResponse));
+  if (!res.ok && ([408, 429].includes(res.status) || res.code === "APPROVAL_LINK_DELIVERY_IN_PROGRESS")) {
+    return { status: "unavailable", message: res.message } as const;
+  }
+  const outcome = withLinkEmail(mapOutcome(res, isLinkResponse));
+  if (outcome.status === "success" && !outcome.data.link && !outcome.data.replayed) {
+    return { status: "unavailable", message: MALFORMED_MESSAGE } as const;
+  }
+  return outcome;
 }
 
 export async function getApprovalCount(orgId: string) {

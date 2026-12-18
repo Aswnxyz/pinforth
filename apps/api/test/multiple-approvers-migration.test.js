@@ -6,9 +6,14 @@ import { assertTestDatabase } from "./database-url.js";
 
 const migrations = new URL("../prisma/migrations/", import.meta.url);
 const upgrade = "20261214130000_multiple_approval_approvers";
+const emailQuotaUpgrade = "20261214131000_approval_link_email_approver_quota";
+const rotationUpgrade = "20261214132000_approval_link_rotation_idempotency";
+const outboxUpgrade = "20261214133000_approval_link_email_outbox";
+const reliabilityUpgrade = "20261214134000_approval_delivery_reliability";
+const onBehalfUpgrade = "20261214140000_approval_on_behalf";
 const sql = (path) => readFile(new URL(`${path}/migration.sql`, migrations), "utf8");
 
-it("backfills populated approval requests, decisions and rotations without changing their historical values", async () => {
+it("backfills populated approval requests, decisions, rotations and email attempts", async () => {
   const url = new URL(process.env.TEST_DATABASE_URL);
   assertTestDatabase(url.href);
   const admin = new pg.Client({ connectionString: new URL("/postgres", url).href });
@@ -52,6 +57,10 @@ it("backfills populated approval requests, decisions and rotations without chang
         VALUES ($1, $2, 'CHANGES_REQUESTED', 'Keep me', 'Reviewer', 'reviewer@example.com', 'decision')`, [decision, decided]);
       await db.query(`INSERT INTO "ApprovalLinkRotation" (id, "approvalRequestId", "expiresAt")
         VALUES ($1, $2, now() + interval '1 day')`, [rotation, open]);
+      await db.query(`INSERT INTO "ApprovalLinkEmailAttempt" (id, "approvalRequestId", "organizationId", "createdAt")
+        SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3::timestamptz FROM generate_series(1, 3)
+        UNION ALL SELECT gen_random_uuid(), $4::uuid, $2::uuid, $3::timestamptz`, [open, org, at, decided]);
+      const attemptsBefore = (await db.query('SELECT * FROM "ApprovalLinkEmailAttempt" ORDER BY id')).rows;
       const requestsBefore = (await db.query('SELECT * FROM "ApprovalRequest" ORDER BY id')).rows;
       const decisionBefore = (await db.query('SELECT * FROM "ApprovalDecision"')).rows[0];
       const rotationBefore = (await db.query('SELECT * FROM "ApprovalLinkRotation"')).rows[0];
@@ -77,11 +86,69 @@ it("backfills populated approval requests, decisions and rotations without chang
       await expect(db.query('UPDATE "ApprovalApprover" SET position = 5 WHERE id = $1', [openApprover.id]))
         .rejects.toMatchObject({ code: "23514", constraint: "ApprovalApprover_position_check" });
 
+      // An old API writes a decision without an approver or resulting request status.
+      await expect(db.query(`INSERT INTO "ApprovalDecision"
+        (id, "approvalRequestId", decision, "confirmedName", "confirmedEmail", "clientMutationId")
+        VALUES (gen_random_uuid(), $1, 'APPROVED', 'Reviewer', 'reviewer@example.com', 'legacy-write')`, [open]))
+        .rejects.toMatchObject({ code: "23502", column: "approverId" });
+
+      // A request that already had multiple approvers before the quota migration
+      // has no way to identify the recipients of its historical emails.
+      await db.query(`INSERT INTO "ApprovalApprover"
+        (id, "approvalRequestId", position, name, email, "tokenHash", "expiresAt")
+        VALUES (gen_random_uuid(), $1, 1, 'Peer', 'peer@example.com', repeat('f', 64), now() + interval '1 day')`, [decided]);
+      await db.query(await sql(emailQuotaUpgrade));
+      expect((await db.query('SELECT * FROM "ApprovalLinkEmailAttempt" ORDER BY id')).rows)
+        .toEqual(attemptsBefore.map((row) => ({
+          ...row, approverId: row.approvalRequestId === open ? openApprover.id : null,
+        })));
+      await expect(db.query('UPDATE "ApprovalLinkEmailAttempt" SET "approverId" = $1 WHERE "approvalRequestId" = $2',
+        [decidedApprover.id, open])).rejects.toMatchObject({
+        code: "23503", constraint: "ApprovalLinkEmailAttempt_approverId_approvalRequestId_fkey",
+      });
+
+      await db.query(await sql(rotationUpgrade));
+      expect((await db.query('SELECT * FROM "ApprovalLinkRotation"')).rows)
+        .toEqual([{ ...rotationBefore, approverId: openApprover.id, clientMutationId: null }]);
+      const insertRotation = `INSERT INTO "ApprovalLinkRotation"
+        (id, "approvalRequestId", "approverId", "expiresAt", "clientMutationId")
+        VALUES (gen_random_uuid(), $1, $2, now() + interval '1 day', 'shared-key')`;
+      await db.query(insertRotation, [open, openApprover.id]);
+      await db.query(insertRotation, [decided, decidedApprover.id]);
+      await expect(db.query(insertRotation, [open, openApprover.id])).rejects.toMatchObject({
+        code: "23505", constraint: "ApprovalLinkRotation_request_approver_mutation_key",
+      });
+
+      await db.query(await sql(outboxUpgrade));
+      expect((await db.query('SELECT * FROM "ApprovalLinkEmailAttempt" ORDER BY id')).rows)
+        .toEqual(attemptsBefore.map((row) => ({
+          ...row, approverId: row.approvalRequestId === open ? openApprover.id : null,
+          deliveryState: null, encryptedLink: null, sendUntil: null,
+        })));
+
+      const legacySend = randomUUID();
+      await db.query(`INSERT INTO "ApprovalLinkEmailAttempt"
+        (id, "approvalRequestId", "organizationId", "approverId", "createdAt", "deliveryState")
+        VALUES ($1, $2, $3, $4, clock_timestamp() - interval '90 minutes', 'SENT')`,
+        [legacySend, decided, org, decidedApprover.id]);
+      await db.query(await sql(reliabilityUpgrade));
+      const { rows: [migratedSend] } = await db.query(
+        'SELECT "dispatchStartedAt", "deliveryState" FROM "ApprovalLinkEmailAttempt" WHERE id = $1', [legacySend]);
+      expect(migratedSend).toEqual({ dispatchStartedAt: expect.any(Date), deliveryState: "SENT" });
+      expect((await db.query(`SELECT "dispatchStartedAt", "encryptionKeyId", "nextDeliveryAt", "deliveryReason"
+        FROM "ApprovalLinkEmailAttempt" WHERE id <> $1`, [legacySend])).rows)
+        .toEqual(attemptsBefore.map(() => ({
+          dispatchStartedAt: null, encryptionKeyId: null, nextDeliveryAt: null, deliveryReason: null,
+        })));
+
+      // The combined API requires the BE-4 schema for its approval detail queries.
+      await db.query(await sql(onBehalfUpgrade));
+
       // The API is imported only after pointing it at the upgraded database.
       vi.stubEnv("DATABASE_URL", url.href);
       const { prisma } = await import("../src/lib/prisma.js");
       try {
-        const { publicApproval } = await import("./approval-fixtures.js");
+        const { approvalActor, publicApproval } = await import("./approval-fixtures.js");
         const original = await publicApproval("get", openToken).expect(200);
         expect(original.body.data).toMatchObject({ status: "OPEN", snapshot: frozen.client, decision: null });
         const historical = await publicApproval("get", decidedToken).expect(200);
@@ -89,6 +156,10 @@ it("backfills populated approval requests, decisions and rotations without chang
           status: "CHANGES_REQUESTED", snapshot: frozen.client,
           decision: { decision: "CHANGES_REQUESTED", note: "Keep me", confirmedName: "Reviewer" },
         });
+        const owner = await approvalActor("owner@example.com", { organizationId: org });
+        const rotated = await owner.mutate("post",
+          `/organizations/${org}/projects/site/approval-requests/${open}/link`, { emailLink: true }).expect(200);
+        expect(rotated.body.data).toMatchObject({ link: expect.stringContaining("#token="), linkEmail: "RATE_LIMITED" });
       } finally {
         await prisma.$disconnect();
         vi.unstubAllEnvs();

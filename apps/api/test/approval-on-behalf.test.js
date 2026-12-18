@@ -102,6 +102,20 @@ it("records decisions despite expired links, and rejects a decided approver or c
   expect(pending.body.data).toMatchObject({ status: "CHANGES_REQUESTED", decision: null });
   expect(pending.text).not.toMatch(/Client note|PRIVATE-EVIDENCE-NOTE/);
   expect(await prisma.approvalDecision.count()).toBe(2);
+  await mail.waitForPendingMail();
+  const teamNotices = mail.testOutbox.filter(({ subject }) => subject.endsWith("(recorded on behalf)"));
+  expect(teamNotices).toHaveLength(2);
+  expect(teamNotices).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      subject: "Client Website: v1 approved (recorded on behalf)",
+      text: expect.stringContaining(`Decision for v1: approved. Recorded by owner on behalf of ${first.name} (Email)`),
+    }),
+    expect.objectContaining({
+      subject: "Client Website: v1 changes requested (recorded on behalf)",
+      text: expect.stringContaining(`Decision for v1: changes requested. Recorded by owner on behalf of ${second.name} (Meeting)`),
+    }),
+  ]));
+  expect(teamNotices.every(({ text }) => !text.includes("PRIVATE-EVIDENCE-NOTE"))).toBe(true);
 });
 
 it("scopes approval evidence to its manager, purpose, project and request and keeps consumed evidence immutable and team-only", async () => {
@@ -227,6 +241,58 @@ it("sends only one post-commit notice across concurrent retries and rejects reus
   expect(await prisma.notification.count({ where: { kind: "APPROVAL_DECIDED" } })).toBe(1);
 });
 
+it("returns the persisted SENT outcome when the replay polling deadline has already elapsed", async () => {
+  const site = await approvalSite();
+  const { request: approval } = await open(site);
+  const payload = input();
+  const smtpStarted = Promise.withResolvers();
+  const finishSmtp = Promise.withResolvers();
+  const send = mail.sendMailWithDeadline;
+  const notice = vi.fn(async () => {
+    smtpStarted.resolve();
+    await finishSmtp.promise;
+  });
+  vi.spyOn(mail, "sendMailWithDeadline").mockImplementation((message) =>
+    message.to === approval.approverEmail ? notice(message) : send(message));
+
+  const original = decide(site, approval, payload).expect(201).then((response) => response);
+  try {
+    await Promise.race([
+      smtpStarted.promise,
+      original.then(() => { throw new Error("Decision returned before sending the notice"); }),
+    ]);
+    let attemptedAt;
+    const transaction = prisma.$transaction.bind(prisma);
+    vi.spyOn(prisma, "$transaction").mockImplementation(async (...args) => {
+      const result = await transaction(...args);
+      if (result?.send === false && result.notice?.status === null) {
+        attemptedAt = result.notice.attemptedAt;
+        // The replay has already read the pending row. Let the original
+        // finish before returning that stale snapshot to the replay.
+        finishSmtp.resolve();
+        await original;
+        vi.spyOn(Date, "now").mockReturnValue(
+          attemptedAt.getTime() + (mail.MAIL_SEND_TIMEOUT_SECONDS + 1) * 1000 + 1,
+        );
+      }
+      return result;
+    });
+
+    const replay = await decide(site, approval, payload).expect(200);
+    const created = await original;
+    expect(created.body.data.approverEmail).toBe("SENT");
+    expect(replay.body.data).toEqual(created.body.data);
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(await prisma.approvalOnBehalfNotice.findMany({
+      select: { status: true, attemptedAt: true },
+    })).toEqual([{ status: "SENT", attemptedAt }]);
+    expect(attemptedAt).toBeInstanceOf(Date);
+  } finally {
+    finishSmtp.resolve();
+    vi.restoreAllMocks();
+  }
+});
+
 it("reports SMTP failure without rolling back, releasing the attempt, or resending on retry", async () => {
   const site = await approvalSite();
   const { request: approval } = await open(site);
@@ -244,7 +310,7 @@ it("reports SMTP failure without rolling back, releasing the attempt, or resendi
   expect(await prisma.approvalLinkEmailAttempt.count()).toBe(0);
 });
 
-it("keeps the per-request notice and link quotas independent in both directions", async () => {
+it("emails all five approvers independently of approval-link attempts", async () => {
   const site = await approvalSite();
   const { request: approval } = await open(site, 5);
   const linkPath = `${site.approvals}/${approval.id}/approvers/${approval.approvers[4].id}/link`;
@@ -253,29 +319,26 @@ it("keeps the per-request notice and link quotas independent in both directions"
     expect((await decide(site, approval, input(), approver).expect(201)).body.data.approverEmail).toBe("SENT");
   }
   const payload = input();
-  const limited = await decide(site, approval, payload, approval.approvers[3]).expect(201);
-  expect(limited.body.data.approverEmail).toBe("RATE_LIMITED");
-  expect((await decide(site, approval, payload, approval.approvers[3]).expect(200)).body.data).toEqual(limited.body.data);
+  const fourth = await decide(site, approval, payload, approval.approvers[3]).expect(201);
+  expect(fourth.body.data.approverEmail).toBe("SENT");
+  expect((await decide(site, approval, payload, approval.approvers[3]).expect(200)).body.data).toEqual(fourth.body.data);
+  expect(await prisma.approvalOnBehalfNotice.count({ where: { attemptedAt: { not: null } } })).toBe(4);
   expect(await prisma.approvalLinkEmailAttempt.count()).toBe(0);
   for (let i = 0; i < 3; i++) expect((await rotate()).body.data.linkEmail).toBe("SENT");
   expect((await rotate()).body.data.linkEmail).toBe("RATE_LIMITED");
   expect((await decide(site, approval, input(), approval.approvers[4]).expect(201)).body.data).toMatchObject({
-    status: "APPROVED", approverEmail: "RATE_LIMITED",
+    status: "APPROVED", approverEmail: "SENT",
   });
-
-  const { request: second } = await open(site);
-  for (let i = 0; i < 3; i++) {
-    expect((await site.owner.mutate("post", `${site.approvals}/${second.id}/link`, { emailLink: true }).expect(200))
-      .body.data.linkEmail).toBe("SENT");
-  }
-  expect((await decide(site, second, input()).expect(201)).body.data.approverEmail).toBe("SENT");
-  expect(await prisma.approvalOnBehalfNotice.count({ where: { attemptedAt: { not: null } } })).toBe(4);
-  expect(await prisma.approvalLinkEmailAttempt.count()).toBe(6);
+  await mail.waitForPendingMail();
+  const approverNotices = mail.testOutbox.filter(({ subject }) => subject === "Your decision for Client Website v1 was recorded");
+  expect(approverNotices.map(({ to }) => to).sort()).toEqual(approval.approvers.map(({ email }) => email).sort());
+  expect(await prisma.approvalOnBehalfNotice.count({ where: { attemptedAt: { not: null } } })).toBe(5);
+  expect(await prisma.approvalLinkEmailAttempt.count()).toBe(3);
 });
 
-it("enforces the rolling organization window independently in both directions", async () => {
+it("reserves the last organization attempt once under concurrency and keeps link quotas separate", async () => {
   const site = await approvalSite();
-  const { request: first } = await open(site);
+  const { request: first } = await open(site, 2);
   // Seed 19 recent notice reservations and one outside the rolling hour.
   await prisma.$executeRaw`
     WITH requests AS (
@@ -296,29 +359,35 @@ it("enforces the rolling organization window independently in both directions", 
       FROM approvers RETURNING id, "approvalRequestId"
     )
     INSERT INTO "ApprovalOnBehalfNotice" ("decisionId", "organizationId", status, "attemptedAt")
-    SELECT decisions.id, ${site.org.id}::uuid, 'SENT', now() - CASE WHEN requests."clientMutationId" = 'old-1'
+    SELECT decisions.id, ${site.org.id}::uuid, 'FAILED', now() - CASE WHEN requests."clientMutationId" = 'old-1'
       THEN interval '61 minutes' ELSE interval '5 minutes' END
     FROM decisions JOIN requests ON requests.id = decisions."approvalRequestId"
   `;
-  expect((await decide(site, first, input()).expect(201)).body.data.approverEmail).toBe("SENT");
+  const payloads = first.approvers.map(() => input());
+  const results = await Promise.all(first.approvers.map((approver, index) =>
+    decide(site, first, payloads[index], approver).expect(201)));
+  expect(results.map(({ body }) => body.data.approverEmail).sort()).toEqual(["RATE_LIMITED", "SENT"]);
+  const limited = results.findIndex(({ body }) => body.data.approverEmail === "RATE_LIMITED");
+  expect((await decide(site, first, payloads[limited], first.approvers[limited]).expect(200)).body.data)
+    .toEqual(results[limited].body.data);
+
   const { request: second } = await open(site);
   const rotate = (id) => site.owner.mutate("post", `${site.approvals}/${id}/link`, { emailLink: true }).expect(200);
   expect((await rotate(second.id)).body.data.linkEmail).toBe("SENT");
-  expect((await decide(site, second, input()).expect(201)).body.data.approverEmail).toBe("RATE_LIMITED");
 
   await prisma.approvalLinkEmailAttempt.createMany({ data: Array.from({ length: 19 }, () => ({
     organizationId: site.org.id, approvalRequestId: first.id,
   })) });
-  const previous = await prisma.approvalOnBehalfNotice.findFirstOrThrow({
-    where: { organizationId: site.org.id, attemptedAt: { gt: new Date(Date.now() - 10 * 60_000) } },
-    orderBy: { attemptedAt: "asc" },
-  });
-  await prisma.approvalOnBehalfNotice.update({
-    where: { decisionId: previous.decisionId }, data: { attemptedAt: new Date(Date.now() - 61 * 60_000) },
-  });
-  const { request: third } = await open(site);
-  expect((await rotate(third.id)).body.data.linkEmail).toBe("RATE_LIMITED");
-  expect((await decide(site, third, input()).expect(201)).body.data.approverEmail).toBe("SENT");
+  await prisma.$executeRaw`
+    UPDATE "ApprovalOnBehalfNotice" SET "attemptedAt" = now() - interval '61 minutes'
+    WHERE "decisionId" = (
+      SELECT "decisionId" FROM "ApprovalOnBehalfNotice"
+      WHERE "organizationId" = ${site.org.id}::uuid AND "attemptedAt" > now() - interval '1 hour'
+      ORDER BY "attemptedAt", "decisionId" LIMIT 1
+    )
+  `;
+  expect((await rotate(second.id)).body.data.linkEmail).toBe("RATE_LIMITED");
+  expect((await decide(site, second, input()).expect(201)).body.data.approverEmail).toBe("SENT");
   expect(await prisma.approvalLinkEmailAttempt.count()).toBe(20);
   expect(await prisma.approvalOnBehalfNotice.count({ where: { status: "RATE_LIMITED", attemptedAt: null } })).toBe(1);
 });

@@ -10,6 +10,8 @@ const fonts = {
   heading: openFont(readFileSync(new URL("./fonts/NotoSans-Bold.ttf", import.meta.url))),
 };
 
+const issueDisplayLimit = 100;
+
 const statusLabels = {
   OPEN: "Open",
   APPROVED: "Approved",
@@ -28,7 +30,10 @@ const issueLabels = {
 
 const utc = (value) => value ? new Date(value).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC") : "—";
 
+const redactPdfCapabilities = (value) => withoutCapabilities(value).replace(/pf_mcp_[\w-]+/gi, "[redacted]");
+
 function canonicalize(value) {
+  if (typeof value === "string") return redactPdfCapabilities(value);
   if (Array.isArray(value)) return value.map(canonicalize);
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]));
@@ -36,7 +41,10 @@ function canonicalize(value) {
   return value;
 }
 
-function approverRecord({ name, email, decision }) {
+function approverRecord({ name, email, decision, isViewer }) {
+  const summary = { name, decision: decision?.decision ?? null };
+  if (isViewer === false) return { ...summary, onBehalf: decision?.source === "TEAM_ON_BEHALF" };
+
   let method = null;
   if (decision?.source === "APPROVER_LINK") {
     method = "Approver link";
@@ -44,34 +52,36 @@ function approverRecord({ name, email, decision }) {
     const member = decision.recordedBy?.name ?? "A team member";
     method = `Recorded by ${member} on behalf of ${name} (${onBehalfMethodLabels[decision.method]})`;
   }
-  return {
-    name,
-    email,
-    decision: decision?.decision ?? null,
+  const receipt = {
+    ...summary,
     decidedAt: decision?.createdAt.toISOString() ?? null,
     method,
     note: decision?.note ?? null,
-    evidenceCount: decision?._count.evidence ?? 0,
   };
+  return isViewer
+    ? { ...receipt, confirmedName: decision?.confirmedName ?? null }
+    : { ...receipt, email, evidenceCount: decision?._count.evidence ?? 0 };
 }
 
 function supportedText(value, font) {
-  return Array.from(withoutCapabilities(String(value)), (character) => {
+  return Array.from(redactPdfCapabilities(String(value)), (character) => {
     if (character === "\n" || character === "\t") return character;
     return font.hasGlyphForCodePoint(character.codePointAt(0)) ? character : "?";
   }).join("");
 }
 
 function filenamePart(value, fallback) {
-  return withoutCapabilities(value).normalize("NFKD").replace(/\p{M}/gu, "")
+  return redactPdfCapabilities(value).normalize("NFKD").replace(/\p{M}/gu, "")
     .replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 80).replace(/^-+|-+$/g, "") || fallback;
 }
 
 export async function renderSignoffPdf(row, generatedAt = new Date()) {
   const snapshot = anyFrozenApprovalSnapshotSchema.parse(row.snapshot.client);
   const decisions = row.approvers.map(approverRecord);
-  const decidedAt = row.approvers.find(({ decision }) =>
-    decision && decision.requestStatusAfterDecision === row.status)?.decision.createdAt;
+  const isDecided = row.status === "APPROVED" || row.status === "CHANGES_REQUESTED";
+  const decidedAt = isDecided
+    ? row.approvers.find(({ decision }) => decision?.requestStatusAfterDecision === row.status)?.decision.createdAt
+    : undefined;
   const fingerprint = createHash("sha256")
     .update(JSON.stringify(canonicalize({ snapshot, decisions }))).digest("hex");
   const document = new PDFDocument({
@@ -109,7 +119,7 @@ export async function renderSignoffPdf(row, generatedAt = new Date()) {
   field("Request ID", row.id);
   field("Status", statusLabels[row.status]);
   field("Created", utc(row.createdAt));
-  field("Decided", utc(decidedAt));
+  if (decidedAt) field("Decided", utc(decidedAt));
 
   section("Deployment");
   field("Label", snapshot.deployment.label);
@@ -120,12 +130,17 @@ export async function renderSignoffPdf(row, generatedAt = new Date()) {
   section("Approvers");
   for (const approver of decisions) {
     text(approver.name, { font: "heading" });
-    field("Email", approver.email);
+    if ("email" in approver) field("Email", approver.email);
     field("Decision", approver.decision ? statusLabels[approver.decision] : "Pending");
-    field("Decision time", utc(approver.decidedAt));
-    field("Decision method", approver.method);
-    field("Decision note", approver.note);
-    field("Evidence attachments", approver.evidenceCount);
+    if ("decidedAt" in approver) {
+      if (approver.confirmedName) field("Confirmed name", approver.confirmedName);
+      field("Decision time", utc(approver.decidedAt));
+      field("Decision method", approver.method);
+      field("Decision note", approver.note);
+    } else if (approver.onBehalf) {
+      field("Decision method", "Recorded on behalf");
+    }
+    if ("evidenceCount" in approver) field("Evidence attachments", approver.evidenceCount);
     document.moveDown(0.45);
   }
 
@@ -136,9 +151,11 @@ export async function renderSignoffPdf(row, generatedAt = new Date()) {
   }
   section("Frozen issues");
   if (!snapshot.issues.length) text("No issues included.");
-  for (const issue of snapshot.issues) {
+  for (const issue of snapshot.issues.slice(0, issueDisplayLimit)) {
     text(`#${issue.number} ${issue.title} — ${issueLabels[issue.state]}`);
   }
+  const omittedIssues = snapshot.issues.length - issueDisplayLimit;
+  if (omittedIssues > 0) text(`+${omittedIssues} more`);
 
   if (snapshot.version === 2) {
     section("Release checklist");
