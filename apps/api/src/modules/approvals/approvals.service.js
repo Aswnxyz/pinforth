@@ -12,6 +12,7 @@ import { env } from "../../config/env.js";
 import { AppError, forbidden, notFound, unauthorized } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { generateOpaqueToken, hashToken } from "../auth/tokens.js";
+import { consumeAttachments } from "../attachments/attachments.service.js";
 import { buildCursorWhere, decodeDeploymentCursor, encodeCursor } from "../deployments/deployments.service.js";
 import { lockOrganizationMembership } from "../organizations/members.service.js";
 import { enqueueApprovalDecision } from "../notifications/notification-events.js";
@@ -29,12 +30,13 @@ import { enqueueApprovalLinkEmails, invalidatePendingApprovalLinkEmails } from "
 const linkLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 const decisionSummarySelect = { decision: true, createdAt: true };
 const receiptSelect = { ...decisionSummarySelect, note: true, confirmedName: true };
+const attributionSelect = { source: true, method: true, recordedBy: { select: { name: true } } };
 const decisionSelect = {
   ...receiptSelect, id: true, approvalRequestId: true, confirmedEmail: true, clientMutationId: true,
 };
 const approverSelect = {
   id: true, position: true, name: true, email: true, expiresAt: true,
-  decision: { select: { ...decisionSummarySelect, source: true } },
+  decision: { select: { ...decisionSummarySelect, ...attributionSelect } },
 };
 const orderedApprovers = { orderBy: { position: "asc" }, select: approverSelect };
 const summarySelect = {
@@ -49,7 +51,12 @@ const detailSelect = {
   hiddenIssueIds: true, snapshot: true, createdById: true, withdrawnById: true,
   withdrawnAt: true, supersededAt: true, supersededById: true, supersededByRequestId: true,
   approvers: {
-    ...orderedApprovers, select: { ...approverSelect, decision: { select: { ...decisionSelect, source: true } } },
+    ...orderedApprovers, select: {
+      ...approverSelect, decision: { select: {
+        ...decisionSelect, ...attributionSelect, recordedById: true, evidenceNote: true,
+        evidence: { select: { id: true }, orderBy: { id: "asc" } },
+      } },
+    },
   },
   linkRotations: {
     select: { id: true, approverId: true, rotatedById: true, createdAt: true, expiresAt: true },
@@ -62,12 +69,21 @@ const keyReused = () => new AppError(409, "IDEMPOTENCY_KEY_REUSED", "The mutatio
 const invalidToken = () => unauthorized("Invalid approval token");
 const requestNotFound = () => notFound("Approval request not found");
 
+const onBehalfAttribution = (row) => row?.source === "TEAM_ON_BEHALF"
+  ? { source: row.source, method: row.method, recordedByName: row.recordedBy?.name ?? "A team member" }
+  : {};
+
 const toDecisionSummary = (row) => row ? { decision: row.decision, createdAt: row.createdAt.toISOString() } : null;
+const toTeamEvidence = (row) => row?.source === "TEAM_ON_BEHALF" ? {
+  ...onBehalfAttribution(row), recordedById: row.recordedById, evidenceNote: row.evidenceNote,
+  evidenceIds: row.evidence.map(({ id }) => id),
+} : {};
 
 function toSummary(row) {
   const approvers = row.approvers.map(({ decision, expiresAt, ...approver }) => ({
     ...approver, expiresAt: expiresAt.toISOString(), decision: toDecisionSummary(decision),
     decisionSource: decision?.source ?? null,
+    ...onBehalfAttribution(decision),
   }));
   const [first] = approvers;
   // Legacy identity is display-only. Link operations still require an approver row.
@@ -89,9 +105,14 @@ function toSummary(row) {
 
 function toDetail(row) {
   const legacyDecision = row.approvers[0]?.decision;
-  const { source: _source, ...legacyFields } = legacyDecision ?? {};
+  const { source: _source, method: _method, recordedBy: _recorder, recordedById: _id,
+    evidence: _evidence, evidenceNote: _note, ...legacyFields } = legacyDecision ?? {};
+  const summary = toSummary(row);
   return {
-    ...toSummary(row),
+    ...summary,
+    approvers: summary.approvers.map((entry, index) => ({
+      ...entry, ...toTeamEvidence(row.approvers[index].decision),
+    })),
     message: row.message,
     blockersAcknowledged: row.blockersAcknowledged,
     blockerNote: row.blockerNote,
@@ -108,7 +129,9 @@ function toDetail(row) {
       createdAt: rotation.createdAt.toISOString(),
       expiresAt: rotation.expiresAt.toISOString(),
     })),
-    decision: legacyDecision ? { ...legacyFields, createdAt: legacyDecision.createdAt.toISOString() } : null,
+    decision: legacyDecision ? {
+      ...legacyFields, createdAt: legacyDecision.createdAt.toISOString(), ...toTeamEvidence(legacyDecision),
+    } : null,
   };
 }
 
@@ -126,7 +149,7 @@ function issueLink(now) {
   };
 }
 
-async function runTransaction(work, { creation = false } = {}) {
+async function runTransaction(work, { creation = false, retryUnique = creation } = {}) {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await prisma.$transaction(work, {
@@ -137,7 +160,7 @@ async function runTransaction(work, { creation = false } = {}) {
       // serializable snapshot could not see. Re-read both on a fresh snapshot.
       const sqlState = error?.meta?.driverAdapterError?.cause?.originalCode ?? error?.meta?.code ??
         error?.cause?.originalCode ?? error?.originalCode;
-      const retryable = error?.code === "P2034" || (creation && error?.code === "P2002") ||
+      const retryable = error?.code === "P2034" || (retryUnique && error?.code === "P2002") ||
         ["40001", "40P01"].includes(sqlState);
       if (!retryable || attempt >= 3) throw error;
     }
@@ -408,8 +431,9 @@ function requireUnexpired(request, now = new Date()) {
   }
 }
 
-const toReceipt = ({ decision, note, confirmedName, createdAt }) => ({
-  decision, note, confirmedName, createdAt: createdAt.toISOString(),
+const toReceipt = (row) => ({
+  decision: row.decision, note: row.note, confirmedName: row.confirmedName, createdAt: row.createdAt.toISOString(),
+  ...onBehalfAttribution(row),
 });
 
 export async function getPublicApproval({ id, tokenHash }) {
@@ -417,7 +441,7 @@ export async function getPublicApproval({ id, tokenHash }) {
     const approver = await tx.approvalApprover.findUnique({
       where: { id, tokenHash },
       select: {
-        expiresAt: true, decision: { select: receiptSelect },
+        expiresAt: true, decision: { select: { ...receiptSelect, ...attributionSelect } },
         approvalRequest: {
           select: {
             status: true, snapshot: true,
@@ -454,7 +478,7 @@ export async function recordPublicDecision({ id, approvalRequestId, tokenHash },
       where: { id, tokenHash, approvalRequestId },
       select: {
         expiresAt: true, email: true,
-        decision: { select: { ...decisionSelect, requestStatusAfterDecision: true } },
+        decision: { select: { ...decisionSelect, source: true, requestStatusAfterDecision: true } },
         approvalRequest: {
           select: { status: true, createdById: true, project: { select: { organizationId: true } } },
         },
@@ -466,7 +490,7 @@ export async function recordPublicDecision({ id, approvalRequestId, tokenHash },
     const now = new Date();
     requireUnexpired(approver, now);
     const existing = approver.decision;
-    if (existing?.clientMutationId === input.clientMutationId) {
+    if (existing?.source === "APPROVER_LINK" && existing.clientMutationId === input.clientMutationId) {
       if (existing.decision !== input.decision || existing.note !== input.note ||
           existing.confirmedName !== input.confirmedName || existing.confirmedEmail !== input.confirmedEmail) {
         throw keyReused();
@@ -478,28 +502,80 @@ export async function recordPublicDecision({ id, approvalRequestId, tokenHash },
       throw new AppError(403, "APPROVER_EMAIL_MISMATCH", "Confirm the email address designated for this approval");
     }
 
-    let status = input.decision;
-    if (status === "APPROVED") {
-      const pending = await tx.approvalApprover.findFirst({
-        where: { approvalRequestId, id: { not: id }, decision: { is: null } }, select: { id: true },
-      });
-      if (pending) status = "OPEN";
-    }
-    const decision = await tx.approvalDecision.create({
-      data: {
-        ...input, approvalRequestId, approverId: id, requestStatusAfterDecision: status,
-        ipAddress: ipAddress?.slice(0, 45) ?? null,
-        userAgent: userAgent?.slice(0, 512) ?? null,
-        createdAt: now,
-      },
-      select: { ...receiptSelect, id: true },
+    const { status, decision } = await finalizeDecision(tx, {
+      ...input, approvalRequestId, approverId: id,
+      ipAddress: ipAddress?.slice(0, 45) ?? null,
+      userAgent: userAgent?.slice(0, 512) ?? null,
+      createdAt: now,
     });
-    if (status !== "OPEN") {
-      await tx.approvalRequest.update({ where: { id: approvalRequestId }, data: { status }, select: { id: true } });
-    }
     const event = await enqueueApprovalDecision(tx, request.project.organizationId, decision.id, request.createdById);
     return { created: true, status, decision: toReceipt(decision), event };
   });
+  if (event) dispatchNotificationAfterCommit(event);
+  return response;
+}
+
+// Both decision channels already hold the request lock when finalizing.
+async function finalizeDecision(tx, fields) {
+  const { approvalRequestId, approverId } = fields;
+  let status = fields.decision;
+  if (status === "APPROVED" && await tx.approvalApprover.findFirst({
+    where: { approvalRequestId, id: { not: approverId }, decision: { is: null } }, select: { id: true },
+  })) status = "OPEN";
+
+  const decision = await tx.approvalDecision.create({
+    data: { ...fields, requestStatusAfterDecision: status },
+    select: { ...receiptSelect, id: true },
+  });
+  if (status !== "OPEN") {
+    await tx.approvalRequest.update({ where: { id: approvalRequestId }, data: { status }, select: { id: true } });
+  }
+  return { status, decision };
+}
+
+export async function recordDecisionOnBehalf({ id: projectId, organizationId }, actorId, approvalRequestId, approverId, input) {
+  const { evidenceIds, ...fields } = input;
+  const { event, ...response } = await runTransaction(async (tx) => {
+    await lockManager(tx, organizationId, actorId);
+    await lockRequest(tx, approvalRequestId, projectId);
+
+    const previous = await tx.approvalDecision.findUnique({
+      where: { recordedById_clientMutationId: { recordedById: actorId, clientMutationId: fields.clientMutationId } },
+      select: {
+        id: true, approvalRequestId: true, approverId: true, decision: true, method: true, note: true,
+        evidenceNote: true, requestStatusAfterDecision: true, evidence: { select: { id: true }, orderBy: { id: "asc" } },
+      },
+    });
+    if (previous) {
+      if (previous.approvalRequestId !== approvalRequestId || previous.approverId !== approverId ||
+          previous.decision !== fields.decision || previous.method !== fields.method ||
+          previous.note !== fields.note || previous.evidenceNote !== fields.evidenceNote ||
+          !isDeepStrictEqual(previous.evidence.map(({ id }) => id), evidenceIds)) throw keyReused();
+      return { created: false, status: previous.requestStatusAfterDecision, decisionId: previous.id };
+    }
+
+    const approver = await tx.approvalApprover.findUnique({
+      where: { id: approverId, approvalRequestId },
+      select: {
+        name: true, email: true, decision: { select: { id: true } },
+        approvalRequest: { select: { status: true, createdById: true } },
+      },
+    });
+    if (!approver) throw notFound("Approver not found");
+    if (approver.decision || approver.approvalRequest.status !== "OPEN") {
+      throw new AppError(409, "APPROVER_ALREADY_DECIDED", "The approval request is closed or the approver has already decided");
+    }
+
+    const { status, decision } = await finalizeDecision(tx, {
+      ...fields, approvalRequestId, approverId, source: "TEAM_ON_BEHALF", recordedById: actorId,
+      confirmedName: approver.name, confirmedEmail: approver.email,
+    });
+    await consumeAttachments(tx, evidenceIds, {
+      organizationId, projectId, uploaderId: actorId, purpose: "APPROVAL_EVIDENCE", approvalRequestId,
+    }, { approvalDecisionId: decision.id });
+    const event = await enqueueApprovalDecision(tx, organizationId, decision.id, approver.approvalRequest.createdById);
+    return { created: true, status, decisionId: decision.id, event };
+  }, { retryUnique: true });
   if (event) dispatchNotificationAfterCommit(event);
   return response;
 }

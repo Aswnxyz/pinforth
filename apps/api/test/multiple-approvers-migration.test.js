@@ -10,6 +10,7 @@ const emailQuotaUpgrade = "20261214131000_approval_link_email_approver_quota";
 const rotationUpgrade = "20261214132000_approval_link_rotation_idempotency";
 const outboxUpgrade = "20261214133000_approval_link_email_outbox";
 const reliabilityUpgrade = "20261214134000_approval_delivery_reliability";
+const onBehalfUpgrade = "20261214140000_approval_on_behalf";
 const sql = (path) => readFile(new URL(`${path}/migration.sql`, migrations), "utf8");
 
 it("backfills populated approval requests, decisions, rotations and email attempts", async () => {
@@ -139,6 +140,9 @@ it("backfills populated approval requests, decisions, rotations and email attemp
         .toEqual(attemptsBefore.map(() => ({
           dispatchStartedAt: null, encryptionKeyId: null, nextDeliveryAt: null, deliveryReason: null,
         })));
+
+      // The combined API requires the BE-4 schema for its approval detail queries.
+      await db.query(await sql(onBehalfUpgrade));
 
       // The API is imported only after pointing it at the upgraded database.
       vi.stubEnv("DATABASE_URL", url.href);

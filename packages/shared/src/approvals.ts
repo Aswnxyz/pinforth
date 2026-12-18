@@ -2,7 +2,7 @@ import { z } from "zod";
 import { approvalLinkEmailOptionsSchema, type ApprovalLinkEmailStatus } from "./notifications.js";
 import type { IssueCloseReason, IssuePriority, IssueStatus } from "./issues.js";
 import type {
-  AnyFrozenApprovalSnapshot, ApprovalLinkEntry, ApprovalProgress, ApproverSummary,
+  AnyFrozenApprovalSnapshot, ApprovalLinkEntry, ApprovalProgress, ApproverSummary, OnBehalfMethod,
   PublicCurrentApprovalV2Response, ReadinessChecklist,
 } from "./release-signoff.js";
 import type { VerificationResult } from "./verification.js";
@@ -167,6 +167,9 @@ export interface ApprovalDecisionSummary {
 export interface PublicApprovalReceipt extends ApprovalDecisionSummary {
   note: string | null;
   confirmedName: string;
+  source?: "TEAM_ON_BEHALF";
+  recordedByName?: string;
+  method?: OnBehalfMethod;
 }
 
 export interface TeamApprovalDecision extends PublicApprovalReceipt {
@@ -174,6 +177,9 @@ export interface TeamApprovalDecision extends PublicApprovalReceipt {
   approvalRequestId: string;
   confirmedEmail: string;
   clientMutationId: string;
+  recordedById?: string | null;
+  evidenceNote?: string;
+  evidenceIds?: string[];
 }
 
 export interface ApprovalRequestSummary {

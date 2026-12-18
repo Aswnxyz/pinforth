@@ -17,7 +17,7 @@ Out of scope: emails to guest reviewers about progress, an in-app notification l
 
 | Kind | Trigger | Recipients | When sent |
 | --- | --- | --- | --- |
-| `APPROVAL_DECIDED` | A client approves or requests changes (`POST /approvals/current/decision`, first decision only) | The request's creator if still a member, plus every `OWNER` and `ADMIN` | Right after commit |
+| `APPROVAL_DECIDED` | An approver decides via `POST /approvals/current/decision` or a manager records a decision on the approver’s behalf. Replays do not enqueue another notification. | The request's creator if still a member, plus every `OWNER` and `ADMIN` | Right after commit |
 | `GUEST_FEEDBACK` | A guest submits a report (`POST /widget/issues`, not on replay) | The round's creator; if none or no longer a member, every `OWNER` and `ADMIN` | Batched (section 4) |
 | `GUEST_REPLY` | A guest replies (client-progress-v1 section 5.3, not on replay) | The issue's assignee; else the round's creator; else every `OWNER` and `ADMIN` | Right after commit |
 
@@ -92,7 +92,7 @@ All emails use `renderEmail` (escaped text and HTML), the configured `MAIL_FROM`
 
 | Kind | Subject | Body | Button |
 | --- | --- | --- | --- |
-| `APPROVAL_DECIDED` | `{Project}: {deployment label} approved` or `… changes requested` | Approver confirmed name, decision, time, note (first 500 characters) | `APP_URL/w/{orgSlug}/projects/{projectSlug}/release/requests/{requestId}` |
+| `APPROVAL_DECIDED` | `{Project}: {deployment label} approved` or `… changes requested`, with `(recorded on behalf)` for team recordings | Approver confirmed name, decision, time, note (first 500 characters). For on-behalf decisions, includes the recorder and method. | `APP_URL/w/{orgSlug}/projects/{projectSlug}/release/requests/{requestId}` |
 | `GUEST_FEEDBACK` | `{Project}: {n} new report(s) from {reviewer}` | Round name, then `#number title` for each report | Each title links to `…/issues/{number}`; button opens `…/issues` |
 | `GUEST_REPLY` | `{Project}: #{number} {title} — reply from {reviewer}` | Reply text (first 1,000 characters) | `…/issues/{number}` |
 
@@ -135,6 +135,10 @@ A claim erases the ciphertext before SMTP starts. Explicit SMTP rejections are r
 The reservation limits are three attempts per request and approver and twenty per organization in a rolling hour. The dispatcher atomically checks and records a separate organization limit of twenty SMTP permits before transport. A permit counts for one hour and fifteen seconds to cover the maximum fifteen-second interval before SMTP can start. The API rechecks that start deadline immediately before invoking transport. Failed and ambiguous starts retain their permits. Deferred jobs become eligible when the oldest counted permit expires. Recovery still ends one hour after reservation. The server reserves an attempt in PostgreSQL before sending. It records the request ID, approver ID, organization ID and time, so limits apply across API instances and failed sends also count. Historical attempts with a sole approver count against that approver's quota. All historical attempts continue to count toward the organization quota while within the rolling window. When reservation capacity is exhausted, the API returns `RATE_LIMITED` with the issued link. When a reserved email waits for dispatch capacity, the job stays pending and the API returns the issued link with `linkEmail: null`.
 
 The email reads "{Organization} asks you to review {Project}, version {deployment label}", includes the team message (first 1,000 characters) and expiry date, and its button is the approval link. It says the link is personal and should not be forwarded. The token never appears in logs; test mail stays in `testOutbox`.
+
+### 7.3 On-behalf notice to the approver
+
+When a manager records a decision on an approver’s behalf, the approver receives a separate notice identifying the decision, recorder and method. The email contains no approval link. These notices have their own quota of three attempts per request per approver and twenty attempts per organization per rolling hour. Failed attempts count. Retries return the existing notice outcome without reserving or sending again. The approval-link quota is independent. See [on-behalf decisions](release-signoff-v1.md#5-decision-recorded-on-the-clients-behalf).
 
 ## 8. Errors
 

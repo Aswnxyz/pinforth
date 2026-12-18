@@ -134,6 +134,11 @@ export interface ApproverSummary {
   expiresAt: string;
   decision: { decision: ApprovalDecisionResult; createdAt: string } | null;
   decisionSource: DecisionSource | null;
+  recordedByName?: string;
+  method?: OnBehalfMethod;
+  recordedById?: string | null;
+  evidenceNote?: string;
+  evidenceIds?: string[];
 }
 
 export interface ApprovalProgress {
@@ -169,7 +174,7 @@ export type PublicCurrentApprovalV2Response =
 
 export const onBehalfDecisionSchema = z.strictObject({
   decision: z.enum(["APPROVED", "CHANGES_REQUESTED"]),
-  method: onBehalfMethodSchema,
+  method: z.string().transform((value) => value.toUpperCase()).pipe(onBehalfMethodSchema),
   evidenceNote: text(2000),
   note: optionalText(5000),
   evidenceIds: z.array(uuid).max(5).default([])

@@ -16,6 +16,7 @@ export const toAttachment = row => ({
   width: row.width, height: row.height, hasThumbnail: !!row.thumbnailKey,
   clientUploadId: row.clientUploadId, createdAt: row.createdAt.toISOString(),
   expiresAt: row.expiresAt?.toISOString() ?? null,
+  ...(row.approvalRequestId ? { approvalRequestId: row.approvalRequestId } : {}),
 });
 const error = (status, code, message) => new AppError(status, code, message);
 const invalid = () => error(400, "INVALID_ATTACHMENT", "Attachment is unavailable or outside this upload scope");
@@ -31,6 +32,7 @@ export async function authorizeAttachmentMember(tx, scope) {
     organizationId: scope.organizationId, userId: scope.uploaderId,
   } } });
   if (!member) throw notFound();
+  if (scope.approvalRequestId && !["OWNER", "ADMIN"].includes(member.role)) throw forbidden();
 }
 
 export async function lockProject(tx, projectId) {
@@ -50,10 +52,14 @@ export async function uploadAttachment(scope, fields, file, rawBytes, direct = f
   const fingerprint = createHash("sha256").update(rawBytes).update(JSON.stringify({
     filename: file.originalFilename, purpose: fields.purpose, target: scope.intendedIssueId ?? null,
     direct, environment: scope.environmentId ?? null, round: scope.reviewRoundId ?? null,
+    ...(scope.approvalRequestId ? { approvalRequestId: scope.approvalRequestId } : {}),
   })).digest("hex");
   const intent = await prisma.$transaction(async tx => {
     await authorizeAttachmentMember(tx, scope);
     await lockProject(tx, scope.projectId);
+    if (scope.approvalRequestId && !await tx.approvalRequest.findFirst({
+      where: { id: scope.approvalRequestId, projectId: scope.projectId }, select: { id: true },
+    })) throw notFound("Approval request not found");
     const previous = await tx.attachment.findUnique({ where: { projectId_uploaderKey_clientUploadId: {
       projectId: scope.projectId, uploaderKey: key, clientUploadId: fields.clientUploadId,
     } } });
@@ -115,23 +121,25 @@ export async function attachmentActivity(tx, issueId, actorId, type, row) {
     newValue: { attachmentId: row.id, originalFilename: row.originalFilename } } });
 }
 
-// Caller owns the issue lock (or has just inserted the issue). Each pending row
+// Caller owns the issue or approval request lock (or has just inserted the issue). Each pending row
 // is locked in stable order, shared with cleanup; any failure rolls back all IDs.
 export async function consumeAttachments(tx, ids = [], scope, owner) {
-  if (ids.length > (scope.guestSessionId ? 3 : 10) || new Set(ids).size !== ids.length) throw invalid();
+  const limit = scope.approvalRequestId ? 5 : scope.guestSessionId ? 3 : 10;
+  if (ids.length > limit || new Set(ids).size !== ids.length) throw invalid();
   const rows = [];
   for (const id of [...ids].sort()) {
     await tx.$queryRaw`SELECT id FROM "Attachment" WHERE id = ${id}::uuid FOR UPDATE`;
     const row = await tx.attachment.findUnique({ where: { id } });
     if (!row || row.projectId !== scope.projectId || row.organizationId !== scope.organizationId
       || row.uploaderKey !== uploaderKey(scope) || row.purpose !== scope.purpose
-      || row.state !== "READY" || row.deletedAt || row.issueId || row.verificationId
+      || row.state !== "READY" || row.deletedAt || row.issueId || row.verificationId || row.approvalDecisionId
+      || (row.approvalRequestId ?? null) !== (scope.approvalRequestId ?? null)
       || !row.expiresAt || row.expiresAt <= new Date()
       || (row.intendedIssueId ?? null) !== (scope.intendedIssueId ?? null)
       || (row.guestSessionId && (row.environmentId !== scope.environmentId || row.reviewRoundId !== scope.reviewRoundId || row.guestLinkId !== scope.guestLinkId))) throw invalid();
     rows.push(await tx.attachment.update({ where: { id }, data: { ...owner, expiresAt: null } }));
   }
-  if (!owner.verificationId) for (const row of rows) await attachmentActivity(tx, owner.issueId, scope.uploaderId, "ATTACHMENT_ADDED", row);
+  if (owner.issueId && !owner.verificationId) for (const row of rows) await attachmentActivity(tx, owner.issueId, scope.uploaderId, "ATTACHMENT_ADDED", row);
   return rows;
 }
 
@@ -153,7 +161,7 @@ export async function releasePendingUpload(scope, clientUploadId) {
       throw err;
     }
     const row = await tx.attachment.findUnique({ where: { id: found.id } });
-    if (row.issueId || row.verificationId) throw error(409, "ATTACHMENT_IN_USE", "This upload is already part of a submission");
+    if (row.issueId || row.verificationId || row.approvalDecisionId) throw error(409, "ATTACHMENT_IN_USE", "This upload is already part of a submission");
     // An abandoned UPLOADING intent fails finalization once marked; cleanup purges objects.
     if (row.state === "READY" || row.state === "UPLOADING") {
       await tx.attachment.update({ where: { id: row.id }, data: { state: "DELETING", deletedAt: new Date() } });
@@ -190,21 +198,22 @@ const signingKey = () => new TextEncoder().encode(env.ATTACHMENT_SIGNING_SECRET 
 export async function attachmentDetails(projectId, id, userId) {
   const row = await prisma.attachment.findFirst({ where: { id, projectId, state: "READY", deletedAt: null } });
   if (!row || (row.expiresAt && row.expiresAt <= new Date())) throw notFound();
-  if (!row.issueId && row.uploaderId !== userId) throw notFound();
+  if (!row.issueId && !row.approvalDecisionId && row.uploaderId !== userId) throw notFound();
   const expires = Math.floor(Date.now() / 1000) + 300;
   const sign = async thumbnail => `${env.API_PUBLIC_URL}/api/v1/attachment-files/${await new SignJWT({ attachmentId: id, userId, thumbnail })
     .setProtectedHeader({ alg: "HS256" }).setAudience("attachment-file").setExpirationTime(expires).sign(signingKey())}`;
   return { ...toAttachment(row), fileUrl: await sign(false), thumbnailUrl: row.thumbnailKey ? await sign(true) : null,
     linksExpireAt: new Date(expires * 1000).toISOString() };
 }
-export async function resolveDelivery(token) {
+export async function resolveDelivery(token, authenticateEvidence) {
   let payload;
   try { ({ payload } = await jwtVerify(token, signingKey(), { algorithms: ["HS256"], audience: "attachment-file" })); }
   catch { throw notFound(); }
   const row = await prisma.attachment.findFirst({ where: { id: payload.attachmentId, state: "READY", deletedAt: null } });
   if (!row || (row.expiresAt && row.expiresAt <= new Date()) || (payload.thumbnail && !row.thumbnailKey)) throw notFound();
   const member = await prisma.organizationMember.findUnique({ where: { organizationId_userId: { organizationId: row.organizationId, userId: payload.userId } } });
-  if (!member || (!row.issueId && row.uploaderId !== payload.userId)) throw notFound();
+  if (!member || (!row.issueId && !row.approvalDecisionId && row.uploaderId !== payload.userId)) throw notFound();
+  if (row.purpose === "APPROVAL_EVIDENCE" && await authenticateEvidence() !== payload.userId) throw notFound();
   let body;
   try { body = await storage.get(payload.thumbnail ? row.thumbnailKey : row.storageKey); } catch { throw unavailable(); }
   return { row, body, thumbnail: payload.thumbnail };
