@@ -28,6 +28,8 @@ import {
   findApprovalToken,
   getApprovalRequest,
   getPublicApproval,
+  getPublicSignoff,
+  getTeamSignoff,
   listApprovalRequests,
   recordDecisionOnBehalf,
   recordPublicDecision,
@@ -35,10 +37,16 @@ import {
 import { deliverApprovalLinks } from "./approval-link-email.service.js";
 import { deliverOnBehalfNotice } from "./approval-on-behalf-email.service.js";
 import { getReadiness } from "./readiness.service.js";
+import { renderSignoffPdf, sendSignoffPdf } from "./signoff-pdf.js";
 
 export const teamApprovalRoutes = Router({ mergeParams: true });
 export const publicApprovalRoutes = Router();
 const canManage = [requireMembershipRole("OWNER", "ADMIN"), requireVerifiedEmail, requireExpectedActor];
+const teamSignoffLimit = limiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  keyGenerator: (req) => getAuth(req).userId,
+});
 const idSchema = z.uuid();
 
 function parseRequestId(req) {
@@ -75,6 +83,11 @@ teamApprovalRoutes.post("/", canManage, async (req, res) => {
   res.status(links.length ? 201 : 200).json({
     success: true, data: { request, links, link: single?.link ?? null, linkEmail: single?.linkEmail ?? null },
   });
+});
+
+teamApprovalRoutes.get("/:id/signoff.pdf", teamSignoffLimit, async (req, res) => {
+  const row = await getTeamSignoff(getProject(req).id, parseRequestId(req));
+  sendSignoffPdf(res, await renderSignoffPdf(row));
 });
 
 teamApprovalRoutes.get("/:id", async (req, res) => {
@@ -151,6 +164,11 @@ async function requireApprovalToken(req, _res, next) {
 publicApprovalRoutes.get("/current", readIpLimit, requireApprovalToken, readTokenLimit, async (req, res) => {
   const data = await getPublicApproval(req.approval);
   res.json({ success: true, data });
+});
+
+publicApprovalRoutes.get("/current/signoff.pdf", readIpLimit, requireApprovalToken, readTokenLimit, async (req, res) => {
+  const row = await getPublicSignoff(req.approval);
+  sendSignoffPdf(res, await renderSignoffPdf(row));
 });
 
 publicApprovalRoutes.post("/current/decision", decisionIpLimit, requireApprovalToken, decisionTokenLimit, async (req, res) => {

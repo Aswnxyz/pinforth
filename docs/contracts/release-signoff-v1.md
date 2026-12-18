@@ -201,21 +201,21 @@ Everywhere a decision appears, team screens, the client page and the PDF label i
 
 | Route | Access | Notes |
 | --- | --- | --- |
-| `GET P/approval-requests/:id/signoff.pdf` | member | Any status; open requests are marked "Awaiting decision" on every page |
+| `GET P/approval-requests/:id/signoff.pdf` | member | Any status. Open requests are marked "Awaiting decision" on every page. Limited to 20 requests per authenticated user per 15 minutes across requests and projects. |
 | `GET /approvals/current/signoff.pdf` | approval Bearer token | Only once the request is `APPROVED` or `CHANGES_REQUESTED`; otherwise 409 `APPROVAL_NOT_DECIDED` |
 
 Contents, in order:
 
-1. Organization, project, environment, request ID, status, created and decided times (UTC, readable).
+1. Organization, project, environment, request ID, status and created time (UTC). The team PDF shows the request-level decided time only for `APPROVED` and `CHANGES_REQUESTED`. A public PDF shows this time only when the viewing approver made the final decision. Individual decision times remain visible in team PDFs for open requests.
 2. Deployment: label, destination URL, commit SHA when recorded, recorded time.
-3. Approvers: name, email, decision, time, method (`Approver link` or `Recorded by X on behalf, method`), decision note, evidence file count.
-4. Team message, the blocker warning when `hasBlockers`, and the frozen issue list with client states.
+3. Approvers: the team PDF shows names, emails, decisions, times, methods, decision notes, and evidence file counts. The public PDF shows the viewing approver’s own receipt, with recorder and method for on-behalf decisions. For other approvers, it shows only name, decision, and whether it was recorded on their behalf.
+4. Team message, the blocker warning when `hasBlockers`, and the first 100 frozen issues in snapshot order with client states. If more issues are present, the PDF adds a `+N more` line.
 5. Client-visible checklist with done / not done (version 2 snapshots).
-6. Fingerprint: SHA-256 of the canonical JSON of the frozen client copy plus the decision records (fields above, keys sorted), and "generated at".
+6. Fingerprint: SHA-256 of the canonical JSON of the full frozen client copy plus the decision records visible to the export’s audience, with sorted keys and capability tokens redacted before hashing. The PDF also shows its generation time. The display cap applies only to the PDF issue list. Every frozen issue remains in the snapshot and contributes to the fingerprint.
 
 Never in the PDF: blocker note, hidden issues, internal comments, evidence content, IP addresses, user agents, tokens, member emails.
 
-Built with `pdfkit` on the server, embedding Noto Sans (OFL) so names in Latin, Greek and Cyrillic scripts print correctly; characters the font lacks are replaced with `?` and never fail the request. `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="signoff-{project-slug}-{label}.pdf"` (ASCII-safe), `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`. The document spans as many pages as the issue list needs and should generate in under 2 seconds for 500 issues.
+Built with `pdfkit` on the server, embedding Noto Sans (OFL) so names in Latin, Greek and Cyrillic scripts print correctly; characters the font lacks are replaced with `?` and never fail the request. `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="signoff-{project-slug}-{label}.pdf"` (ASCII-safe), `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`. The document paginates the displayed issues and should generate in under 2 seconds for a frozen snapshot with 500 issues. The team download uses the existing in-memory limiter when `AUTH_RATE_LIMIT` is enabled. It applies per API process and sends `Retry-After` when it returns 429.
 
 ## 7. Errors (new codes)
 
@@ -226,6 +226,7 @@ Built with `pdfkit` on the server, embedding Noto Sans (OFL) so names in Latin, 
 | 409 | `APPROVER_REQUIRED` | Old link route on a multi-approver request |
 | 409 | `APPROVER_ALREADY_DECIDED` | On-behalf decision when the request is closed or the approver has decided |
 | 409 | `APPROVAL_NOT_DECIDED` | Client PDF before a final decision |
+| 429 | `TOO_MANY_REQUESTS` | Team PDF download rate limit exceeded |
 
 Existing approvals-v1 and attachments-v1 codes keep their meanings.
 
@@ -237,7 +238,7 @@ Existing approvals-v1 and attachments-v1 codes keep their meanings.
 - Multiple approvers: all approve → `APPROVED`; one change request → `CHANGES_REQUESTED` and others refused; concurrent last approvals and a concurrent change request resolve to one final status.
 - Old create shape and old link route still work for one approver; old-shape replays match.
 - On-behalf: only managers, only open and undecided, evidence purpose and ownership enforced, labelled everywhere, approver emailed, idempotent.
-- PDF: contains the listed sections, none of the excluded data, identical bytes apart from "generated at" across downloads, client route refused before a decision.
+- PDF: contains the listed sections, none of the excluded data, identical bytes apart from "generated at" across downloads, client route refused before a decision. Covers the per-user team limit, open requests with partial decisions, scoped public receipts and fingerprints, capability redaction, and the issue display cap with the full snapshot fingerprint.
 
 ## 9. Frontend handover
 
