@@ -464,6 +464,7 @@ model Issue {
   reporterId       String?       @db.Uuid
   assigneeId       String?       @db.Uuid
   environmentId    String?       @db.Uuid
+  reportedOnDeploymentId String? @db.Uuid
   reviewRoundId    String?       @db.Uuid
   guestLinkId      String?       @db.Uuid
   guestName        String?       @db.VarChar(160)
@@ -483,6 +484,7 @@ model Issue {
   reporter       User?               @relation("IssueReporter", fields: [reporterId], references: [id], onDelete: Restrict)
   assignee       OrganizationMember? @relation(fields: [assigneeId], references: [id], onDelete: SetNull)
   environment    Environment?        @relation(fields: [environmentId], references: [id], onDelete: SetNull)
+  reportedOn     Deployment?         @relation(fields: [reportedOnDeploymentId], references: [id], onDelete: SetNull)
   reviewRound    ReviewRound?        @relation(fields: [reviewRoundId], references: [id], onDelete: SetNull)
   guestLink      GuestAccessLink?    @relation(fields: [guestLinkId], references: [id], onDelete: SetNull)
   closedBy       User?               @relation("IssueCloser", fields: [closedById], references: [id], onDelete: SetNull)
@@ -500,6 +502,7 @@ model Issue {
   @@index([projectId, status])
   @@index([assigneeId])
   @@index([reporterId])
+  @@index([reportedOnDeploymentId])
   @@index([reviewRoundId])
   @@index([guestLinkId])
   @@index([closedById])
@@ -665,6 +668,7 @@ model Deployment {
 
   environment    Environment     @relation(fields: [environmentId], references: [id], onDelete: Restrict)
   createdBy      User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  reportedIssues Issue[]
   fixSubmissions FixSubmission[]
   verifications  Verification[]
   approvalRequests ApprovalRequest[]

@@ -1,5 +1,6 @@
 import { attachmentIdsSchema, type Attachment } from "./attachments.js";
 import { z } from "zod";
+import type { ReportedOn } from "./team-integrations.js";
 
 export const issueTypeSchema = z.enum(["BUG", "DESIGN", "CONTENT", "SUGGESTION"]);
 export type IssueType = z.infer<typeof issueTypeSchema>;
@@ -217,6 +218,7 @@ export interface IssueSummary {
 }
 
 export interface IssueDetail extends IssueSummary {
+  reportedOn?: ReportedOn;
   attachments?: Attachment[];
   description: string | null;
   reproSteps: string[];
