@@ -9,3 +9,8 @@ const adapter = new PrismaPg({
 export const prisma = new PrismaClient({
   adapter,
 });
+
+export async function getPrismaDatabaseIdentity() {
+  const [identity] = await prisma.$queryRaw`SELECT session_user::text AS role, current_database() AS database`;
+  return identity;
+}

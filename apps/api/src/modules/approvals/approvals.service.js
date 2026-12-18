@@ -24,6 +24,8 @@ import {
   toDeploymentSummary,
 } from "./readiness.service.js";
 
+import { enqueueApprovalLinkEmails, invalidatePendingApprovalLinkEmails } from "./approval-link-email.service.js";
+
 const linkLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 const decisionSummarySelect = { decision: true, createdAt: true };
 const receiptSelect = { ...decisionSummarySelect, note: true, confirmedName: true };
@@ -37,7 +39,7 @@ const approverSelect = {
 const orderedApprovers = { orderBy: { position: "asc" }, select: approverSelect };
 const summarySelect = {
   id: true, projectId: true, status: true,
-  createdAt: true, expiresAt: true,
+  createdAt: true, expiresAt: true, approverName: true, approverEmail: true,
   environment: { select: environmentSummarySelect },
   deployment: { select: deploymentSummarySelect },
   approvers: orderedApprovers,
@@ -68,24 +70,25 @@ function toSummary(row) {
     decisionSource: decision?.source ?? null,
   }));
   const [first] = approvers;
+  // Legacy identity is display-only. Link operations still require an approver row.
   return {
     id: row.id,
     projectId: row.projectId,
     status: row.status,
     environment: row.environment,
     deployment: toDeploymentSummary(row.deployment),
-    approverName: first.name,
-    approverEmail: first.email,
+    approverName: first?.name ?? row.approverName ?? "",
+    approverEmail: first?.email ?? row.approverEmail ?? "",
     approvers,
     approvalProgress: { approved: approvers.filter((approver) => approver.decision?.decision === "APPROVED").length, total: approvers.length },
     expiresAt: row.expiresAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
-    decision: first.decision,
+    decision: first?.decision ?? null,
   };
 }
 
 function toDetail(row) {
-  const legacyDecision = row.approvers[0].decision;
+  const legacyDecision = row.approvers[0]?.decision;
   const { source: _source, ...legacyFields } = legacyDecision ?? {};
   return {
     ...toSummary(row),
@@ -132,9 +135,10 @@ async function runTransaction(work, { creation = false } = {}) {
     } catch (error) {
       // An OPEN-slot or idempotency insert can collide with a commit that our
       // serializable snapshot could not see. Re-read both on a fresh snapshot.
-      const sqlState = error?.meta?.driverAdapterError?.cause?.originalCode ?? error?.meta?.code;
+      const sqlState = error?.meta?.driverAdapterError?.cause?.originalCode ?? error?.meta?.code ??
+        error?.cause?.originalCode ?? error?.originalCode;
       const retryable = error?.code === "P2034" || (creation && error?.code === "P2002") ||
-        (error?.code === "P2010" && ["40001", "40P01"].includes(sqlState));
+        ["40001", "40P01"].includes(sqlState);
       if (!retryable || attempt >= 3) throw error;
     }
   }
@@ -176,7 +180,7 @@ async function lockRequest(tx, id, projectId) {
 }
 
 export async function createApprovalRequest(
-  { id: projectId, organizationId }, actorId, { emailLink: _emailLink, ...input }, rawBody,
+  { id: projectId, organizationId }, actorId, { emailLink, ...input }, rawBody,
 ) {
   const { supersedeRequestId, approverName, approverEmail, approvers, ...fields } = input;
   const recipients = approvers ?? [{ name: approverName, email: approverEmail }];
@@ -209,6 +213,7 @@ export async function createApprovalRequest(
       });
       if (replaced.environmentId !== input.environmentId) throw requestNotFound();
       if (replaced.status !== "OPEN") throw notOpen();
+      await invalidatePendingApprovalLinkEmails(tx, supersedeRequestId);
     } else if (await tx.approvalRequest.findFirst({
       where: { environmentId: input.environmentId, status: "OPEN" },
       select: { id: true },
@@ -266,7 +271,9 @@ export async function createApprovalRequest(
       },
       select: detailSelect,
     });
-    return { request: toDetail(created), links: issued.map(({ id: approverId, link }) => ({ approverId, link })) };
+    const links = await enqueueApprovalLinkEmails(tx, organizationId, id,
+      issued.map(({ id: approverId, link }) => ({ approverId, link })), emailLink);
+    return { request: toDetail(created), links };
   }, { creation: true });
 }
 
@@ -328,7 +335,7 @@ export async function countOpenApprovals(organizationId) {
   return prisma.approvalRequest.count({ where: { status: "OPEN", project: { organizationId } } });
 }
 
-export async function changeOpenApproval({ id: projectId, organizationId }, actorId, id, operation, approverId) {
+export async function changeOpenApproval({ id: projectId, organizationId }, actorId, id, operation, { approverId, clientMutationId, emailLink } = {}) {
   return runTransaction(async (tx) => {
     await lockManager(tx, organizationId, actorId);
     const scope = await tx.approvalRequest.findFirst({
@@ -342,10 +349,10 @@ export async function changeOpenApproval({ id: projectId, organizationId }, acto
     if (operation === "link" && !approverId && row.approvers.length !== 1) {
       throw new AppError(409, "APPROVER_REQUIRED", "Choose the approver whose link you want to replace");
     }
-    if (row.status !== "OPEN") throw notOpen();
-
     const now = new Date();
     if (operation === "withdraw") {
+      if (row.status !== "OPEN") throw notOpen();
+      await invalidatePendingApprovalLinkEmails(tx, id);
       const withdrawn = await tx.approvalRequest.update({
         where: { id },
         data: { status: "WITHDRAWN", withdrawnAt: now, withdrawnById: actorId },
@@ -355,14 +362,25 @@ export async function changeOpenApproval({ id: projectId, organizationId }, acto
     }
 
     const approver = approverId ? row.approvers.find((entry) => entry.id === approverId) : row.approvers[0];
+    if (approver && clientMutationId) {
+      const existing = await tx.approvalLinkRotation.findUnique({
+        where: { approvalRequestId_approverId_clientMutationId: {
+          approvalRequestId: id, approverId: approver.id, clientMutationId,
+        } },
+        select: { id: true },
+      });
+      if (existing) return { request: toDetail(row), replayed: true, link: null, approverId: approver.id };
+    }
+    if (row.status !== "OPEN") throw notOpen();
     if (!approver) throw notFound("Approver not found");
+    await invalidatePendingApprovalLinkEmails(tx, id, approver.id);
 
     const { link, tokenHash, expiresAt } = issueLink(now);
     await tx.approvalApprover.update({
       where: { id: approver.id }, data: { tokenHash, expiresAt }, select: { id: true },
     });
     await tx.approvalLinkRotation.create({
-      data: { approvalRequestId: id, approverId: approver.id, rotatedById: actorId, createdAt: now, expiresAt },
+      data: { approvalRequestId: id, approverId: approver.id, clientMutationId, rotatedById: actorId, createdAt: now, expiresAt },
       select: { id: true },
     });
     const latestExpiry = new Date(Math.max(expiresAt.getTime(), ...row.approvers
@@ -370,7 +388,8 @@ export async function changeOpenApproval({ id: projectId, organizationId }, acto
     const rotated = await tx.approvalRequest.update({
       where: { id }, data: { expiresAt: latestExpiry }, select: detailSelect,
     });
-    return { request: toDetail(rotated), link, approverId: approver.id };
+    const [issued] = await enqueueApprovalLinkEmails(tx, organizationId, id, [{ approverId: approver.id, link }], emailLink);
+    return { request: toDetail(rotated), replayed: false, link, issued };
   });
 }
 

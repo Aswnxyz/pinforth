@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { hashToken } from "../src/modules/auth/tokens.js";
 import { prisma } from "../src/lib/prisma.js";
 import { testOutbox, waitForPendingMail } from "../src/lib/mailer.js";
@@ -66,6 +67,114 @@ it("validates approver input, retains position zero in legacy fields and hashes 
   expect((await create(site, { ...body, approvers: recipients }).expect(409)).body.code).toBe("IDEMPOTENCY_KEY_REUSED");
   expect((await member.as("get", site.approvals).expect(200)).body.data.requests[0])
     .toMatchObject({ approvers: issued.request.approvers, approvalProgress: { approved: 0, total: 2 } });
+});
+
+it.each([
+  ["legacy identity", "Client Reviewer", "reviewer@example.com"],
+  ["no stored identity", null, null],
+])("lists and reads requests with no approver rows and %s", async (_label, approverName, approverEmail) => {
+  const site = await approvalSite();
+  const input = site.createInput();
+  const created = (await create(site, input).expect(201)).body.data;
+  const { id } = created.request;
+  const token = tokenFromLink(created.link);
+  await prisma.approvalApprover.deleteMany({ where: { approvalRequestId: id } });
+  await prisma.approvalRequest.update({
+    where: { id }, data: { approverName, approverEmail, tokenHash: hashToken(token) },
+  });
+
+  const expected = {
+    id, approverName: approverName ?? "", approverEmail: approverEmail ?? "",
+    approvers: [], approvalProgress: { approved: 0, total: 0 },
+    expiresAt: created.request.expiresAt, decision: null,
+  };
+  const list = (await site.owner.as("get", site.approvals).expect(200)).body.data.requests;
+  const request = (await detail(site, id).expect(200)).body.data.request;
+  expect(list).toMatchObject([expected]);
+  expect(request).toMatchObject(expected);
+  const replay = (await create(site, { ...input, emailLink: true }).expect(200)).body.data;
+  expect(replay).toEqual({ request, links: [], link: null, linkEmail: null });
+  expect(JSON.stringify({ list, request })).not.toContain(hashToken(token));
+  await publicApproval("get", token).expect(401);
+  await publicApproval("post", token, decision(0)).expect(401);
+  const rotation = await site.owner.mutate("post", `${site.approvals}/${id}/link`).expect(409);
+  expect(rotation.body.code).toBe("APPROVER_REQUIRED");
+  expect(testOutbox).toHaveLength(0);
+});
+
+it("emails five personal links once even when creation is retried concurrently", async () => {
+  const site = await approvalSite();
+  const five = Array.from({ length: 5 }, (_, i) => ({
+    name: `Reviewer ${i + 1}`, email: `reviewer${i + 1}@example.com`,
+  }));
+  const input = { ...approvalInput(site, five), emailLink: true };
+  const results = await Promise.all([create(site, input), create(site, input)]);
+  expect(results.map(({ status }) => status).sort()).toEqual([200, 201]);
+  const { request, links } = results.find(({ status }) => status === 201).body.data;
+  expect(links).toHaveLength(5);
+  expect(new Set(links.map(({ link }) => link)).size).toBe(5);
+  expect(testOutbox).toHaveLength(5);
+  for (const [i, link] of links.entries()) {
+    expect(link).toMatchObject({ approverId: request.approvers[i].id, linkEmail: "SENT" });
+    const messages = testOutbox.filter(({ to }) => to === five[i].email);
+    expect(messages).toHaveLength(1);
+    expect(messages[0].text).toContain(link.link);
+  }
+  expect(results.find(({ status }) => status === 200).body.data)
+    .toMatchObject({ links: [], link: null, linkEmail: null });
+  await create(site, { ...input, emailLink: false }).expect(200);
+  expect(testOutbox).toHaveLength(5);
+  const attempts = await prisma.approvalLinkEmailAttempt.findMany({ where: { approvalRequestId: request.id } });
+  expect(attempts.map(({ approverId }) => approverId).sort())
+    .toEqual(request.approvers.map(({ id }) => id).sort());
+});
+
+it("limits each approver independently across create and link replacements", async () => {
+  const site = await approvalSite();
+  const { request, links } = await createMulti(site, { emailLink: true });
+  expect(links.map(({ linkEmail }) => linkEmail)).toEqual(["SENT", "SENT"]);
+  const rotate = (approverId) => site.owner.mutate(
+    "post", `${site.approvals}/${request.id}/approvers/${approverId}/link`, { emailLink: true },
+  ).expect(200);
+  const [first, second] = request.approvers;
+  const rotations = await Promise.all(Array.from({ length: 3 }, () => rotate(first.id)));
+  expect(rotations.map(({ body }) => body.data.linkEmail).sort()).toEqual(["RATE_LIMITED", "SENT", "SENT"]);
+  const result = (await rotate(second.id)).body.data;
+  expect(result.linkEmail).toBe("SENT");
+  expect(testOutbox).toHaveLength(5);
+  expect(testOutbox.at(-1).to).toBe(second.email);
+  expect(testOutbox.at(-1).text).toContain(result.link);
+});
+
+it.each(["legacy", "per-approver"])("replays a keyed replacement through the %s route without another rotation or email", async (route) => {
+  const site = await approvalSite();
+  const { request, links } = await createMulti(site, { approvers: [recipients[0]] });
+  const [{ approverId, link: oldLink }] = links;
+  const legacyPath = `${site.approvals}/${request.id}/link`;
+  const scopedPath = `${site.approvals}/${request.id}/approvers/${approverId}/link`;
+  const path = route === "legacy" ? legacyPath : scopedPath;
+  const otherPath = route === "legacy" ? scopedPath : legacyPath;
+  const input = { clientMutationId: randomUUID(), emailLink: true };
+  const rotate = (url = path, body = input) => site.owner.mutate("post", url, body).expect(200);
+  const responses = (await Promise.all([rotate(), rotate()])).map(({ body }) => body.data);
+  expect(responses.map(({ replayed }) => replayed).sort()).toEqual([false, true]);
+  const issued = responses.find(({ replayed }) => !replayed);
+  expect(issued).toMatchObject({ link: expect.stringContaining("#token="), linkEmail: "SENT" });
+  const replay = { replayed: true, link: null, linkEmail: null };
+  expect(responses.find(({ replayed }) => replayed)).toMatchObject(replay);
+  expect((await rotate(otherPath, { ...input, emailLink: false })).body.data).toMatchObject(replay);
+  await publicApproval("get", tokenFromLink(oldLink)).expect(401);
+  await publicApproval("get", tokenFromLink(issued.link)).expect(200);
+
+  const where = { approvalRequestId: request.id, approverId };
+  expect(await prisma.approvalLinkRotation.count({ where })).toBe(1);
+  expect(await prisma.approvalLinkEmailAttempt.count({ where })).toBe(1);
+  expect(testOutbox).toHaveLength(1);
+  expect(testOutbox[0].text).toContain(issued.link);
+  expect(JSON.stringify(await prisma.approvalLinkRotation.findMany({ where }))).not.toContain(tokenFromLink(issued.link));
+
+  await site.owner.mutate("post", `${site.approvals}/${request.id}/withdraw`).expect(200);
+  expect((await rotate()).body.data).toMatchObject(replay);
 });
 
 it("keeps the single-link create and replacement fields with the new one-approver input shape", async () => {
@@ -163,15 +272,16 @@ it.each(["APPROVED", "CHANGES_REQUESTED"])("serializes concurrent independent fi
   expect(rows.filter(({ requestStatusAfterDecision }) => requestStatusAfterDecision === choice)).toHaveLength(1);
 });
 
-it("rotates only the requested approver, scopes authorization and uses the original email quota", async () => {
+it("rotates only the requested approver, scopes authorization", async () => {
   const site = await approvalSite();
   const outsider = await approvalSite("foreign");
   const { request, links, tokens: [ana, ben] } = await createMulti(site, { emailLink: true });
   expect(links.map(({ linkEmail }) => linkEmail)).toEqual(["SENT", "SENT"]);
-  expect(testOutbox.map(({ to }) => to)).toEqual(recipients.map(({ email }) => email));
-  expect(testOutbox[0].text).toContain(links[0].link);
-  expect(testOutbox[0].text).not.toContain(links[1].link);
-  expect(testOutbox[1].text).toContain(links[1].link);
+  expect(testOutbox.map(({ to }) => to).sort()).toEqual(recipients.map(({ email }) => email).sort());
+  const [anaMail, benMail] = recipients.map(({ email }) => testOutbox.find(({ to }) => to === email));
+  expect(anaMail.text).toContain(links[0].link);
+  expect(anaMail.text).not.toContain(links[1].link);
+  expect(benMail.text).toContain(links[1].link);
   expect((await site.owner.mutate("post", `${site.approvals}/${request.id}/link`).expect(409)).body.code)
     .toBe("APPROVER_REQUIRED");
   const path = `${site.approvals}/${request.id}/approvers/${request.approvers[1].id}/link`;
@@ -188,6 +298,7 @@ it("rotates only the requested approver, scopes authorization and uses the origi
   await publicApproval("get", ben).expect(401);
   await publicApproval("get", ana).expect(200);
   await publicApproval("get", tokenFromLink(rotation.link)).expect(200);
-  expect((await site.owner.mutate("post", path, { emailLink: true }).expect(200)).body.data.linkEmail).toBe("RATE_LIMITED");
-  expect(await prisma.approvalLinkEmailAttempt.count({ where: { approvalRequestId: request.id } })).toBe(3);
+  expect(await prisma.approvalLinkEmailAttempt.count({
+    where: { approvalRequestId: request.id, approverId: request.approvers[1].id },
+  })).toBe(2);
 });

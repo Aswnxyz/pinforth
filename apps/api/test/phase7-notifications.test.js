@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import app from "../src/app.js";
 import * as mailer from "../src/lib/mailer.js";
 import { prisma } from "../src/lib/prisma.js";
 import { hashToken } from "../src/modules/auth/tokens.js";
+import { countRecentApprovalLinkEmailAttempts } from "../src/modules/approvals/approval-link-email.service.js";
 import { notificationQueue } from "../src/modules/notifications/notifications.service.js";
 import { approvalActor, approvalSite, decisionInput, publicApproval, tokenFrom } from "./approval-fixtures.js";
 import { resetDatabase } from "./reset-database.js";
@@ -293,18 +295,104 @@ it("returns FAILED with a usable link when SMTP rejects and never logs transport
     expect(current.status).toBe("OPEN");
     throw new Error(message.text);
   });
-  const created = await site.owner.mutate("post", site.approvals, site.createInput({ emailLink: true })).expect(201);
+  const input = site.createInput({ emailLink: true });
+  const created = await site.owner.mutate("post", site.approvals, input).expect(201);
   const path = `${site.approvals}/${created.body.data.request.id}/link`;
   expect(created.body.data.linkEmail).toBe("FAILED");
-  const rotated = await site.owner.mutate("post", path, { emailLink: true }).expect(200);
+  await site.owner.mutate("post", site.approvals, input).expect(200);
+  const rotation = { emailLink: true, clientMutationId: randomUUID() };
+  const rotated = await site.owner.mutate("post", path, rotation).expect(200);
   expect(rotated.body.data.linkEmail).toBe("FAILED");
+  expect((await site.owner.mutate("post", path, rotation).expect(200)).body.data)
+    .toMatchObject({ replayed: true, link: null, linkEmail: null });
   await publicApproval("get", tokenFrom(rotated)).expect(200);
   expect(transport).toHaveBeenCalledTimes(2);
   expect(log).not.toHaveBeenCalled();
   expect(await prisma.approvalLinkEmailAttempt.count()).toBe(2);
 });
 
-it("enforces the per-request and rolling organization limits while still returning new links", async () => {
+it("returns all five links before the HTTP deadline when parallel SMTP sends reject or stall", async () => {
+  const site = await approvalSite();
+  const recipients = Array.from({ length: 5 }, (_, i) => ({ name: `Reviewer ${i}`, email: `reviewer-${i}@example.com` }));
+  const { approverName: _name, approverEmail: _email, ...input } = site.createInput();
+  const sendWithDeadline = mailer.sendMailWithDeadline;
+  const accepted = [];
+  let started = 0;
+  let release;
+  const allStarted = new Promise((resolve) => { release = resolve; });
+  vi.spyOn(mailer, "sendMailWithDeadline").mockImplementation((message) => sendWithDeadline(message, async (_, { signal }) => {
+    const index = recipients.findIndex(({ email }) => email === message.to);
+    if (++started === recipients.length) release();
+    await allStarted;
+    if (index === 1) throw new Error("SMTP rejected");
+    if (index === 3) {
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      return;
+    }
+    accepted.push(message);
+  }));
+
+  const { body: { data } } = await site.owner.mutate("post", site.approvals, { ...input, approvers: recipients, emailLink: true })
+    .timeout({ deadline: 14_000 }).expect(201);
+  expect(started).toBe(5);
+  expect(data.links.map(({ approverId }) => approverId)).toEqual(data.request.approvers.map(({ id }) => id));
+  expect(data.links.map(({ linkEmail }) => linkEmail)).toEqual(["SENT", "FAILED", "SENT", "FAILED", "SENT"]);
+  expect(new Set(data.links.map(({ link }) => link)).size).toBe(5);
+  for (const [index, { email }] of recipients.entries()) {
+    const message = accepted.find(({ to }) => to === email);
+    if ([1, 3].includes(index)) expect(message).toBeUndefined();
+    else expect(message.text).toContain(data.links[index].link);
+  }
+  expect(await prisma.approvalLinkEmailAttempt.count({ where: { approvalRequestId: data.request.id } })).toBe(5);
+}, 16_000);
+
+it("allows exactly one reservation at 19 concurrent organization attempts across requests", async () => {
+  const site = await approvalSite();
+  const otherEnv = await prisma.environment.create({
+    data: { projectId: site.project.id, name: "Preview", slug: "preview", url: "https://preview.example.com" },
+  });
+  const otherDeployment = await prisma.deployment.create({ data: { environmentId: otherEnv.id, label: "v2" } });
+  const first = (await site.owner.mutate("post", site.approvals, site.createInput()).expect(201)).body.data.request;
+  const second = (await site.owner.mutate("post", site.approvals, site.createInput({
+    environmentId: otherEnv.id, deploymentId: otherDeployment.id, approverEmail: "second@example.com",
+  })).expect(201)).body.data.request;
+  await prisma.$executeRaw`
+    INSERT INTO "ApprovalLinkEmailAttempt" (id, "approvalRequestId", "organizationId", "createdAt")
+    SELECT gen_random_uuid(), ${first.id}::uuid, ${site.org.id}::uuid, clock_timestamp() - interval '1 minute'
+    FROM generate_series(1, 19)
+  `;
+
+  const results = await Promise.all([first, second].map(({ id, approvers: [approver] }) =>
+    site.owner.mutate("post", `${site.approvals}/${id}/approvers/${approver.id}/link`, {
+      emailLink: true, clientMutationId: randomUUID(),
+    }).expect(200)));
+  expect(results.map(({ body }) => body.data.linkEmail).sort()).toEqual(["RATE_LIMITED", "SENT"]);
+  expect(mailer.testOutbox).toHaveLength(1);
+  expect(await prisma.approvalLinkEmailAttempt.count({ where: { organizationId: site.org.id } })).toBe(20);
+  expect(await prisma.approvalLinkEmailAttempt.count({ where: {
+    organizationId: site.org.id, approverId: { not: null },
+  } })).toBe(1);
+});
+
+it.each(["UTC", "Asia/Kolkata"])("uses an exclusive one-hour cutoff in a %s PostgreSQL session", async (zone) => {
+  const site = await approvalSite();
+  const { body: { data: { request: { id } } } } = await site.owner.mutate("post", site.approvals, site.createInput()).expect(201);
+  await prisma.$transaction(async (tx) => {
+    const [{ timezone }] = await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true) AS timezone`;
+    expect(timezone).toBe(zone);
+    const [{ nowMs }] = await tx.$queryRaw`SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS "nowMs"`;
+    for (const [offset, count] of [[-1, 0], [0, 0], [1, 1]]) {
+      await tx.$executeRaw`
+        INSERT INTO "ApprovalLinkEmailAttempt" (id, "approvalRequestId", "organizationId", "createdAt")
+        VALUES (gen_random_uuid(), ${id}::uuid, ${site.org.id}::uuid,
+          to_timestamp(${nowMs}::bigint / 1000.0) - interval '1 hour' + ${offset}::int * interval '1 millisecond')
+      `;
+      expect(await countRecentApprovalLinkEmailAttempts(tx, site.org.id, nowMs)).toBe(count);
+    }
+  });
+});
+
+it("enforces the per-approver and rolling organization limits while still returning new links", async () => {
   const site = await approvalSite();
   const input = site.createInput();
   const created = await site.owner.mutate("post", site.approvals, input).expect(201);
@@ -320,14 +408,18 @@ it("enforces the per-request and rolling organization limits while still returni
   const next = await site.owner.mutate("post", site.approvals, site.createInput({
     supersedeRequestId: created.body.data.request.id,
   })).expect(201);
-  await prisma.approvalLinkEmailAttempt.createMany({ data: Array.from({ length: 17 }, () => ({
-    organizationId: site.org.id, approvalRequestId: created.body.data.request.id,
-  })) });
+  await prisma.$executeRaw`
+    INSERT INTO "ApprovalLinkEmailAttempt" (id, "approvalRequestId", "organizationId", "createdAt")
+    SELECT gen_random_uuid(), ${created.body.data.request.id}::uuid, ${site.org.id}::uuid, clock_timestamp()
+    FROM generate_series(1, 17)
+  `;
+  // Unattributed historical attempts still spend the organization budget.
   const nextPath = `${site.approvals}/${next.body.data.request.id}/link`;
   const limited = await site.owner.mutate("post", nextPath, { emailLink: true }).expect(200);
   expect(limited.body.data.linkEmail).toBe("RATE_LIMITED");
+  expect(await prisma.approvalLinkEmailAttempt.count()).toBe(20);
   await publicApproval("get", tokenFrom(limited)).expect(200);
-  await prisma.approvalLinkEmailAttempt.updateMany({ data: { createdAt: new Date(Date.now() - 3_660_000) } });
+  await prisma.$executeRaw`UPDATE "ApprovalLinkEmailAttempt" SET "createdAt" = clock_timestamp() - interval '61 minutes'`;
   const afterWindow = await site.owner.mutate("post", nextPath, { emailLink: true }).expect(200);
   expect(afterWindow.body.data.linkEmail).toBe("SENT");
   expect(mailer.testOutbox).toHaveLength(4);

@@ -250,6 +250,7 @@ model Organization {
   invitations Invitation[]
   notifications Notification[]
   approvalLinkEmailAttempts ApprovalLinkEmailAttempt[]
+  approvalLinkEmailQuotaLock ApprovalLinkEmailQuotaLock?
   aiEnabledBy User? @relation("AiEnabledBy", fields: [aiEnabledById], references: [id], onDelete: SetNull)
   aiSuggestions AiSuggestion[]
   agentTokens AgentToken[]
@@ -846,10 +847,12 @@ model ApprovalApprover {
   tokenHash         String   @unique @db.Char(64)
   expiresAt         DateTime @db.Timestamptz(3)
   createdAt         DateTime @default(now()) @db.Timestamptz(3)
+  emailDeliveryUntil DateTime? @db.Timestamptz(3)
 
   approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Restrict)
   decision        ApprovalDecision?
   linkRotations   ApprovalLinkRotation[]
+  linkEmailAttempts ApprovalLinkEmailAttempt[]
 
   @@unique([approvalRequestId, position])
   @@unique([approvalRequestId, email])
@@ -886,6 +889,7 @@ model ApprovalLinkRotation {
   id                String   @id @default(uuid()) @db.Uuid
   approvalRequestId String   @db.Uuid
   approverId        String   @db.Uuid
+  clientMutationId  String?  @db.VarChar(128)
   rotatedById       String?  @db.Uuid
   createdAt         DateTime @default(now()) @db.Timestamptz(3)
   expiresAt         DateTime @db.Timestamptz(3)
@@ -894,22 +898,49 @@ model ApprovalLinkRotation {
   approver ApprovalApprover @relation(fields: [approverId, approvalRequestId], references: [id, approvalRequestId], onDelete: Restrict)
   rotatedBy       User?           @relation(fields: [rotatedById], references: [id], onDelete: SetNull)
 
+  @@unique([approvalRequestId, approverId, clientMutationId], map: "ApprovalLinkRotation_request_approver_mutation_key")
   @@index([approvalRequestId, createdAt, id])
   @@index([approverId])
 }
 
-// A reserved direct email attempt, without the link or message contents.
+enum ApprovalLinkEmailDeliveryState {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+  UNKNOWN
+  SKIPPED
+}
+
+model ApprovalLinkEmailQuotaLock {
+  organizationId String @id @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+// Historical attempts have no delivery state. Recoverable work contains only an encrypted link.
 model ApprovalLinkEmailAttempt {
   id                String   @id @default(uuid()) @db.Uuid
   approvalRequestId String   @db.Uuid
   organizationId    String   @db.Uuid
+  approverId        String?  @db.Uuid
   createdAt         DateTime @default(now()) @db.Timestamptz(3)
+  deliveryState     ApprovalLinkEmailDeliveryState?
+  encryptedLink     String?
+  encryptionKeyId   String? @db.Char(32)
+  deliveryReason    String? @db.VarChar(32)
+  nextDeliveryAt    DateTime? @db.Timestamptz(3)
+  dispatchStartedAt DateTime? @db.Timestamptz(3)
+  sendUntil         DateTime? @db.Timestamptz(3)
 
   approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Cascade)
+  approver        ApprovalApprover? @relation(fields: [approverId, approvalRequestId], references: [id, approvalRequestId], onDelete: Restrict)
   organization    Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
-  @@index([approvalRequestId])
+  @@index([approvalRequestId, approverId])
   @@index([organizationId, createdAt])
+  @@index([deliveryState, createdAt])
+  @@index([deliveryState, nextDeliveryAt])
+  @@index([organizationId, dispatchStartedAt])
 }
 
 // Durable upload intent, ownership record and deletion retry queue.
