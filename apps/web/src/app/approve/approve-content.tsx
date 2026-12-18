@@ -2,7 +2,10 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ClientSnapshot } from "@/components/approvals/client-snapshot";
+import { onBehalfMethodLabels } from "@pinforth/shared";
+import { ApproverProgress } from "@/components/approvals/client/approver-progress";
 import { DecisionForm } from "@/components/approvals/client/decision-form";
+import { SignoffDownload } from "@/components/approvals/client/signoff-download";
 import { FormAlert } from "@/components/ui/form-alert";
 import { formatDateTime } from "@/lib/approvals/approval-values";
 import {
@@ -146,22 +149,35 @@ function Approval({
 
   const { snapshot } = approval;
   const label = snapshot.deployment.label;
+  const progress = approval.approvers ? <ApproverProgress approvers={approval.approvers} /> : null;
+  const decided = approval.status === "APPROVED" || approval.status === "CHANGES_REQUESTED";
+  const download = decided ? <SignoffDownload token={token} /> : null;
 
   if (approval.decision) {
     const { decision } = approval;
     const approved = decision.decision === "APPROVED";
     const awaitingOthers = approval.status === "OPEN";
     const anotherRequestedChanges = approval.status === "CHANGES_REQUESTED" && approved;
+    const onBehalf = decision.source === "TEAM_ON_BEHALF" && decision.method ? decision : null;
     return (
       <div className="space-y-5">
         <div role="status">
           <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {approved ? `You approved ${label}` : `You asked for changes to ${label}`}
+            {onBehalf
+              ? `The team recorded your ${approved ? "approval of" : "request for changes to"} ${label}`
+              : approved ? `You approved ${label}` : `You asked for changes to ${label}`}
           </h1>
-          <p className="mt-1.5 text-sm leading-6 text-muted-foreground">
-            Recorded for {decision.confirmedName} on {formatDateTime(decision.createdAt)}.{" "}
-            {approved ? `It covers ${label} only.` : "The team has your note."}
-          </p>
+          {onBehalf ? (
+            <p className="mt-1.5 text-sm leading-6 text-muted-foreground">
+              Recorded by {onBehalf.recordedByName} on your behalf ({onBehalfMethodLabels[onBehalf.method!].toLowerCase()}) on{" "}
+              {formatDateTime(decision.createdAt)}. You didn’t make this decision on this page. If it isn’t right, contact the team.
+            </p>
+          ) : (
+            <p className="mt-1.5 text-sm leading-6 text-muted-foreground">
+              Recorded for {decision.confirmedName} on {formatDateTime(decision.createdAt)}.{" "}
+              {approved ? `It covers ${label} only.` : "The team has your note."}
+            </p>
+          )}
           {awaitingOthers ? (
             <p className="mt-2 text-sm text-foreground">Your approval is recorded; awaiting other approvers.</p>
           ) : null}
@@ -169,9 +185,11 @@ function Approval({
             <p className="mt-2 text-sm text-foreground">Another approver requested changes. This request is closed.</p>
           ) : null}
         </div>
+        {progress}
         {awaitingOthers ? (
           <button type="button" onClick={onReread} className={primaryButton}>Check approval status</button>
         ) : null}
+        {download}
         {decision.note ? (
           <p className="whitespace-pre-wrap rounded-md border border-border bg-surface-muted px-3 py-2 text-sm leading-6 text-foreground">
             {decision.note}
@@ -194,6 +212,8 @@ function Approval({
       <div className="space-y-5">
         <Message title={`Changes were requested for ${label}`}
           body="Another approver requested changes. This request is closed and no decision is needed from you." />
+        {progress}
+        {download}
         <ClientSnapshot snapshot={snapshot} headingLevel={2} />
       </div>
     );
@@ -208,6 +228,7 @@ function Approval({
           {formatDateTime(approval.expiresAt)}.
         </p>
       </div>
+      {progress}
       <ClientSnapshot snapshot={snapshot} headingLevel={2} />
       <section aria-labelledby="decision-heading" className="space-y-3 border-t border-border pt-5">
         <h2 id="decision-heading" className="text-lg font-semibold text-foreground">Your decision</h2>

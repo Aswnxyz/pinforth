@@ -263,6 +263,21 @@ describe("team writes", () => {
     if (outcome.status === "success") expect(outcome.data.comparison).toEqual(comparison);
   });
 
+  it("reads one link per approver, and builds it from an older single-link answer", async () => {
+    const approver = {
+      id: "9f1c0f4e-2b6a-4a2f-9d1e-3c5b7a9e0d11", position: 0, name: "Client Reviewer", email: "reviewer@example.com",
+      expiresAt: "2026-12-07T07:00:00.000Z", decision: null, decisionSource: null,
+    };
+    stubFetch({ success: true, data: { request: detail({ approvers: [approver] }), link: "https://app/approve#token=a" } }, 201);
+    expect(await createApprovalRequest(ORG_ID, "website", {} as never, ACTOR)).toMatchObject({
+      status: "success", data: { links: [{ approverId: approver.id, link: "https://app/approve#token=a", linkEmail: null }] },
+    });
+
+    const links = [{ approverId: approver.id, link: "https://app/approve#token=b", linkEmail: "SENT" }];
+    stubFetch({ success: true, data: { request: detail({ approvers: [approver] }), link: null, linkEmail: null, links } }, 201);
+    expect(await createApprovalRequest(ORG_ID, "website", {} as never, ACTOR)).toMatchObject({ status: "success", data: { links } });
+  });
+
   it("binds create to the signed-in actor and tells a new link from a replay", async () => {
     const calls = stubFetch({ success: true, data: { request: detail(), link: "https://app/approve#token=x" } }, 201);
     const created = await createApprovalRequest(ORG_ID, "website", { clientMutationId: "m-1" } as never, ACTOR);

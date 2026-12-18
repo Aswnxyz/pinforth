@@ -15,6 +15,10 @@ import {
   type ApprovalRequestListResponse,
   type ApprovalRequestSummary,
   type CreateApprovalRequestInput,
+  type CreateApprovalResponse,
+  type CreateMultipleApproverRequestInput,
+  type OnBehalfDecisionInput,
+  type OnBehalfDecisionResponse,
   type AnyFrozenApprovalSnapshot,
   type ListApprovalRequestsQuery,
   type ReadinessDeployment,
@@ -23,7 +27,7 @@ import {
   type ReadinessResponse,
 } from "@pinforth/shared";
 import { z } from "zod";
-import { apiFetch, type ApiResult } from "@/lib/auth/api";
+import { API_BASE_URL, apiFetch, refreshSession, type ApiResult } from "@/lib/auth/api";
 import { CLOSE_REASONS, ISSUE_PRIORITIES, ISSUE_STATUSES } from "@/lib/issues/api";
 
 /**
@@ -202,6 +206,20 @@ const isLinkResponse = (value: unknown): value is ApprovalLinkResponse =>
   (value.replayed === undefined || (typeof value.replayed === "boolean" && (!value.replayed || value.link === null)));
 const withLinkEmail = <T extends ApprovalLinkResponse>(outcome: ApprovalApiOutcome<T>): ApprovalApiOutcome<T> =>
   outcome.status === "success" ? { ...outcome, data: { ...outcome.data, linkEmail: outcome.data.linkEmail ?? null } } : outcome;
+const isLinkEntry = (value: unknown): value is CreateApprovalResponse["links"][number] =>
+  isRecord(value) && approverId.safeParse(value.approverId).success && isString(value.link) && isLinkEmail(value.linkEmail);
+// APIs before multiple approvers sent no `links`; the single link stands in for it.
+const isCreateResponse = (value: unknown): value is CreateApprovalResponse =>
+  isLinkResponse(value) && isRecord(value) && (value.links === undefined || isListOf(isLinkEntry)(value.links));
+const withLinks = (outcome: ApprovalApiOutcome<CreateApprovalResponse>): ApprovalApiOutcome<CreateApprovalResponse> => {
+  if (outcome.status !== "success" || outcome.data.links) return outcome;
+  const { request, link, linkEmail } = outcome.data;
+  const first = request.approvers?.[0];
+  return { ...outcome, data: { ...outcome.data, links: link && first ? [{ approverId: first.id, link, linkEmail: linkEmail ?? null }] : [] } };
+};
+const isOnBehalfResponse = (value: unknown): value is OnBehalfDecisionResponse =>
+  isRecord(value) && approverId.safeParse(value.approverId).success && isRequestStatus(value.status) &&
+  approvalLinkEmailStatusSchema.safeParse(value.approverEmail).success;
 const isRequestOnly = (value: unknown): value is { request: ApprovalRequestDetail } =>
   isRecord(value) && isDetail(value.request);
 const isListResponse = (value: unknown): value is ApprovalRequestListResponse =>
@@ -261,11 +279,14 @@ export async function getApprovalRequest(orgId: string, projectSlug: string, req
   return mapOutcome(res, isDetailResponse);
 }
 
-/** 201 with the one-time link; 200 with `link: null` when the same mutation id already landed. */
+/**
+ * 201 with one-time links (one per approver); 200 with no links when the same
+ * mutation id already landed. A single approver may use the original shape.
+ */
 export async function createApprovalRequest(
   orgId: string,
   projectSlug: string,
-  input: CreateApprovalRequestInput,
+  input: CreateApprovalRequestInput | CreateMultipleApproverRequestInput,
   expectedActorId: string,
 ) {
   const res = await apiFetch(requestsPath(orgId, projectSlug), {
@@ -273,7 +294,48 @@ export async function createApprovalRequest(
     headers: actorHeader(expectedActorId),
     body: JSON.stringify(input),
   });
-  return withLinkEmail(mapOutcome(res, isLinkResponse));
+  return withLinks(withLinkEmail(mapOutcome(res, isCreateResponse)));
+}
+
+/**
+ * Records an approver's decision for them (release-signoff-v1 §5). Owners and
+ * admins only; a retry with the same id returns the first answer.
+ */
+export async function recordDecisionOnBehalf(
+  orgId: string,
+  projectSlug: string,
+  requestId: string,
+  approver: string,
+  input: OnBehalfDecisionInput,
+  expectedActorId: string,
+) {
+  const res = await apiFetch(
+    `${requestsPath(orgId, projectSlug)}/${encodeURIComponent(requestId)}/approvers/${encodeURIComponent(approver)}/decision-on-behalf`,
+    { method: "POST", headers: actorHeader(expectedActorId), body: JSON.stringify(input) },
+  );
+  return mapOutcome(res, isOnBehalfResponse);
+}
+
+export type SignoffFile = { status: "success"; file: Blob; filename: string } | { status: "unauthorized" } | { status: "failed"; message: string };
+
+/** The team's copy of a request's sign-off record (PDF), at any status. */
+export async function downloadRequestSignoff(orgId: string, projectSlug: string, requestId: string): Promise<SignoffFile> {
+  const url = `${API_BASE_URL}${requestsPath(orgId, projectSlug)}/${encodeURIComponent(requestId)}/signoff.pdf`;
+  const read = () => fetch(url, { credentials: "include", cache: "no-store" });
+  try {
+    let res = await read();
+    if (res.status === 401 && (await refreshSession()) === "refreshed") res = await read();
+    if (res.ok) {
+      const name = /filename="([A-Za-z0-9._-]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1];
+      return { status: "success", file: await res.blob(), filename: name ?? "signoff.pdf" };
+    }
+    if (res.status === 401) return { status: "unauthorized" };
+    if (res.status === 429) return { status: "failed", message: "Too many downloads in a short time. Wait a few minutes, then try again." };
+    const json: unknown = await res.json().catch(() => null);
+    return { status: "failed", message: isRecord(json) && isString(json.message) ? json.message : MALFORMED_MESSAGE };
+  } catch {
+    return { status: "failed", message: "We couldn’t reach Pinforth. Check your connection and try again." };
+  }
 }
 
 /** Withdrawing twice answers with the original withdrawal, so a retry is safe. */
