@@ -8,6 +8,7 @@ import { aiSettingsRoutes } from "../ai/ai-settings.routes.js";
 import { approvalCountHandler } from "../approvals/approvals.routes.js";
 import projectRoutes from "../projects/projects.routes.js";
 import memberRoutes from "./members.routes.js";
+import { getWorkspaceOverview } from "./workspace-overview.service.js";
 import {
   createOrganization,
   getOrganization,
@@ -57,5 +58,10 @@ router.use("/:orgId/members", requireOrgRole(), memberRoutes);
 router.use("/:orgId/projects", requireOrgRole(), projectRoutes);
 router.use("/:orgId/ai-settings", aiSettingsRoutes);
 router.get("/:orgId/approval-count", requireOrgRole(), approvalCountHandler);
+router.get("/:orgId/overview", requireOrgRole(), async (req, res) => {
+  const { id, organizationId } = getMembership(req);
+  const data = await getWorkspaceOverview(organizationId, id);
+  res.set("Cache-Control", "no-store").status(200).json({ success: true, data });
+});
 
 export default router;
