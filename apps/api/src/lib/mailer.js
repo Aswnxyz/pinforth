@@ -40,7 +40,7 @@ export async function sendMail(message, { signal } = {}) {
 
 export const MAIL_SEND_TIMEOUT_SECONDS = 10;
 
-export async function sendMailWithDeadline(message, send = sendMail) {
+export async function sendMailWithDeadline(message, send = sendMail, cancellation) {
   const controller = new AbortController();
   let timer;
   const deadline = new Promise((_, reject) => {
@@ -51,7 +51,9 @@ export async function sendMailWithDeadline(message, send = sendMail) {
     }, MAIL_SEND_TIMEOUT_SECONDS * 1000);
   });
   try {
-    await Promise.race([send(message, { signal: controller.signal }), deadline]);
+    const signal = cancellation ? AbortSignal.any([controller.signal, cancellation]) : controller.signal;
+    signal.throwIfAborted();
+    await Promise.race([send(message, { signal }), deadline]);
   } finally {
     clearTimeout(timer);
   }

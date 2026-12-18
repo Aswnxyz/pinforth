@@ -240,7 +240,7 @@ describe("team writes", () => {
     expect(await getApprovalRequest(ORG_ID, "website", REQUEST_ID)).toMatchObject({ status: "success", data: { request, comparison } });
 
     stubFetch({ success: true, data: { request, link } });
-    expect(await replaceApprovalLink(ORG_ID, "website", REQUEST_ID, ACTOR)).toMatchObject({ status: "success", data: { request } });
+    expect(await replaceApprovalLink(ORG_ID, "website", REQUEST_ID, ACTOR, { clientMutationId: "rotation-1" })).toMatchObject({ status: "success", data: { request } });
 
     const withdrawn = { ...request, status: "WITHDRAWN" };
     stubFetch({ success: true, data: { request: withdrawn } });
@@ -282,14 +282,48 @@ describe("team writes", () => {
     });
   });
 
-  it("posts withdraw and new link with an empty body", async () => {
+  it("posts withdrawal and sends a stable key to both replacement routes", async () => {
     const calls = stubFetch({ success: true, data: { request: detail({ status: "WITHDRAWN" }) } });
     expect((await withdrawApprovalRequest(ORG_ID, "website", REQUEST_ID, ACTOR)).status).toBe("success");
     expect(calls[0].url).toContain(`${BASE}/approval-requests/${REQUEST_ID}/withdraw`);
     expect(calls[0].init.body).toBe("{}");
 
-    stubFetch({ success: true, data: { request: detail(), link: "https://app/approve#token=y" } });
-    expect(await replaceApprovalLink(ORG_ID, "website", REQUEST_ID, ACTOR)).toMatchObject({ status: "success" });
+    for (const approverId of [undefined, "approver-1"]) {
+      const response = stubFetch({ success: true, data: { request: detail(), replayed: true, link: null } });
+      const intent = { clientMutationId: "rotation-1", emailLink: false };
+      expect(await replaceApprovalLink(ORG_ID, "website", REQUEST_ID, ACTOR, intent, approverId))
+        .toMatchObject({ status: "success", data: { replayed: true, link: null } });
+      const suffix = approverId ? `/approvers/${approverId}/link` : "/link";
+      expect(response[0].url).toContain(`/approval-requests/${REQUEST_ID}${suffix}`);
+      expect(JSON.parse(response[0].init.body as string)).toEqual(intent);
+    }
+  });
+
+  const validApprover = {
+    id: "f88bfd7e-ecc8-42f7-9282-f9bdd1b75086", position: 0, name: "Client", email: "client@example.com",
+    expiresAt: "2026-12-15T12:00:00.000Z",
+    decision: { decision: "APPROVED", createdAt: "2026-12-14T12:00:00.000Z" },
+    decisionSource: "APPROVER_LINK",
+  };
+
+  it.each([
+    ["legacy response", {}, "success"],
+    ["no approvers", { approvers: [] }, "success"],
+    ["populated approvers", { approvers: [validApprover] }, "success"],
+    ["object instead of array", { approvers: {} }, "unavailable"],
+    ["null instead of array", { approvers: null }, "unavailable"],
+    ["null entry", { approvers: [null] }, "unavailable"],
+    ["malformed entry", { approvers: [{ ...validApprover, position: "0" }] }, "unavailable"],
+    ["empty entry", { approvers: [{}] }, "unavailable"],
+    ...Object.keys(validApprover).map((field): [string, object, string] => [
+      `missing ${field}`,
+      { approvers: [Object.fromEntries(Object.entries(validApprover).filter(([key]) => key !== field))] },
+      "unavailable",
+    ]),
+  ])("validates optional approvers in %s", async (_label, fields, status) => {
+    const comparison = { changedIssues: [], newIssues: [], removedIssues: [], latestDeployment: deployment(), hasNewerDeployment: false };
+    stubFetch({ success: true, data: { request: { ...detail(), ...fields }, comparison } });
+    expect(await getApprovalRequest(ORG_ID, "website", REQUEST_ID)).toMatchObject({ status });
   });
 
   it("reads the detail with its comparison and rejects a snapshot that isn't the frozen shape", async () => {
@@ -303,10 +337,10 @@ describe("team writes", () => {
 
   it("asks for the link email and reads its result, treating an older answer as not requested", async () => {
     const calls = stubFetch({ success: true, data: { request: detail(), link: "https://app/approve#token=y", linkEmail: "SENT" } });
-    expect(await replaceApprovalLink(ORG_ID, "website", REQUEST_ID, ACTOR, true)).toMatchObject({
+    expect(await replaceApprovalLink(ORG_ID, "website", REQUEST_ID, ACTOR, { clientMutationId: "rotation-2", emailLink: true })).toMatchObject({
       status: "success", data: { linkEmail: "SENT" },
     });
-    expect(calls[0].init.body).toBe(JSON.stringify({ emailLink: true }));
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ clientMutationId: "rotation-2", emailLink: true });
 
     stubFetch({ success: true, data: { request: detail(), link: "https://app/approve#token=z" } }, 201);
     expect(await createApprovalRequest(ORG_ID, "website", {} as never, ACTOR)).toMatchObject({

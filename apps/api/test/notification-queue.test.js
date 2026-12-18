@@ -153,10 +153,16 @@ describe("individual notifications", () => {
     const transport = vi.fn(async () => { throw transportFailure(); });
     const queue = queueWith(transport);
     const delays = [1, 5, 15, 60, null];
+    const dbTime = async () => {
+      const [{ nowMs }] = await prisma.$queryRaw`
+        SELECT (extract(epoch FROM clock_timestamp()::timestamptz(3)) * 1000)::bigint AS "nowMs"
+      `;
+      return Number(nowMs);
+    };
 
     for (const [index, delay] of delays.entries()) {
       if (index > 0) await markDue(row.id);
-      const before = Date.now();
+      const before = await dbTime();
       const result = index === 0 ? await queue.dispatchAfterCommit(row) : await queue.sweep();
       const stored = await getRow(row.id);
       expect(result.failed).toBe(1);
@@ -168,7 +174,7 @@ describe("individual notifications", () => {
       });
       if (delay) {
         expect(stored.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(before + delay * minute);
-        expect(stored.nextAttemptAt.getTime()).toBeLessThanOrEqual(Date.now() + delay * minute);
+        expect(stored.nextAttemptAt.getTime()).toBeLessThanOrEqual(await dbTime() + delay * minute);
       }
       expect((await queue.sweep()).failed).toBe(0);
     }

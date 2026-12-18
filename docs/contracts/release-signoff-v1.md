@@ -118,7 +118,7 @@ Only active, `visibleToClient` items appear, in position order. Readers accept b
 
 `ApprovalRequest.tokenHash`, `approverName`, `approverEmail` remain for history but are no longer written by new code; the request's `expiresAt` becomes the latest approver expiry.
 
-**Migration:** for every existing request, create approver 0 from `approverName`, `approverEmail`, `tokenHash` and `expiresAt`, and point its decision (if any) and rotations at that approver with `source = APPROVER_LINK`. Existing links keep working. One transaction; the API version that reads approvers deploys with it.
+**Migration:** for every existing request, create approver 0 from `approverName`, `approverEmail`, `tokenHash` and `expiresAt`, and point its decision (if any) and rotations at that approver with `source = APPROVER_LINK`. Existing links keep working. The backfill runs in one transaction. Follow the [Phase 9 maintenance window](#10-rollout) before applying it.
 
 ### 4.2 Status rules
 
@@ -141,12 +141,12 @@ Create accepts either `approvers: [{ name, email }]` (1–5, distinct emails) **
 ```
 
 - `links` lists every new link; `link` and `linkEmail` repeat the single entry when there is exactly one approver, else are null. Replays return `links: []`.
-- `emailLink: true` emails every approver their own link, each with the phase 7 limits (counted per request and per organization).
+- `emailLink: true` sends personal links in parallel, with at most five sends per request. Limits are three attempts per request per approver and twenty attempts per organization per rolling hour. Newly issued links are returned even when email fails or is rate-limited.
 - `createPayloadHash` is computed on the body as received without `emailLink`, so old-shape replays still match.
 
 Request detail and list rows add `approvers` (each with `decision` summary or null, and `decisionSource`), and `approvalProgress: { approved, total }`. The old `approverName`, `approverEmail` and `decision` fields stay, filled from approver 0, until the web moves to `approvers`.
 
-Link replacement becomes per approver: `POST P/approval-requests/:id/approvers/:approverId/link`, body `{ emailLink? }`, response `{ request, link, linkEmail }`. The old `POST …/:id/link` keeps working only for single-approver requests (409 `APPROVER_REQUIRED` otherwise).
+Link replacement is per approver at `POST P/approval-requests/:id/approvers/:approverId/link`. The old `POST …/:id/link` works for single-approver requests (409 `APPROVER_REQUIRED` otherwise). Both accept `{ emailLink?, clientMutationId? }` and respond with `{ request, replayed, link, linkEmail }`. A key is scoped to the request and approver across both routes. The first call decides whether to email. Reusing the key returns `replayed: true` with null link fields and reserves no email attempt. During the compatibility window, each keyless call is a new rotation. After frontend rollout and verification, enable `APPROVAL_REPLACEMENT_REQUIRE_MUTATION_KEY=true` to reject missing keys on both routes. Create and keyed replacement replays return no raw links. The approval stores a token hash, and recoverable links are encrypted in the outbox. Concurrent replacements for a recipient wait for active email delivery or return `409 APPROVAL_LINK_DELIVERY_IN_PROGRESS` if the wait expires. See the [email recovery policy](notifications-v1.md#72-behavior).
 
 ### 4.4 Public routes
 
@@ -253,7 +253,17 @@ Existing approvals-v1 and attachments-v1 codes keep their meanings.
 
 ## 10. Rollout
 
-Two additive migrations: checklists, then approvers (with the data move in 4.1). Add `pdfkit` and the Noto Sans font files to the API. Deploy the API before the web; the web keeps working against the compatibility fields until it moves to `approvers` and `links`.
+Apply the checklist migration before the multiple-approver, approval-link email quota, link-replacement idempotency, email outbox, and delivery reliability migrations. Schedule an API maintenance window for the multiple-approver migration and follow this order.
+
+1. Pause the scheduled notification worker. Drain in-flight API requests and email sends, then stop all running API instances.
+2. Apply the database migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy` against the intended database.
+3. After the migrations succeed, start the new API version and resume the notification worker on the same version, both with a regenerated Prisma client.
+
+Rolling deployments are prohibited across the multiple-approver migration. Old API instances cannot safely process approval decisions after it makes the approver ID and resulting request status mandatory on decision writes.
+
+Before restarting the API and the scheduled `notifications:send` worker, configure the same 32-byte hex `APPROVAL_LINK_EMAIL_KEY` on both. Configure `APPROVAL_DELIVERY_DATABASE_URL` for the same PostgreSQL database via a direct or verified session-pooled endpoint, and set `APPROVAL_DELIVERY_DATABASE_MODE` to `direct` or `session`. Transaction pooling is prohibited for the lock connection. In session mode, give the delivery endpoint a distinct backend login role. Check `SHOW POOLS` for separate application and delivery roles in the same database and reserve backend slots for both. Account for up to ten delivery connections per API or worker process in database-wide connection limits. The application checks the actual authenticated roles before using the lock connection. Configure PgBouncer to clear advisory locks on disconnect with `DISCARD ALL` or an equivalent reset. Do not use `DEALLOCATE ALL` by itself. Verify that the shortest production upstream response deadline covers up to 12 seconds of replacement waiting, the 10-second SMTP window, connection and lock-query deadlines, and database and response overhead. Deploy the public approval page compatibility release before this API rollout. The team dashboard can continue to use the legacy response fields until it moves to `approvers` and `links`. The later PDF feature adds `pdfkit` and the Noto Sans font files to the API.
+
+For replacement keys, start with enforcement disabled on the compatible API. Deploy the frontend with stable keys, verify key presence and reuse on both routes without logging mutation keys or link payloads, then enable `APPROVAL_REPLACEMENT_REQUIRE_MUTATION_KEY=true` on all API instances. Remove the legacy compatibility switch after the rollback window closes and old clients are retired.
 
 ## 11. Delivery plan
 
