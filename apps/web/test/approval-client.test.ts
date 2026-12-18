@@ -11,6 +11,7 @@ const snapshot = {
   createdAt: "2026-11-30T07:00:00.000Z",
 };
 const receipt = { decision: "CHANGES_REQUESTED", note: "Update checkout.", confirmedName: "Client Reviewer", createdAt: "2026-11-30T07:15:00.000Z" };
+const approvalReceipt = { ...receipt, decision: "APPROVED", note: "My approval" };
 const input = { decision: "APPROVED" as const, note: null, confirmedName: "Client Reviewer", confirmedEmail: "reviewer@example.com", clientMutationId: "c-1" };
 
 function stubFetch(body: unknown, status = 200) {
@@ -48,6 +49,37 @@ describe("reading the request", () => {
     const decided = { ...data, status: receipt.decision, decision: receipt };
     stubFetch({ success: true, data: decided });
     expect(await getCurrentApproval(TOKEN)).toEqual({ status: "success", data: decided });
+  });
+
+  it.each([
+    { status: "OPEN", decision: approvalReceipt },
+    { status: "OPEN", decision: null },
+    { status: "CHANGES_REQUESTED", decision: approvalReceipt },
+    { status: "CHANGES_REQUESTED", decision: null },
+  ])("reads request status $status independently of the viewer's receipt", async ({ status, decision }) => {
+    const expiresAt = "2026-12-07T07:00:00.000Z";
+    const approvers = [
+      { name: "Client Reviewer", isYou: true, decision: decision?.decision ?? null, onBehalf: false },
+      {
+        name: "Other Reviewer", isYou: false, decision: status === "OPEN" ? null : "CHANGES_REQUESTED", onBehalf: false,
+        note: "PRIVATE-OTHER-NOTE", createdAt: "PRIVATE-OTHER-TIME", email: "PRIVATE-OTHER-EMAIL",
+      },
+    ];
+    const receiptWithExtraData = decision ? { ...decision, confirmedEmail: "PRIVATE-EMAIL" } : null;
+    stubFetch({ success: true, data: { status, expiresAt, snapshot, decision: receiptWithExtraData, approvers } });
+
+    expect(await getCurrentApproval(TOKEN)).toEqual({
+      status: "success", data: { status, expiresAt, snapshot, decision, multipleApprovers: true },
+    });
+  });
+
+  it.each([
+    { status: "OPEN", decision: receipt },
+    { status: "CHANGES_REQUESTED", decision: { ...approvalReceipt, createdAt: 123 } },
+    { status: "APPROVED", decision: null },
+  ])("rejects inconsistent statuses and malformed receipts for $status", async ({ status, decision }) => {
+    stubFetch({ success: true, data: { status, expiresAt: "2026-12-07T07:00:00.000Z", snapshot, decision } });
+    expect((await getCurrentApproval(TOKEN)).status).toBe("unavailable");
   });
 
   it("sends the token as a Bearer header without cookies", async () => {
@@ -97,6 +129,11 @@ describe("deciding", () => {
     expect(calls[0].init.credentials).toBe("omit");
     stubFetch({ success: true, data: { status: "CHANGES_REQUESTED", decision: receipt } }, 200);
     expect((await recordDecision(TOKEN, input)).status).toBe("success");
+  });
+
+  it.each(["OPEN", "CHANGES_REQUESTED"])("accepts an approval receipt while the request is %s", async (status) => {
+    stubFetch({ success: true, data: { status, decision: approvalReceipt } }, 201);
+    expect(await recordDecision(TOKEN, input)).toEqual({ status: "success", outcome: status, decision: approvalReceipt });
   });
 
   it("maps the refusals the page acts on", async () => {
