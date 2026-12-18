@@ -62,6 +62,17 @@ const envSchema = z.object({
   GROQ_RPD: budgetLimit(1000),
   GROQ_TPM: budgetLimit(8000),
   GROQ_TPD: budgetLimit(200000),
+  APPROVAL_DELIVERY_DATABASE_URL: z.url().refine(value => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return ["postgres:", "postgresql:"].includes(url.protocol) &&
+      !url.searchParams.has("pgbouncer") && !url.searchParams.has("pool_mode");
+  }, "use a direct PostgreSQL or verified session-pool URL").optional(),
+  APPROVAL_DELIVERY_DATABASE_MODE: z.enum(["direct", "session"]).optional(),
+  APPROVAL_REPLACEMENT_REQUIRE_MUTATION_KEY: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+  APPROVAL_LINK_EMAIL_PREVIOUS_KEYS: z.string().regex(/^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64})*$/)
+    .transform(value => value.split(",")).optional(),
+  APPROVAL_LINK_EMAIL_KEY: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
   MAIL_FROM: z.string().default("Pinforth <no-reply@pinforth.local>"),
   // Defaults point at Mailpit from docker-compose.yml.
   SMTP_HOST: z.string().default("localhost"),
@@ -91,6 +102,19 @@ const parsed = envSchema
     (value) => value.NODE_ENV !== "production" || !value.JWT_ACCESS_SECRET.startsWith("replace-me"),
     { path: ["JWT_ACCESS_SECRET"], message: "still set to the .env.example placeholder" }
   )
+  .refine(v => v.NODE_ENV !== "production" || !!v.APPROVAL_LINK_EMAIL_KEY,
+    { path: ["APPROVAL_LINK_EMAIL_KEY"], message: "production requires a 32-byte hex key for approval email recovery" })
+  .refine(v => v.NODE_ENV !== "production" || !!v.APPROVAL_DELIVERY_DATABASE_URL,
+    { path: ["APPROVAL_DELIVERY_DATABASE_URL"], message: "production requires an explicit approval delivery database URL" })
+  .refine(v => !v.APPROVAL_DELIVERY_DATABASE_URL || !!v.APPROVAL_DELIVERY_DATABASE_MODE,
+    { path: ["APPROVAL_DELIVERY_DATABASE_MODE"], message: "declare direct or verified session pooling for the approval delivery database" })
+  .refine(v => {
+    if (v.APPROVAL_DELIVERY_DATABASE_MODE !== "session") return true;
+    if (!URL.canParse(v.DATABASE_URL) || !URL.canParse(v.APPROVAL_DELIVERY_DATABASE_URL ?? "")) return false;
+    const application = new URL(v.DATABASE_URL);
+    const delivery = new URL(v.APPROVAL_DELIVERY_DATABASE_URL);
+    return !!application.username && !!delivery.username && application.username !== delivery.username;
+  }, { path: ["APPROVAL_DELIVERY_DATABASE_URL"], message: "session pooling requires a distinct delivery login role" })
   .safeParse(process.env);
 
 if (!parsed.success) {

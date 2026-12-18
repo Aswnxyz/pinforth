@@ -35,6 +35,10 @@ const name = z.string().trim().min(1).max(160).refine(noNullCharacter);
 const email = z.string().trim().toLowerCase().max(320).pipe(z.email());
 const clientMutationId = z.string().trim().min(1).max(128).refine(noNullCharacter);
 
+export const keyedReplaceApprovalLinkSchema = approvalLinkEmailOptionsSchema.unwrap().extend({ clientMutationId });
+export const replaceApprovalLinkSchema = keyedReplaceApprovalLinkSchema.partial({ clientMutationId: true }).prefault({});
+export type KeyedReplaceApprovalLinkInput = z.input<typeof keyedReplaceApprovalLinkSchema>;
+
 export const readinessQuerySchema = z.strictObject({ deploymentId: uuid });
 export const createApprovalRequestSchema = z.strictObject({
   environmentId: uuid,
@@ -227,6 +231,7 @@ export interface ApprovalRequestDetailResponse {
 }
 
 export interface ApprovalLinkResponse {
+  replayed?: boolean;
   request: ApprovalRequestDetail;
   link: string | null;
   linkEmail: ApprovalLinkEmailStatus | null;

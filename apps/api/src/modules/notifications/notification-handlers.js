@@ -56,11 +56,12 @@ export const notificationHandlers = {
         APPROVED: `All approvers approved ${deployment.label}.`,
         CHANGES_REQUESTED: `${subject.confirmedName} requested changes. The request is closed.`,
       }[subject.requestStatusAfterDecision] : null;
+      const onBehalf = subject.source === "TEAM_ON_BEHALF";
       return {
-        subject: teamSubject(`${project.name}: ${deployment.label} ${decision}`),
+        subject: teamSubject(`${project.name}: ${deployment.label} ${decision}${onBehalf ? " (recorded on behalf)" : ""}`),
         paragraphs: [
-          subject.source === "TEAM_ON_BEHALF"
-            ? teamText(`Recorded by ${subject.recordedBy?.name ?? "A team member"} on behalf of ${subject.confirmedName} (${onBehalfMethodLabels[subject.method]}) on ${formatEmailDate(subject.createdAt)}.`)
+          onBehalf
+            ? teamText(`Decision for ${deployment.label}: ${decision}. Recorded by ${subject.recordedBy?.name ?? "A team member"} on behalf of ${subject.confirmedName} (${onBehalfMethodLabels[subject.method]}) on ${formatEmailDate(subject.createdAt)}.`)
             : teamText(`${subject.confirmedName} marked ${deployment.label} as "${decision}" on ${formatEmailDate(subject.createdAt)}.`),
           ...(requestOutcome ? [teamText(requestOutcome)] : []),
           ...(subject.note ? [teamExcerpt(subject.note, 500)] : []),
