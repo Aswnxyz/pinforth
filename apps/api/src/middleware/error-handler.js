@@ -19,7 +19,7 @@ const isBodyParserError = (err) =>
 
 export const errorHandler = (err, _req, res, next) => {
   if (res.headersSent) {
-    next(err);
+    next(res.locals.sensitiveDeployToken ? new Error("Unexpected deploy token API error") : err);
     return;
   }
 
@@ -40,7 +40,7 @@ export const errorHandler = (err, _req, res, next) => {
       message: "Request validation failed",
       details: err.issues.map((issue) => ({
         path: issue.path.join("."),
-        message: (res.locals.sensitiveApproval || res.locals.sensitiveWidgetReport || res.locals.sensitiveAgent) && issue.code === "unrecognized_keys"
+        message: (res.locals.sensitiveApproval || res.locals.sensitiveWidgetReport || res.locals.sensitiveAgent || res.locals.sensitiveDeployToken) && issue.code === "unrecognized_keys"
           ? "Unexpected input fields"
           : issue.message,
       })),
@@ -59,7 +59,9 @@ export const errorHandler = (err, _req, res, next) => {
     return;
   }
 
-  if (env.NODE_ENV !== "test") {
+  if (res.locals.sensitiveDeployToken) {
+    console.error("Unexpected deploy token API error");
+  } else if (env.NODE_ENV !== "test") {
     if (res.locals.sensitiveApproval) console.error("Unexpected approval API error");
     else if (res.locals.sensitiveWidgetReport) console.error("Unexpected widget report API error");
     else if (res.locals.sensitiveAgent) console.error("Unexpected agent token API error");
