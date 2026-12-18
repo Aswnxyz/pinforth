@@ -14,6 +14,11 @@ enum OrganizationRole {
   MEMBER
 }
 
+enum WorkRole {
+  DEVELOPER
+  QA
+}
+
 enum VerificationTokenType {
   EMAIL_VERIFY
   PASSWORD_RESET
@@ -243,6 +248,7 @@ model Organization {
   aiEnabledAt   DateTime? @db.Timestamptz(3)
   aiEnabledById String?   @db.Uuid
   aiMonthlyLimit Int     @default(300)
+  qaRequiredForTests Boolean @default(false)
 
   members     OrganizationMember[]
   projects    Project[]
@@ -323,6 +329,7 @@ model OrganizationMember {
   userId         String           @db.Uuid
   organizationId String           @db.Uuid
   role           OrganizationRole @default(MEMBER)
+  workRoles      WorkRole[]       @default([DEVELOPER, QA])
   createdAt      DateTime         @default(now()) @db.Timestamptz(3)
 
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
