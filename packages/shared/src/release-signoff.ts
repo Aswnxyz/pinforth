@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  createApprovalRequestSchema,
   frozenApprovalSnapshotSchema,
   type ApprovalDecisionResult,
   type ApprovalRequestStatus,
@@ -8,7 +9,7 @@ import {
 } from "./approvals.js";
 import type { ApprovalLinkEmailStatus } from "./notifications.js";
 
-/** docs/contracts/release-signoff-v1.md. New exports only; approvals.ts changes land with the backend. */
+/** docs/contracts/release-signoff-v1.md */
 
 const noNullCharacter = (value: string) => !value.includes("\0");
 const text = (max: number) => z.string().trim().min(1).max(max).refine(noNullCharacter);
@@ -109,6 +110,10 @@ export const approversSchema = z.array(approverInputSchema).min(1).max(MAX_APPRO
   });
 export type ApproverInput = z.input<typeof approverInputSchema>;
 
+export const createMultipleApproverRequestSchema = createApprovalRequestSchema
+  .omit({ approverName: true, approverEmail: true }).extend({ approvers: approversSchema });
+export type CreateMultipleApproverRequestInput = z.input<typeof createMultipleApproverRequestSchema>;
+
 export const decisionSourceSchema = z.enum(["APPROVER_LINK", "TEAM_ON_BEHALF"]);
 export const onBehalfMethodSchema = z.enum(["EMAIL", "CALL", "MEETING", "OTHER"]);
 export type DecisionSource = z.infer<typeof decisionSourceSchema>;
@@ -129,6 +134,11 @@ export interface ApproverSummary {
   expiresAt: string;
   decision: { decision: ApprovalDecisionResult; createdAt: string } | null;
   decisionSource: DecisionSource | null;
+  recordedByName?: string;
+  method?: OnBehalfMethod;
+  recordedById?: string | null;
+  evidenceNote?: string;
+  evidenceIds?: string[];
 }
 
 export interface ApprovalProgress {
@@ -164,7 +174,7 @@ export type PublicCurrentApprovalV2Response =
 
 export const onBehalfDecisionSchema = z.strictObject({
   decision: z.enum(["APPROVED", "CHANGES_REQUESTED"]),
-  method: onBehalfMethodSchema,
+  method: z.string().transform((value) => value.toUpperCase()).pipe(onBehalfMethodSchema),
   evidenceNote: text(2000),
   note: optionalText(5000),
   evidenceIds: z.array(uuid).max(5).default([])

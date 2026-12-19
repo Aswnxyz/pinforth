@@ -110,13 +110,18 @@ export function uploadIssueFile(
   return upload(`${projectPath(orgId, projectSlug)}/issues/${number}/attachments`, { clientUploadId }, file, actorId, onProgress);
 }
 
-/** Holds a file for the next write: a new issue, or evidence for a test of issue `issueNumber`. */
+/**
+ * Holds a file for the next write: a new issue, evidence for a test of issue
+ * `issueNumber`, or evidence for a decision recorded on an approver's behalf.
+ */
 export function uploadPendingFile(
-  orgId: string, projectSlug: string, target: { purpose: "ISSUE" } | { purpose: "VERIFICATION"; issueNumber: number },
+  orgId: string, projectSlug: string,
+  target: { purpose: "ISSUE" } | { purpose: "VERIFICATION"; issueNumber: number } | { purpose: "APPROVAL_EVIDENCE"; approvalRequestId: string },
   file: File, clientUploadId: string, actorId: string, onProgress: (fraction: number) => void,
 ) {
   const fields: Record<string, string> = { clientUploadId, purpose: target.purpose };
   if (target.purpose === "VERIFICATION") fields.issueNumber = String(target.issueNumber);
+  if (target.purpose === "APPROVAL_EVIDENCE") fields.approvalRequestId = target.approvalRequestId;
   return upload(`${projectPath(orgId, projectSlug)}/uploads`, fields, file, actorId, onProgress);
 }
 

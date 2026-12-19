@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import type { ApprovalLinkEmailStatus, AnyFrozenApprovalSnapshot } from "@pinforth/shared";
+import type { ApprovalLinkEmailStatus, ApprovalLinkEntry, AnyFrozenApprovalSnapshot } from "@pinforth/shared";
 import type { ApprovalRequestDetail } from "@/lib/approvals/api";
 import { formatDateTime, linkEmailNotice, REQUEST_STATUS_LABELS } from "@/lib/approvals/approval-values";
 import { LinkEmailNotice } from "./link-email-notice";
@@ -15,6 +15,7 @@ export function ApprovalLinkOnce({
   request,
   link,
   linkEmail = null,
+  links = [],
   provisionalSnapshot,
   requestHref,
   onDone,
@@ -23,13 +24,17 @@ export function ApprovalLinkOnce({
   link: string | null;
   /** Result of the optional email to the approver, sent when the request was created. */
   linkEmail?: ApprovalLinkEmailStatus | null;
+  /** One link per approver; used when there is more than one approver. */
+  links?: ApprovalLinkEntry[];
   provisionalSnapshot: AnyFrozenApprovalSnapshot | null;
   requestHref: string;
   onDone?: () => void;
 }) {
   const [reviewed, setReviewed] = useState(false);
   const changed = provisionalSnapshot ? changedSnapshotFields(provisionalSnapshot, request.snapshot) : [];
-  const canShare = request.status === "OPEN" && link !== null;
+  const several = links.length > 1;
+  const canShare = request.status === "OPEN" && (several || link !== null);
+  const approverOf = (id: string) => request.approvers?.find((approver) => approver.id === id);
 
   return (
     <div className="space-y-5">
@@ -39,6 +44,34 @@ export function ApprovalLinkOnce({
             This request is {REQUEST_STATUS_LABELS[request.status].toLowerCase()}
           </h2>
           <p className="text-sm leading-6 text-muted-foreground">No approval link can be shared for this request.</p>
+        </div>
+      ) : several ? (
+        <div className="space-y-3">
+          <div>
+            <h2 className="text-base font-semibold text-foreground">Approval links ready</h2>
+            <p className="mt-0.5 text-sm leading-6 text-muted-foreground">
+              Each approver has a personal link. Review the final copy below before sharing them.{" "}
+              <strong className="font-semibold text-foreground">They won’t be shown again.</strong>{" "}
+              They work until {formatDateTime(request.expiresAt)}.
+            </p>
+          </div>
+          {!reviewed ? (
+            <p className="rounded-md border border-status-qa-pending/40 bg-status-qa-pending-bg p-3 text-sm text-status-qa-pending-foreground">
+              The final server-generated snapshot must be reviewed before the links can be copied.
+            </p>
+          ) : null}
+          <ul className="space-y-3">
+            {links.map((entry) => {
+              const approver = approverOf(entry.approverId);
+              return (
+                <li key={entry.approverId} className="space-y-2 rounded-md border border-border p-3">
+                  <p className="text-sm font-medium text-foreground">{approver ? `${approver.name} · ${approver.email}` : "Approver"}</p>
+                  <LinkEmailNotice notice={linkEmailNotice(entry.linkEmail, approver?.email ?? "the approver")} />
+                  {reviewed ? <LinkReveal key={entry.link} id={`${request.id}-${entry.approverId}`} link={entry.link} /> : null}
+                </li>
+              );
+            })}
+          </ul>
         </div>
       ) : link ? (
         <div className="space-y-3">

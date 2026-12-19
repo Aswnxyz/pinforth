@@ -234,7 +234,7 @@ Pinforth uses Prisma ORM with PostgreSQL for type-safe database access.
 
 Prisma is configured inside `apps/api`, while PostgreSQL runs through Docker Compose.
 
-After starting PostgreSQL with `pnpm db:up`, apply the existing database migrations:
+After starting PostgreSQL with `pnpm db:up`, apply the existing database migrations. For the Phase 9 multiple-approver migration, stop all running API instances, apply migrations, then start the new API. Rolling deployments are prohibited across this migration. Follow the [Phase 9 maintenance window](docs/contracts/release-signoff-v1.md#10-rollout).
 
 ```bash
 pnpm --filter @pinforth/api exec prisma migrate deploy
@@ -263,7 +263,7 @@ pnpm --filter @pinforth/api exec prisma migrate status
 | Command | Description |
 |---|---|
 | `prisma migrate dev --name <name>` | Create and apply a development migration |
-| `prisma migrate deploy` | Apply existing committed migrations |
+| `prisma migrate deploy` | Apply existing committed migrations. Follow the [Phase 9 maintenance window](docs/contracts/release-signoff-v1.md#10-rollout) when upgrading across the multiple-approver migration. |
 | `prisma generate` | Generate the type-safe Prisma Client |
 | `prisma migrate status` | Check the database migration status |
 | `prisma validate` | Validate the Prisma schema |
@@ -318,7 +318,7 @@ This builds the shared package and starts the frontend and backend concurrently.
 | `pnpm db:psql` | Open a `psql` shell in the database container |
 | `pnpm db:reset` | Reset PostgreSQL container volume and start fresh |
 | `pnpm mail:up` / `pnpm mail:down` | Start / stop local Mailpit SMTP server |
-| `pnpm --filter @pinforth/api notifications:send` | Send due team notifications and remove terminal queue rows older than 30 days |
+| `pnpm --filter @pinforth/api notifications:send` | Send due team notifications, remove old terminal notification rows, and recover pending approval-link emails |
 
 When running individual applications, build the shared package first. Changes to shared package source may require rebuilding it during development.
 
@@ -430,11 +430,11 @@ pnpm mail:down
 
 Tests don't use SMTP; they capture messages in memory.
 
-In production, set `APP_URL` to the public dashboard HTTPS origin, configure `MAIL_FROM` and a real SMTP server using `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, and credentials when needed. Give the scheduled worker the same production environment as the API. Run `pnpm --filter @pinforth/api notifications:send` every five minutes alongside `attachments:cleanup`. A non-zero worker exit indicates a send or sweep failure.
+In production, set `APP_URL` to the public dashboard HTTPS origin, configure `MAIL_FROM` and a real SMTP server using `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, and credentials when needed. Give the scheduled worker the same production environment as the API, including `APPROVAL_LINK_EMAIL_KEY` and an explicit `APPROVAL_DELIVERY_DATABASE_URL`. Use the same PostgreSQL database through a direct or verified session-pooled endpoint. For PgBouncer, use a distinct backend login role and reserve capacity for both pools. The pooler must discard advisory locks on disconnect. Run `pnpm --filter @pinforth/api notifications:send` every five minutes alongside `attachments:cleanup`. A non-zero worker exit indicates a send or sweep failure.
 
 - A first approval decision notifies the request creator if still a member, plus owners and admins. A widget report notifies the round creator, falling back to owners and admins. A guest reply notifies the assignee, then the round creator, then owners and admins.
 - Feedback batches per recipient and round wait for two minutes of quiet or 15 minutes from the oldest fresh report. Individual sends run after commit and are recovered by the sweep if needed. The queue retries after 1, 5, 15 and 60 minutes and marks a fifth failure terminal. SMTP delivery is at least once because a message can be accepted before the send acknowledgement reaches the database.
-- Before deploying Phase 7, run `pnpm --filter @pinforth/api exec prisma migrate deploy` against the intended production database and regenerate Prisma through the build. Apply `20261209000000_guest_comment_authorship`, `20261209010000_notification_queue`, and `20261209020000_approval_link_email_attempts` in order. Start the scheduler with the deployment.
+- Before deploying Phase 7, run `pnpm --filter @pinforth/api exec prisma migrate deploy` against the intended production database and regenerate Prisma through the build. Apply `20261209000000_guest_comment_authorship`, `20261209010000_notification_queue`, and `20261209020000_approval_link_email_attempts` in order. Start the scheduler with the deployment. If Phase 9 migrations are pending, follow the [Phase 9 maintenance window](docs/contracts/release-signoff-v1.md#10-rollout) before applying them.
 
 ### Workspace AI foundation
 
@@ -447,7 +447,7 @@ GPT-OSS 120B at low effort is still the provisional default. The remaining input
 - Configure the shared Groq budget with `GROQ_RPM`, `GROQ_RPD`, `GROQ_TPM` and `GROQ_TPD`. Defaults are 30 requests and 8,000 tokens per rolling minute, and 1,000 requests and 200,000 tokens per rolling 24 hours. All API instances sharing the database must use the same limits. These caps do not guarantee zero billing. [Groq rate limits](https://console.groq.com/docs/rate-limits)
 - The configured external provider receives the allowlisted issue content. Review its data controls and retention policy before enabling AI. Groq organization admins can enable Zero Data Retention in GroqCloud Data Controls. [Groq data controls](https://console.groq.com/docs/your-data)
 
-Apply the existing Phase 8 migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting this API. The release gate requires no database migration. Normal issue management, free similar-issue search, and coding-agent access are available independently. See the [AI assist contract and frontend handover](docs/contracts/ai-assist-v1.md).
+Apply the existing Phase 8 migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting this API. If Phase 9 migrations are pending, follow the [Phase 9 maintenance window](docs/contracts/release-signoff-v1.md#10-rollout) before applying them. The release gate requires no database migration. Normal issue management, free similar-issue search, and coding-agent access are available independently. See the [AI assist contract and frontend handover](docs/contracts/ai-assist-v1.md).
 
 ### Coding-agent access
 
@@ -461,7 +461,7 @@ claude mcp add --transport http pinforth https://api.example.com/mcp --header "A
 
 The stateless MCP endpoint supports `list_issues`, `get_issue`, `get_issue_timeline`, `get_fix_attempts`, and `add_internal_note`. Tools are scoped to the token's project. Agent notes are internal and require a note-enabled token. The MCP server runs independently of external AI providers.
 
-Deploy the two agent-access migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy`. Configure your reverse proxy to forward `Authorization` to `/mcp`, disable caching and omit credentials from logs. PostgreSQL enforces the shared request and note limits. Tool audit events go to application stdout, with retention set by the deployment. Free-text issue data can still contain sensitive information. See [the coding-agent access contract](docs/contracts/agent-access-v1.md) for rate limits, tool responses and privacy details.
+Deploy the two agent-access migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy`. If Phase 9 migrations are pending, follow the [Phase 9 maintenance window](docs/contracts/release-signoff-v1.md#10-rollout) before applying them. Configure your reverse proxy to forward `Authorization` to `/mcp`, disable caching and omit credentials from logs. PostgreSQL enforces the shared request and note limits. Tool audit events go to application stdout, with retention set by the deployment. Free-text issue data can still contain sensitive information. See [the coding-agent access contract](docs/contracts/agent-access-v1.md) for rate limits, tool responses and privacy details.
 
 ## API Reference
 
@@ -621,7 +621,9 @@ Team routes live under `/api/v1/organizations/:orgId/projects/:projectSlug`; cha
 | `GET /api/v1/approvals/current` | approval Bearer token | The client's frozen copy and decision |
 | `POST /api/v1/approvals/current/decision` | approval Bearer token | Approve or request changes, confirmed by name and email |
 
-Create and replace-link accept optional `emailLink: true` to send the new link directly to the designated approver. Both return the one-time `link` and a `linkEmail` result of `SENT`, `FAILED`, `RATE_LIMITED` or `null`. Identical create replays return both fields as null. Delivery is capped at three attempts per approval request and twenty per organization in a rolling hour. The link remains available to copy if email fails or is rate-limited.
+Create and link replacement accept `emailLink: true`. Each newly issued personal link is returned with its own delivery result (`SENT`, `FAILED`, `RATE_LIMITED`, or `null`). A new link can be copied if delivery fails or is rate-limited. Delivery is capped at three reservations per request per approver and twenty reservations and SMTP starts per organization per rolling hour.
+
+Send the same `clientMutationId` on a retry of either replacement route. A keyed replay returns `replayed: true`, `link: null`, and `linkEmail: null`. Create replays return an empty `links` array and null top-level link fields. Replay responses contain no raw token. A pending encrypted email can be recovered by the notification worker. During the compatibility window each keyless replacement is a new rotation. Deploy and verify stable-key frontend callers before setting `APPROVAL_REPLACEMENT_REQUIRE_MUTATION_KEY=true` on all API instances. See the [approval-link recovery policy](docs/contracts/notifications-v1.md#72-behavior).
 
 ### Attachments API
 

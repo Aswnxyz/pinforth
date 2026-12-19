@@ -4,7 +4,9 @@ import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ApprovalRequestFacts } from "@/components/approvals/approval-request-view";
 import { ClientSnapshot } from "@/components/approvals/client-snapshot";
+import { ApproverDecisions } from "@/components/approvals/approver-decisions";
 import { RequestActions } from "@/components/approvals/request-actions";
+import { TeamSignoffDownload } from "@/components/approvals/team-signoff-download";
 import { RequestComparison } from "@/components/approvals/request-comparison";
 import { BackLink, IssuePageShell, LoadStateView } from "@/components/issues/issue-page-shell";
 import { getApprovalRequest, type ApprovalRequestDetailResponse } from "@/lib/approvals/api";
@@ -76,6 +78,12 @@ function RequestSection({ organization, projectSlug }: { organization: Organizat
 
       <section className={card}>
         <ApprovalRequestFacts request={request} nameOf={nameOf} />
+        <ApproverDecisions orgId={organization.id} projectSlug={projectSlug} request={request}
+          canManage={canManageProjects(organization.role)} meId={user?.id ?? null}
+          onRecorded={(message) => { setNotice(message); detail.retry(); }}
+          onLogin={() => router.replace("/login")} />
+        <TeamSignoffDownload orgId={organization.id} projectSlug={projectSlug} requestId={request.id}
+          open={request.status === "OPEN"} onLogin={() => router.replace("/login")} />
         {request.status === "OPEN" && canManageProjects(organization.role) ? (
           <RequestActions
             key={`${request.id}|${user?.id ?? "signed-out"}`}

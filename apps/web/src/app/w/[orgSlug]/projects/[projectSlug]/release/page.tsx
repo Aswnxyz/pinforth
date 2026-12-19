@@ -6,6 +6,8 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ApprovalLinkOnce } from "@/components/approvals/approval-link-once";
 import { ApprovalRequestList } from "@/components/approvals/approval-request-list";
 import { ReadinessPanel } from "@/components/approvals/readiness-panel";
+import { ChecklistEditor } from "@/components/checklists/checklist-editor";
+import { DeploymentChecklist } from "@/components/checklists/deployment-checklist";
 import { RequestApprovalForm } from "@/components/approvals/request-approval-form";
 import { useReleaseData } from "@/components/approvals/use-release-data";
 import { BackLink, InlineLoading, IssuePageShell, LoadStateView } from "@/components/issues/issue-page-shell";
@@ -14,7 +16,7 @@ import { useEnvironmentDeployments } from "@/components/issues/verification/use-
 import { FormAlert } from "@/components/ui/form-alert";
 import { SelectField } from "@/components/ui/select-field";
 import type { ApprovalRequestDetail } from "@/lib/approvals/api";
-import type { ApprovalLinkEmailStatus, AnyFrozenApprovalSnapshot } from "@pinforth/shared";
+import type { ApprovalLinkEmailStatus, ApprovalLinkEntry, AnyFrozenApprovalSnapshot } from "@pinforth/shared";
 import { useAuth } from "@/lib/auth/context";
 import { formatDeploymentTime } from "@/lib/deployments/deployment-values";
 import { loadIssueWorkspace } from "@/lib/issues/issue-loading";
@@ -88,9 +90,12 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
     request: ApprovalRequestDetail;
     link: string | null;
     linkEmail: ApprovalLinkEmailStatus | null;
+    links: ApprovalLinkEntry[];
     provisionalSnapshot: AnyFrozenApprovalSnapshot | null;
   }>("view");
   const [notice, setNotice] = useState<string | null>(null);
+  // Bumped when checklist items change, so the version's checklist re-reads.
+  const [checklistVersion, setChecklistVersion] = useState(0);
 
   const deployments = useEnvironmentDeployments(organization.id, project.slug, environmentId);
   const options = deployments.state.kind === "ready" ? deployments.state.data : [];
@@ -149,7 +154,7 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
             No deployments recorded on this environment yet. Record one on the project page first.
           </p>
         ) : typeof mode === "object" ? (
-          <ApprovalLinkOnce request={mode.request} link={mode.link} linkEmail={mode.linkEmail} provisionalSnapshot={mode.provisionalSnapshot} requestHref={requestHref(mode.request.id)}
+          <ApprovalLinkOnce request={mode.request} link={mode.link} linkEmail={mode.linkEmail} links={mode.links} provisionalSnapshot={mode.provisionalSnapshot} requestHref={requestHref(mode.request.id)}
             onDone={() => setMode("view")} />
         ) : !readiness ? (
           data.readiness.state.kind === "unavailable" || data.readiness.state.kind === "forbidden" || data.readiness.state.kind === "not-found" ? (
@@ -177,6 +182,17 @@ function EnvironmentRelease({ organization, project }: { organization: Organizat
         ) : (
           <>
             <ReadinessPanel readiness={readiness} issuesHref={`${base}/issues`} />
+            <DeploymentChecklist
+              key={`${readiness.deployment.id}|${checklistVersion}`}
+              orgId={organization.id} projectSlug={project.slug} environmentId={environmentId}
+              deployment={{ id: readiness.deployment.id, label: readiness.deployment.label }}
+              otherDeployments={options.filter((item) => item.id !== readiness.deployment.id).map(({ id, label }) => ({ id, label }))}
+              onChanged={() => void data.refresh()}
+            />
+            {canManage ? (
+              <ChecklistEditor orgId={organization.id} projectSlug={project.slug}
+                onChanged={() => { setChecklistVersion((version) => version + 1); void data.refresh(); }} />
+            ) : null}
             {canManage ? (
               <button type="button" onClick={() => setMode("form")} className={primaryButton}>
                 Ask the client to approve {readiness.deployment.label}

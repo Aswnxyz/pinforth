@@ -55,7 +55,7 @@ app.use(
   })
 );
 
-app.use("/api/v1/attachment-files", deliveryRouter);
+app.use("/api/v1/attachment-files", cookieParser(), deliveryRouter);
 app.use(requireTrustedOrigin);
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());

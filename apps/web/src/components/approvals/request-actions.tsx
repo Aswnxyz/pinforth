@@ -10,11 +10,17 @@ import {
   type ApprovalRequestDetail,
 } from "@/lib/approvals/api";
 import { formatDateTime, linkEmailNotice, UNCONFIRMED_LINK_MESSAGE } from "@/lib/approvals/approval-values";
-import type { ApprovalLinkEmailStatus } from "@pinforth/shared";
+import { keyedReplaceApprovalLinkSchema, type ApprovalLinkEmailStatus } from "@pinforth/shared";
+import { z } from "zod";
+import { newMutationId } from "@/lib/issues/verification-values";
 import { LinkEmailNotice } from "./link-email-notice";
 import { LinkReveal } from "./link-reveal";
 import { SendRecovery } from "./send-recovery";
 import { useActorBoundSend } from "./use-actor-bound-send";
+
+const rotationIntent = keyedReplaceApprovalLinkSchema.extend({ approverId: z.uuid().optional() });
+type RotationIntent = z.input<typeof rotationIntent>;
+const validRotationIntent = (value: unknown): value is RotationIntent => rotationIntent.safeParse(value).success;
 
 type Confirming = "withdraw" | "link" | null;
 const dangerButton =
@@ -54,13 +60,19 @@ export function RequestActions({
   const [newLink, setNewLink] = useState<string | null>(null);
   const [emailNewLink, setEmailNewLink] = useState(false);
   const [newLinkEmail, setNewLinkEmail] = useState<ApprovalLinkEmailStatus | null>(null);
-  const [linkPending, setLinkPending] = useState(false);
-  const [rotationUncertain, setRotationUncertain] = useState(false);
+  const [selectedApproverId, setSelectedApproverId] = useState<string>();
+  const [linkRecipient, setLinkRecipient] = useState<{ email: string; expiresAt: string } | null>(null);
+  const approvers = request.approvers ?? [];
+  const target = approvers.find(({ id }) => id === selectedApproverId) ?? approvers[0];
+  const rotation = useActorBoundSend(
+    ({ approverId, ...input }: RotationIntent, actorId) => replaceApprovalLink(orgId, projectSlug, request.id, actorId, input, approverId),
+    { scope: `${context}|link`, actorId: meId, validInput: validRotationIntent },
+  );
   const withdraw = useActorBoundSend(
     (requestId: string, actorId: string) => withdrawApprovalRequest(orgId, projectSlug, requestId, actorId),
     { scope: `${context}|withdraw`, actorId: meId },
   );
-  const busy = withdraw.pending || linkPending;
+  const busy = withdraw.pending || rotation.pending;
 
   function fail(outcome: Exclude<ApprovalApiOutcome<unknown>, { status: "success" }>) {
     setConfirming(null);
@@ -94,27 +106,28 @@ export function RequestActions({
         return fail(outcome);
       }
 
-      setLinkPending(true);
-      setRotationUncertain(false);
-      const outcome = await replaceApprovalLink(orgId, projectSlug, request.id, actorId, emailNewLink);
-      if (!mounted.current || currentContext.current !== startedIn) return;
-      setLinkPending(false);
-      if (outcome.status === "success" && outcome.data.link) {
-        setRotationUncertain(false);
-        setNewLink(outcome.data.link);
-        setNewLinkEmail(outcome.data.linkEmail);
-        return onChanged(outcome.data.request);
-      }
-      if (outcome.status === "success" || outcome.status === "unavailable") {
-        setRotationUncertain(true);
-        setMessage("The rotation may have succeeded. The link shown earlier may no longer work. Make another link to get one you can safely share.");
-        return;
-      }
-      fail(outcome);
+      const intent: RotationIntent = {
+        clientMutationId: newMutationId(), emailLink: emailNewLink,
+        ...(approvers.length > 1 && target ? { approverId: target.id } : {}),
+      };
+      const outcome = await rotation.send(intent, actorId);
+      if (mounted.current && currentContext.current === startedIn) rotated(outcome, intent);
     } finally {
       operationLock.current = false;
-      if (mounted.current && currentContext.current === startedIn) setLinkPending(false);
     }
+  }
+
+  function rotated(outcome: Awaited<ReturnType<typeof rotation.send>>, intent: RotationIntent) {
+    if (!outcome || outcome.status === "unavailable") return;
+    if (outcome.status === "conflict" && outcome.code === "AUTH_ACTOR_MISMATCH") return;
+    if (outcome.status !== "success") return fail(outcome);
+    const { request: updated, link, linkEmail } = outcome.data;
+    const recipient = updated.approvers?.find(({ id }) => id === intent.approverId);
+    setLinkRecipient({ email: recipient?.email ?? updated.approverEmail, expiresAt: recipient?.expiresAt ?? updated.expiresAt });
+    setNewLink(link);
+    setNewLinkEmail(linkEmail);
+    setMessage(link ? null : "The replacement was confirmed. Its link was shown only once. Make a new link only if you need another one.");
+    onChanged(updated);
   }
 
   function withdrawn(outcome: Awaited<ReturnType<typeof withdraw.send>>) {
@@ -136,6 +149,24 @@ export function RequestActions({
     );
   }
 
+  if (rotation.unconfirmed) {
+    const { input } = rotation.unconfirmed;
+    return (
+      <div className="space-y-3">
+        <SendRecovery
+          message="The rotation may have succeeded. Send it again to confirm the same replacement."
+          pending={rotation.pending}
+          actorMismatch={rotation.actorMismatch}
+          onResend={() => void rotation.resend().then(outcome => rotated(outcome, input))}
+          onReconcile={() => void rotation.reconcile(onCheckActor)}
+        />
+        <button type="button" disabled={busy} onClick={rotation.abandon} className={secondaryButton}>
+          Abandon retry
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3">
       {message ? <FormAlert>{message}</FormAlert> : null}
@@ -144,17 +175,11 @@ export function RequestActions({
         <div className="space-y-2">
           <p className="text-sm leading-6 text-foreground">
             New link ready. <strong className="font-semibold">It won’t be shown again.</strong> The previous link no
-            longer works. This one works until {formatDateTime(request.expiresAt)}.
+            longer works. This one works until {formatDateTime(linkRecipient?.expiresAt ?? request.expiresAt)}.
           </p>
-          <LinkEmailNotice notice={linkEmailNotice(newLinkEmail, request.approverEmail)} />
+          <LinkEmailNotice notice={linkEmailNotice(newLinkEmail, linkRecipient?.email ?? request.approverEmail)} />
           <LinkReveal key={newLink} id={request.id} link={newLink} />
         </div>
-      ) : null}
-
-      {rotationUncertain ? (
-        <button type="button" disabled={busy || !meId} onClick={() => setConfirming("link")} className={`${primaryButton} h-11`}>
-          Make another link
-        </button>
       ) : null}
 
       {confirming ? (
@@ -163,15 +188,23 @@ export function RequestActions({
           <p className="text-sm leading-6 text-foreground">
             {confirming === "withdraw"
               ? `Withdraw this request? ${request.approverName} won’t be able to approve or ask for changes.`
-              : rotationUncertain
-                ? "The last rotation may have invalidated the earlier link. Make another link to get a link you can share."
-                : `Make a new link? The link ${request.approverName} has now stops working.`}
+              : `Make a new link? The link ${target?.name ?? request.approverName} has now stops working.`}
           </p>
+          {confirming === "link" && approvers.length > 1 ? (
+            <label className="block text-sm text-foreground">
+              Approver
+              <select value={target?.id ?? ""} disabled={busy}
+                onChange={(event) => setSelectedApproverId(event.currentTarget.value)}
+                className="ml-2 rounded border border-border bg-background px-2 py-1">
+                {approvers.map(({ id, name, email }) => <option key={id} value={id}>{name} ({email})</option>)}
+              </select>
+            </label>
+          ) : null}
           {confirming === "link" ? (
             <label className="flex items-start gap-2 text-sm text-foreground">
               <input type="checkbox" checked={emailNewLink} disabled={busy}
                 onChange={(event) => setEmailNewLink(event.currentTarget.checked)} className="mt-1 accent-accent" />
-              Also email the new link to {request.approverEmail}
+              Also email the new link to {target?.email ?? request.approverEmail}
             </label>
           ) : null}
           <div className="flex flex-col gap-2 sm:flex-row">
@@ -185,11 +218,9 @@ export function RequestActions({
         </div>
       ) : (
         <div className="flex flex-col gap-2 sm:flex-row">
-          {!rotationUncertain ? (
-            <button type="button" disabled={busy} onClick={() => { setMessage(null); setConfirming("link"); }} className={`${primaryButton} h-11`}>
-              Make a new link
-            </button>
-          ) : null}
+          <button type="button" disabled={busy} onClick={() => { setMessage(null); setConfirming("link"); }} className={`${primaryButton} h-11`}>
+            Make a new link
+          </button>
           <button type="button" disabled={busy} onClick={() => { setMessage(null); setConfirming("withdraw"); }} className={`${secondaryButton} sm:w-auto`}>
             Withdraw request
           </button>

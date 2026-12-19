@@ -65,8 +65,7 @@ function restore<Input>(scope: string, actorId: string, validInput: (value: unkn
 
 /**
  * An actor-bound mutation coordinator. Optional persistence is for idempotent
- * writes whose exact payload can safely be replayed (approval creation).
- * Non-idempotent link rotations deliberately do not use this persistence.
+ * writes whose exact payload can safely be replayed.
  */
 export function useActorBoundSend<Input, Data>(
   send: (input: Input, actorId: string) => Promise<ApprovalApiOutcome<Data>>,
@@ -175,5 +174,11 @@ export function useActorBoundSend<Input, Data>(
       state?.recovering ? Promise.resolve(null) : run({ input, actorId: initiatingActor }, false),
     resend: () => state?.recovering ? run(state.sent, true) : Promise.resolve(null),
     reconcile,
+    abandon: () => {
+      const current = snapshot();
+      if (!scope || !current?.recovering || current.pending) return;
+      persist(scope, null);
+      publish(scope, null);
+    },
   };
 }
