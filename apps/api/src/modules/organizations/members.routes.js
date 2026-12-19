@@ -1,9 +1,11 @@
-import { organizationRoleSchema } from "@pinforth/shared";
+import { organizationRoleSchema, updateWorkRolesSchema } from "@pinforth/shared";
 import { Router } from "express";
 import { z } from "zod";
 import { getAuth } from "../../middleware/require-auth.js";
+import { requireExpectedActor } from "../../middleware/require-expected-actor.js";
 import { getMembership, requireMembershipRole } from "../../middleware/require-org-role.js";
-import { changeMemberRole, listMembers, removeMember } from "./members.service.js";
+import { requireVerifiedEmail } from "../../middleware/require-verified-email.js";
+import { changeMemberRole, listMembers, removeMember, updateMemberWorkRoles } from "./members.service.js";
 
 const changeRoleSchema = z.object({ role: organizationRoleSchema });
 
@@ -15,6 +17,15 @@ router.get("/", async (req, res) => {
   const members = await listMembers(getMembership(req).organizationId, getAuth(req).userId);
 
   res.status(200).json({ success: true, data: { members } });
+});
+
+router.patch("/:memberId/work-roles", requireMembershipRole("OWNER", "ADMIN"), requireExpectedActor, requireVerifiedEmail, async (req, res) => {
+  const { workRoles } = updateWorkRolesSchema.parse(req.body);
+  const member = await updateMemberWorkRoles(
+    getMembership(req).organizationId, req.params.memberId, workRoles, getAuth(req).userId
+  );
+
+  res.status(200).json({ success: true, data: { member } });
 });
 
 // Only OWNERs change roles, so admins can't promote each other or themselves.

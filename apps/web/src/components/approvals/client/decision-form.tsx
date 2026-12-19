@@ -80,7 +80,7 @@ export function DecisionForm({
       return setMessage("We couldn’t confirm the current status. Your details are still here; check again before submitting.");
     }
     onCurrent(current.data);
-    if (current.data.status !== "OPEN") return;
+    if (current.data.status !== "OPEN" || current.data.decision) return;
     setUnconfirmed(null);
     setMutationId(newMutationId());
     setMessage("The approval is still open. Review your details and submit your decision again.");

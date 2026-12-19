@@ -1,5 +1,7 @@
 import { attachmentIdsSchema, type Attachment } from "./attachments.js";
 import { z } from "zod";
+import type { WorkRoleActor } from "./verification.js";
+import type { ReportedOn } from "./team-integrations.js";
 
 export const issueTypeSchema = z.enum(["BUG", "DESIGN", "CONTENT", "SUGGESTION"]);
 export type IssueType = z.infer<typeof issueTypeSchema>;
@@ -179,7 +181,7 @@ export interface PendingFix {
     environmentId: string;
     createdAt: string;
   };
-  submittedBy: IssuePerson | null;
+  submittedBy: WorkRoleActor | null;
   note: string | null;
   createdAt: string;
 }
@@ -191,7 +193,7 @@ export interface VerifiedOn {
     id: string;
     label: string;
   };
-  verifiedBy: IssuePerson | null;
+  verifiedBy: WorkRoleActor | null;
   selfVerified: boolean;
   verifiedAt: string;
 }
@@ -217,6 +219,7 @@ export interface IssueSummary {
 }
 
 export interface IssueDetail extends IssueSummary {
+  reportedOn?: ReportedOn;
   attachments?: Attachment[];
   description: string | null;
   reproSteps: string[];

@@ -1,6 +1,7 @@
 import { attachmentIdsSchema, type Attachment } from "./attachments.js";
 import { z } from "zod";
 import type { IssueDetail } from "./issues.js";
+import type { WorkRole } from "./team-integrations.js";
 
 export const FIX_NOTE_MAX_LENGTH = 5000;
 export const VERIFICATION_NOTE_MAX_LENGTH = 5000;
@@ -61,6 +62,11 @@ export interface FixActor {
   name: string | null;
 }
 
+export interface WorkRoleActor extends FixActor {
+  // Older API responses can omit the labels during rollout.
+  workRoles?: WorkRole[];
+}
+
 /** The deployment a fix or verification was recorded against. */
 export interface FixDeployment {
   id: string;
@@ -74,7 +80,7 @@ export interface FixSubmission {
   issueId: string;
   attemptNumber: number;
   deployment: FixDeployment;
-  submittedBy: FixActor | null;
+  submittedBy: WorkRoleActor | null;
   note: string | null;
   clientMutationId: string;
   createdAt: string;
@@ -88,7 +94,7 @@ export interface Verification {
   issueId: string;
   fixSubmissionId: string;
   deployment: FixDeployment;
-  verifiedBy: FixActor | null;
+  verifiedBy: WorkRoleActor | null;
   result: VerificationResult;
   note: string | null;
   selfVerified: boolean;

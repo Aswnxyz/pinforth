@@ -150,6 +150,8 @@ function Approval({
   if (approval.decision) {
     const { decision } = approval;
     const approved = decision.decision === "APPROVED";
+    const awaitingOthers = approval.status === "OPEN";
+    const anotherRequestedChanges = approval.status === "CHANGES_REQUESTED" && approved;
     return (
       <div className="space-y-5">
         <div role="status">
@@ -160,7 +162,16 @@ function Approval({
             Recorded for {decision.confirmedName} on {formatDateTime(decision.createdAt)}.{" "}
             {approved ? `It covers ${label} only.` : "The team has your note."}
           </p>
+          {awaitingOthers ? (
+            <p className="mt-2 text-sm text-foreground">Your approval is recorded; awaiting other approvers.</p>
+          ) : null}
+          {anotherRequestedChanges ? (
+            <p className="mt-2 text-sm text-foreground">Another approver requested changes. This request is closed.</p>
+          ) : null}
         </div>
+        {awaitingOthers ? (
+          <button type="button" onClick={onReread} className={primaryButton}>Check approval status</button>
+        ) : null}
         {decision.note ? (
           <p className="whitespace-pre-wrap rounded-md border border-border bg-surface-muted px-3 py-2 text-sm leading-6 text-foreground">
             {decision.note}
@@ -174,6 +185,16 @@ function Approval({
             <ClientSnapshot snapshot={snapshot} />
           </div>
         </details>
+      </div>
+    );
+  }
+
+  if (approval.status === "CHANGES_REQUESTED") {
+    return (
+      <div className="space-y-5">
+        <Message title={`Changes were requested for ${label}`}
+          body="Another approver requested changes. This request is closed and no decision is needed from you." />
+        <ClientSnapshot snapshot={snapshot} headingLevel={2} />
       </div>
     );
   }
@@ -193,7 +214,11 @@ function Approval({
         <DecisionForm key={token} token={token} label={label} onReconcile={onReconcile}
           onCurrent={(current) => onChanged(current)} onDone={(outcome) => {
           if (outcome.status === "success") {
-            onChanged({ status: outcome.outcome, expiresAt: approval.expiresAt, snapshot, decision: outcome.decision });
+            // A decision write can report the person's approval even while the
+            // request is still open. Read the aggregate status for multiple approvers.
+            const checkStatus = approval.multipleApprovers && outcome.outcome === "APPROVED";
+            onChanged({ ...approval, status: checkStatus ? "OPEN" : outcome.outcome, decision: outcome.decision });
+            if (checkStatus) void onReconcile();
           } else if (outcome.status === "not-open") {
             onReread();
           } else {

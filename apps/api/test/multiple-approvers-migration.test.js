@@ -26,8 +26,8 @@ it("backfills populated approval requests, decisions, rotations and email attemp
     try {
       await db.connect();
       const dirs = (await readdir(migrations, { withFileTypes: true }))
-        .filter((entry) => entry.isDirectory() && entry.name < upgrade).map(({ name }) => name).sort();
-      for (const dir of dirs) await db.query(await sql(dir));
+        .filter((entry) => entry.isDirectory()).map(({ name }) => name).sort();
+      for (const dir of dirs.filter((name) => name < upgrade)) await db.query(await sql(dir));
 
       const [org, project, env, deployment, open, decided, decision, rotation] = Array.from({ length: 8 }, randomUUID);
       await db.query(`INSERT INTO "Organization" (id, name, slug, "updatedAt") VALUES ($1, 'Agency', 'agency', now())`, [org]);
@@ -141,8 +141,9 @@ it("backfills populated approval requests, decisions, rotations and email attemp
           dispatchStartedAt: null, encryptionKeyId: null, nextDeliveryAt: null, deliveryReason: null,
         })));
 
-      // The combined API requires the BE-4 schema for its approval detail queries.
+      // Finish migrating before exercising the current API with the backfilled data.
       await db.query(await sql(onBehalfUpgrade));
+      for (const dir of dirs.filter((name) => name > onBehalfUpgrade)) await db.query(await sql(dir));
 
       // The API is imported only after pointing it at the upgraded database.
       vi.stubEnv("DATABASE_URL", url.href);
