@@ -82,7 +82,7 @@ router.get("/:number/similar", async (req, res) => {
 
 router.get("/:number", async (req, res) => {
   const number = parseNumber(req.params.number);
-  const issue = await getIssue(getProject(req).id, number);
+  const issue = await getIssue(getMembership(req).organizationId, getProject(req).id, number);
 
   res.status(200).json({ success: true, data: { issue } });
 });
@@ -106,6 +106,7 @@ router.post("/:number/fixes", requireExpectedActor, requireVerifiedEmail, async 
   const number = parseNumber(req.params.number);
   const input = createFixSubmissionSchema.parse(req.body);
   const result = await createFixSubmission(
+    getMembership(req).organizationId,
     getProject(req).id,
     number,
     getAuth(req).userId,
