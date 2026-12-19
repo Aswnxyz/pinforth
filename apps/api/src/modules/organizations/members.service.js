@@ -8,14 +8,15 @@ const memberSelect = {
   id: true,
   userId: true,
   role: true,
+  workRoles: true,
   createdAt: true,
   user: { select: { id: true, name: true, email: true } },
 };
 
-// Member: id, role, joinedAt, user { id, name, email }, isYou.
 const toMember = (member, currentUserId) => ({
   id: member.id,
   role: member.role,
+  workRoles: member.workRoles,
   joinedAt: member.createdAt.toISOString(),
   user: member.user,
   isYou: member.userId === currentUserId,
@@ -26,14 +27,40 @@ const memberNotFound = () => notFound("Member not found");
 const lastOwner = () =>
   new AppError(409, "LAST_OWNER", "An organization needs at least one owner. Make someone else an owner first");
 
-// Membership insertion, removal and verification acquire this before reading
-// the membership set. The first owner is created with the organization itself.
+// Membership changes, QA policy changes and verification acquire this before
+// reading the membership set. The first owner is created with the organization.
 export async function lockOrganizationMembership(tx, organizationId) {
   await tx.$queryRaw`
     SELECT id FROM "Organization"
     WHERE id = ${organizationId}::uuid
     FOR NO KEY UPDATE
   `;
+}
+
+// Call under the organization lock before enabling the policy or losing a QA member.
+export async function assertQaMemberExists(tx, organizationId, excludedMemberId) {
+  const qaMember = await tx.organizationMember.findFirst({
+    where: { organizationId, id: excludedMemberId ? { not: excludedMemberId } : undefined, workRoles: { has: "QA" } },
+    select: { id: true },
+  });
+  if (!qaMember) {
+    throw new AppError(409, "QA_MEMBER_REQUIRED", "Keep at least one QA member while QA is required for tests");
+  }
+}
+
+export async function requireMemberManagement(tx, organizationId, userId) {
+  const membership = await tx.organizationMember.findUnique({
+    where: { organizationId_userId: { organizationId, userId } },
+    select: {
+      role: true,
+      organization: { select: { qaRequiredForTests: true } },
+    },
+  });
+  if (!membership) throw notFound("Organization not found");
+  if (membership.role !== "OWNER" && membership.role !== "ADMIN") {
+    throw forbidden("Your role in this organization doesn't allow this");
+  }
+  return membership;
 }
 
 export async function listMembers(organizationId, currentUserId) {
@@ -59,7 +86,7 @@ async function lockForOwnershipChange(tx, organizationId, memberId, actorUserId)
   `;
 
   const rows = await tx.$queryRaw`
-    SELECT id, "userId", role FROM "OrganizationMember"
+    SELECT id, "userId", role, "workRoles"::text[] AS "workRoles" FROM "OrganizationMember"
     WHERE "organizationId" = ${organizationId}::uuid
       AND (id = ${memberId}::uuid OR "userId" = ${actorUserId}::uuid)
     FOR UPDATE
@@ -70,6 +97,29 @@ async function lockForOwnershipChange(tx, organizationId, memberId, actorUserId)
     actorRole: rows.find((row) => row.userId === actorUserId)?.role ?? null,
     ownerCount: owners.length,
   };
+}
+
+export async function updateMemberWorkRoles(organizationId, memberId, workRoles, currentUserId) {
+  const id = parseMemberId(memberId);
+  return prisma.$transaction(async (tx) => {
+    await lockOrganizationMembership(tx, organizationId);
+    const { organization } = await requireMemberManagement(tx, organizationId, currentUserId);
+    const member = await tx.organizationMember.findFirst({
+      where: { id, organizationId },
+      select: memberSelect,
+    });
+    if (!member) throw memberNotFound();
+
+    if (member.workRoles.length === workRoles.length && workRoles.every((role) => member.workRoles.includes(role))) {
+      return toMember(member, currentUserId);
+    }
+    if (organization.qaRequiredForTests && member.workRoles.includes("QA") && !workRoles.includes("QA")) {
+      await assertQaMemberExists(tx, organizationId, id);
+    }
+
+    const updated = await tx.organizationMember.update({ where: { id }, data: { workRoles }, select: memberSelect });
+    return toMember(updated, currentUserId);
+  });
 }
 
 function parseMemberId(memberId) {
@@ -128,6 +178,13 @@ export async function removeMember(organizationId, memberId, actorUserId) {
 
     if (target.role === "OWNER" && ownerCount <= 1) throw lastOwner();
 
+    if (target.workRoles.includes("QA")) {
+      const organization = await tx.organization.findUniqueOrThrow({
+        where: { id: organizationId },
+        select: { qaRequiredForTests: true },
+      });
+      if (organization.qaRequiredForTests) await assertQaMemberExists(tx, organizationId, id);
+    }
     await tx.organizationMember.delete({ where: { id } });
   });
 

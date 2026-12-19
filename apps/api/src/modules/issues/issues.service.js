@@ -26,6 +26,14 @@ const personSelect = {
   name: true,
 };
 
+const workRoleActorSelect = (organizationId) => ({
+  ...personSelect,
+  memberships: {
+    where: { organizationId },
+    select: { workRoles: true },
+  },
+});
+
 const deploymentSummarySelect = {
   id: true,
   label: true,
@@ -58,7 +66,7 @@ const issueSelectSummary = {
   _count: { select: { comments: { where: { deletedAt: null } } } },
 };
 
-const fixSelect = {
+const fixFields = {
   id: true,
   issueId: true,
   attemptNumber: true,
@@ -67,11 +75,15 @@ const fixSelect = {
   createdAt: true,
   withdrawnAt: true,
   deployment: { select: deploymentSummarySelect },
-  submittedBy: { select: personSelect },
   withdrawnBy: { select: personSelect },
 };
 
-const verificationSelect = {
+const fixSelect = (organizationId) => ({
+  ...fixFields,
+  submittedBy: { select: workRoleActorSelect(organizationId) },
+});
+
+const verificationSelect = (organizationId) => ({
   evidence: { select: attachmentSelect, orderBy: { id: "asc" } },
   id: true,
   issueId: true,
@@ -81,12 +93,12 @@ const verificationSelect = {
   selfVerified: true,
   createdAt: true,
   deployment: { select: deploymentSummarySelect },
-  verifiedBy: { select: personSelect },
-};
+  verifiedBy: { select: workRoleActorSelect(organizationId) },
+});
 
 // Detail adds verification state without changing the summary shape used by
 // the list. `_count.fixSubmissions` is the stable attempt count.
-const issueSelectDetail = (projectId) => ({
+const issueSelectDetail = (organizationId, projectId) => ({
   attachments: { where: { deletedAt: null, verificationId: null, state: "READY" }, select: attachmentSelect, orderBy: { createdAt: "asc" } },
   ...issueSelectSummary,
   description: true,
@@ -116,8 +128,8 @@ const issueSelectDetail = (projectId) => ({
     orderBy: [{ attemptNumber: "desc" }],
     take: 1,
     select: {
-      ...fixSelect,
-      verification: { select: verificationSelect },
+      ...fixSelect(organizationId),
+      verification: { select: verificationSelect(organizationId) },
     },
   },
 });
@@ -133,6 +145,12 @@ const toAssignee = (member) => {
 
 const iso = (value) => value.toISOString();
 
+const toWorkRoleActor = (actor) => actor ? {
+  id: actor.id,
+  name: actor.name,
+  workRoles: actor.memberships[0]?.workRoles ?? [],
+} : null;
+
 const toFixDeployment = (deployment) => ({
   id: deployment.id,
   label: deployment.label,
@@ -145,7 +163,7 @@ const toFix = (fix) => ({
   issueId: fix.issueId,
   attemptNumber: fix.attemptNumber,
   deployment: toFixDeployment(fix.deployment),
-  submittedBy: fix.submittedBy ?? null,
+  submittedBy: toWorkRoleActor(fix.submittedBy),
   note: fix.note,
   clientMutationId: fix.clientMutationId,
   createdAt: iso(fix.createdAt),
@@ -159,7 +177,7 @@ const toVerification = (verification) => ({
   issueId: verification.issueId,
   fixSubmissionId: verification.fixSubmissionId,
   deployment: toFixDeployment(verification.deployment),
-  verifiedBy: verification.verifiedBy ?? null,
+  verifiedBy: toWorkRoleActor(verification.verifiedBy),
   result: verification.result,
   note: verification.note,
   selfVerified: verification.selfVerified,
@@ -171,7 +189,7 @@ const toPendingFix = (fix) => ({
   issueId: fix.issueId,
   attemptNumber: fix.attemptNumber,
   deployment: toFixDeployment(fix.deployment),
-  submittedBy: fix.submittedBy ?? null,
+  submittedBy: toWorkRoleActor(fix.submittedBy),
   note: fix.note,
   createdAt: iso(fix.createdAt),
 });
@@ -182,7 +200,7 @@ const toVerifiedOn = (verification) => ({
     id: verification.deployment.id,
     label: verification.deployment.label,
   },
-  verifiedBy: verification.verifiedBy ?? null,
+  verifiedBy: toWorkRoleActor(verification.verifiedBy),
   selfVerified: verification.selfVerified,
   verifiedAt: iso(verification.createdAt),
 });
@@ -420,7 +438,7 @@ export async function readIssueForUpdate(tx, projectId, number) {
         orderBy: [{ attemptNumber: "desc" }],
         take: 1,
         select: {
-          ...fixSelect,
+          ...fixFields,
           submittedById: true,
           verification: { select: { id: true } },
         },
@@ -436,10 +454,10 @@ export async function readIssueForUpdate(tx, projectId, number) {
   return issue;
 }
 
-async function loadIssueDetail(tx, projectId, number) {
+async function loadIssueDetail(tx, organizationId, projectId, number) {
   const issue = await tx.issue.findUnique({
     where: { projectId_number: { projectId, number } },
-    select: issueSelectDetail(projectId),
+    select: issueSelectDetail(organizationId, projectId),
   });
 
   if (!issue) {
@@ -492,7 +510,7 @@ export async function createIssue(organizationId, projectId, reporterId, input) 
         assigneeId: input.assigneeId ?? null,
         environmentId: input.environmentId ?? null,
       },
-      select: issueSelectDetail(projectId),
+      select: issueSelectDetail(organizationId, projectId),
     });
 
     await tx.issueActivity.create({
@@ -502,7 +520,7 @@ export async function createIssue(organizationId, projectId, reporterId, input) 
     await consumeAttachments(tx, input.attachmentIds, {
       organizationId, projectId, uploaderId: reporterId, purpose: "ISSUE",
     }, { issueId: issue.id });
-    return toIssueDetail(await loadIssueDetail(tx, projectId, nextNumber));
+    return toIssueDetail(await loadIssueDetail(tx, organizationId, projectId, nextNumber));
   });
 }
 
@@ -573,17 +591,8 @@ export async function listIssues(organizationId, projectId, currentMemberId, que
   };
 }
 
-export async function getIssue(projectId, number) {
-  const issue = await prisma.issue.findUnique({
-    where: { projectId_number: { projectId, number } },
-    select: issueSelectDetail(projectId),
-  });
-
-  if (!issue) {
-    throw notFound("Issue not found");
-  }
-
-  return toIssueDetail(issue);
+export async function getIssue(organizationId, projectId, number) {
+  return toIssueDetail(await loadIssueDetail(prisma, organizationId, projectId, number));
 }
 
 export async function updateIssue(organizationId, projectId, number, actorId, input) {
@@ -762,12 +771,12 @@ export async function updateLockedIssue(tx, organizationId, existing, actorId, i
   const changed = Object.entries(data).some(([field, value]) =>
     value !== (field === "assigneeId" ? existing.assignee?.id ?? null : existing[field])
   );
-  if (!changed) return toIssueDetail(await loadIssueDetail(tx, projectId, number));
+  if (!changed) return toIssueDetail(await loadIssueDetail(tx, organizationId, projectId, number));
 
   const updated = await tx.issue.update({
     where: { id: existing.id },
     data,
-    select: issueSelectDetail(projectId),
+    select: issueSelectDetail(organizationId, projectId),
   });
 
   if (activityRows.length > 0) {
@@ -777,7 +786,7 @@ export async function updateLockedIssue(tx, organizationId, existing, actorId, i
   return toIssueDetail(updated);
 }
 
-export async function createFixSubmission(projectId, number, actorId, input) {
+export async function createFixSubmission(organizationId, projectId, number, actorId, input) {
   return prisma.$transaction(async (tx) => {
     const issue = await readIssueForUpdate(tx, projectId, number);
 
@@ -789,7 +798,7 @@ export async function createFixSubmission(projectId, number, actorId, input) {
         submittedById: actorId,
         clientMutationId: input.clientMutationId,
       },
-      select: fixSelect,
+      select: fixSelect(organizationId),
     });
 
     if (existingFix) {
@@ -799,7 +808,7 @@ export async function createFixSubmission(projectId, number, actorId, input) {
 
       if (!sameInput) throw idempotencyKeyReused();
 
-      const detail = await loadIssueDetail(tx, projectId, number);
+      const detail = await loadIssueDetail(tx, organizationId, projectId, number);
       return { fix: toFix(existingFix), issue: toIssueDetail(detail), created: false };
     }
 
@@ -834,7 +843,7 @@ export async function createFixSubmission(projectId, number, actorId, input) {
         clientMutationId: input.clientMutationId,
         attemptNumber,
       },
-      select: fixSelect,
+      select: fixSelect(organizationId),
     });
 
     await tx.issue.update({
@@ -861,7 +870,7 @@ export async function createFixSubmission(projectId, number, actorId, input) {
       },
     });
 
-    const detail = await loadIssueDetail(tx, projectId, number);
+    const detail = await loadIssueDetail(tx, organizationId, projectId, number);
     return { fix: toFix(fix), issue: toIssueDetail(detail), created: true };
   });
 }
@@ -896,9 +905,15 @@ export async function createVerification(organizationId, projectId, number, acto
     await lockOrganizationMembership(tx, organizationId);
     const membership = await tx.organizationMember.findUnique({
       where: { organizationId_userId: { organizationId, userId: actorId } },
-      select: { id: true },
+      select: {
+        workRoles: true,
+        organization: { select: { qaRequiredForTests: true } },
+      },
     });
     if (!membership) throw notFound("Organization not found");
+    if (membership.organization.qaRequiredForTests && !membership.workRoles.includes("QA")) {
+      throw new AppError(403, "QA_ROLE_REQUIRED", "This workspace only lets QA members record test results");
+    }
 
     const issue = await readIssueForUpdate(tx, projectId, number);
 
@@ -923,7 +938,7 @@ export async function createVerification(organizationId, projectId, number, acto
         verifiedById: actorId,
         clientMutationId: input.clientMutationId,
       },
-      select: verificationSelect,
+      select: verificationSelect(organizationId),
     });
 
     if (existingVerification) {
@@ -939,7 +954,7 @@ export async function createVerification(organizationId, projectId, number, acto
         throw idempotencyKeyReused();
       }
 
-      const detail = await loadIssueDetail(tx, projectId, number);
+      const detail = await loadIssueDetail(tx, organizationId, projectId, number);
       return {
         verification: toVerification(existingVerification),
         issue: toIssueDetail(detail),
@@ -988,7 +1003,7 @@ export async function createVerification(organizationId, projectId, number, acto
         selfVerified,
         clientMutationId: input.clientMutationId,
       },
-      select: verificationSelect,
+      select: verificationSelect(organizationId),
     });
 
     verification.evidence = await consumeAttachments(tx, input.evidenceIds, {
@@ -1021,7 +1036,7 @@ export async function createVerification(organizationId, projectId, number, acto
       },
     });
 
-    const detail = await loadIssueDetail(tx, projectId, number);
+    const detail = await loadIssueDetail(tx, organizationId, projectId, number);
     return {
       verification: toVerification(verification),
       issue: toIssueDetail(detail),
@@ -1033,19 +1048,20 @@ export async function createVerification(organizationId, projectId, number, acto
 export async function listAttempts(projectId, number) {
   const issue = await prisma.issue.findUnique({
     where: { projectId_number: { projectId, number } },
-    select: { id: true },
+    select: { id: true, project: { select: { organizationId: true } } },
   });
 
   if (!issue) {
     throw notFound("Issue not found");
   }
 
+  const { organizationId } = issue.project;
   const fixes = await prisma.fixSubmission.findMany({
     where: { issueId: issue.id },
     orderBy: [{ attemptNumber: "desc" }],
     select: {
-      ...fixSelect,
-      verification: { select: verificationSelect },
+      ...fixSelect(organizationId),
+      verification: { select: verificationSelect(organizationId) },
     },
   });
 
