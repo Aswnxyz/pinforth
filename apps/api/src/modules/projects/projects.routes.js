@@ -6,6 +6,7 @@ import { getProject, requireProject } from "../../middleware/require-project.js"
 import { readinessHandlers, teamApprovalRoutes } from "../approvals/approvals.routes.js";
 import { checklistRoutes } from "../checklists/checklists.routes.js";
 import deploymentRoutes from "../deployments/deployments.routes.js";
+import { deployTokenRoutes } from "../deployments/deploy-tokens.routes.js";
 import issueRoutes from "../issues/issues.routes.js";
 import reviewRoundRoutes from "../review-rounds/review-rounds.routes.js";
 import { listEnvironmentGuestLinks } from "../review-rounds/review-rounds.service.js";
@@ -83,6 +84,7 @@ router.use("/:projectSlug/agent-tokens", requireProject, agentTokenRoutes);
 router.use("/:projectSlug/review-rounds", requireProject, reviewRoundRoutes);
 router.use("/:projectSlug/checklist", requireProject, checklistRoutes);
 router.use("/:projectSlug/environments/:environmentId/deployments", requireProject, deploymentRoutes);
+router.use("/:projectSlug/environments/:environmentId/deploy-tokens", requireProject, deployTokenRoutes);
 router.get("/:projectSlug/environments/:environmentId/readiness", requireProject, readinessHandlers);
 router.use("/:projectSlug/approval-requests", requireProject, teamApprovalRoutes);
 
