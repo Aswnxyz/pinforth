@@ -308,12 +308,13 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
     }
   }
 
-  const projectId = session.guestLink.reviewRound.projectId;
-
   let issue;
   try {
     issue = await prisma.$transaction(async (tx) => {
       const lockedSession = await authenticateWidgetSession(rawSessionToken, origin, tx, true);
+      const { guestLink } = lockedSession;
+      const round = guestLink.reviewRound;
+      const { projectId, environmentId } = round;
       const [counter] = await tx.$queryRaw`
         UPDATE "Project"
         SET "lastIssueNumber" = "lastIssueNumber" + 1
@@ -322,6 +323,11 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
       `;
 
       const nextNumber = Number(counter.lastIssueNumber);
+      const reportedOn = await tx.deployment.findFirst({
+        where: { environmentId },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true },
+      });
 
       const created = await tx.issue.create({
         data: {
@@ -335,11 +341,12 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
           source: "WIDGET",
           reporterId: null,
           assigneeId: null,
-          environmentId: session.guestLink.reviewRound.environmentId,
-          reviewRoundId: session.guestLink.reviewRoundId,
-          guestLinkId: session.guestLinkId,
-          guestName: session.guestLink.reviewerName,
-          guestEmail: session.guestLink.reviewerEmail,
+          environmentId,
+          reportedOnDeploymentId: reportedOn?.id ?? null,
+          reviewRoundId: round.id,
+          guestLinkId: guestLink.id,
+          guestName: guestLink.reviewerName,
+          guestEmail: guestLink.reviewerEmail,
           clientMutationId: input.clientMutationId ?? null,
           pageUrl: input.pageUrl,
           context: input.context,
@@ -352,11 +359,11 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
       });
 
       await consumeAttachments(tx, input.attachmentIds, {
-        organizationId: session.guestLink.reviewRound.project.organizationId, projectId, purpose: "ISSUE",
-        guestSessionId: session.id, guestLinkId: session.guestLinkId,
-        environmentId: session.guestLink.reviewRound.environmentId, reviewRoundId: session.guestLink.reviewRoundId,
+        organizationId: round.project.organizationId, projectId, purpose: "ISSUE",
+        guestSessionId: lockedSession.id, guestLinkId: guestLink.id,
+        environmentId, reviewRoundId: round.id,
       }, { issueId: created.id });
-      await enqueueGuestNotification(tx, lockedSession.guestLink.reviewRound, "GUEST_FEEDBACK", created.id);
+      await enqueueGuestNotification(tx, round, "GUEST_FEEDBACK", created.id);
       return tx.issue.findUnique({ where: { id: created.id }, select: widgetIssueSelect });
     });
   } catch (err) {
