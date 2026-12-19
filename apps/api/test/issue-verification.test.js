@@ -70,6 +70,57 @@ const verify = (t, fix, input = {}, actor = t.reviewer) =>
 const patch = (t, input, actor = t.owner) => actor.as("patch", t.path).send(input);
 const attempts = async (t) => data(await t.owner.as("get", `${t.path}/attempts`).expect(200)).attempts;
 const activities = (t) => prisma.issueActivity.findMany({ where: { issueId: t.issue.id } });
+const setQaPolicy = (t, qaRequiredForTests) => t.owner.as("patch", `/organizations/${t.org.id}`)
+  .set(actorHeader, t.owner.id).send({ qaRequiredForTests }).expect(200);
+const setWorkRoles = async (t, actor, workRoles) => {
+  const { id } = await prisma.organizationMember.findUniqueOrThrow({
+    where: { organizationId_userId: { organizationId: t.org.id, userId: actor.id } },
+  });
+  await t.owner.as("patch", `/organizations/${t.org.id}/members/${id}/work-roles`)
+    .set(actorHeader, t.owner.id).send({ workRoles }).expect(200);
+};
+
+it("requires QA only while the policy is enabled and displays current work roles in history", async () => {
+  const t = await setup();
+  await setWorkRoles(t, t.reviewer, ["DEVELOPER"]);
+  const { fix: first } = data(await submit(t).expect(201));
+  await verify(t, first, { result: "FAIL", note: "Still broken" }).expect(201);
+
+  await setQaPolicy(t, true);
+  await error(verify(t, first, { result: "FAIL", note: "Still broken" }), 403, "QA_ROLE_REQUIRED");
+  const { fix: second } = data(await submit(t, "fix-2", t.deployment.id, t.reviewer).expect(201));
+  expect(second.submittedBy).toMatchObject({ id: t.reviewer.id, workRoles: ["DEVELOPER"] });
+  await error(verify(t, second, { clientMutationId: "verify-2" }), 403, "QA_ROLE_REQUIRED");
+
+  await setWorkRoles(t, t.reviewer, ["QA"]);
+  await error(verify(t, second, { clientMutationId: "verify-2" }), 403, "SELF_VERIFICATION_NOT_ALLOWED");
+  const ready = data(await t.owner.as("get", t.path).expect(200)).issue;
+  expect(ready.pendingFix.submittedBy).toMatchObject({ id: t.reviewer.id, workRoles: ["QA"] });
+
+  const { verification } = data(await verify(t, second, { clientMutationId: "verify-2" }, t.owner).expect(201));
+  expect(verification.verifiedBy).toMatchObject({ id: t.owner.id, workRoles: ["DEVELOPER", "QA"] });
+  await setWorkRoles(t, t.owner, []);
+  const detail = data(await t.owner.as("get", t.path).expect(200)).issue;
+  expect(detail.verifiedOn.verifiedBy).toMatchObject({ id: t.owner.id, workRoles: [] });
+  expect(await attempts(t)).toMatchObject([
+    { fix: { submittedBy: { id: t.reviewer.id, workRoles: ["QA"] } }, verification: { verifiedBy: { id: t.owner.id, workRoles: [] } } },
+    { fix: { submittedBy: { id: t.owner.id, workRoles: [] } }, verification: { verifiedBy: { id: t.reviewer.id, workRoles: ["QA"] } } },
+  ]);
+  await setQaPolicy(t, false);
+  await prisma.organization.create({
+    data: { name: "Other team", slug: "other-team", members: { create: { userId: t.reviewer.id, role: "OWNER" } } },
+  });
+  await removeMember(t.org.id, t.member.id, t.owner.id);
+  expect((await attempts(t))[0].fix.submittedBy).toMatchObject({ id: t.reviewer.id, workRoles: [] });
+});
+
+it("still allows the sole QA member to self-verify with the policy enabled", async () => {
+  const t = await setup({ solo: true });
+  await setQaPolicy(t, true);
+  const { fix } = data(await submit(t).expect(201));
+  const { verification } = data(await verify(t, fix, {}, t.owner).expect(201));
+  expect(verification).toMatchObject({ selfVerified: true, verifiedBy: { workRoles: ["DEVELOPER", "QA"] } });
+});
 
 it("binds both verification writes to the expected actor even when both accounts can access the issue", async () => {
   const t = await setup();
@@ -318,6 +369,7 @@ it("serializes acceptance with self-verification and authorizes against the curr
   const member = await prisma.organizationMember.findUniqueOrThrow({
     where: { organizationId_userId: { organizationId: t.org.id, userId: t.reviewer.id } },
   });
+  expect(member.workRoles).toEqual(["DEVELOPER", "QA"]);
   let release;
   let signalLocked;
   const locked = new Promise((resolve) => { signalLocked = resolve; });

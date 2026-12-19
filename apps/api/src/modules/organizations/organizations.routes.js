@@ -1,7 +1,9 @@
 import { createOrganizationSchema, updateOrganizationSchema } from "@pinforth/shared";
 import { Router } from "express";
 import { getAuth, requireAuth } from "../../middleware/require-auth.js";
+import { requireExpectedActor } from "../../middleware/require-expected-actor.js";
 import { getMembership, requireOrgRole } from "../../middleware/require-org-role.js";
+import { requireVerifiedEmail } from "../../middleware/require-verified-email.js";
 import { aiSettingsRoutes } from "../ai/ai-settings.routes.js";
 import { approvalCountHandler } from "../approvals/approvals.routes.js";
 import projectRoutes from "../projects/projects.routes.js";
@@ -38,13 +40,18 @@ router.get("/:orgId", requireOrgRole(), async (req, res) => {
   res.status(200).json({ success: true, data: { organization } });
 });
 
-router.patch("/:orgId", requireOrgRole("OWNER", "ADMIN"), async (req, res) => {
-  const { organizationId, role } = getMembership(req);
-  const input = updateOrganizationSchema.parse(req.body);
-  const organization = await updateOrganization(organizationId, role, input);
+// The existing name-only request keeps its original authentication requirements.
+const whenUpdatingQaPolicy = (middleware) => (req, res, next) =>
+  req.body?.qaRequiredForTests !== undefined ? middleware(req, res, next) : next();
 
-  res.status(200).json({ success: true, data: { organization } });
-});
+router.patch("/:orgId", requireOrgRole("OWNER", "ADMIN"),
+  whenUpdatingQaPolicy(requireExpectedActor), whenUpdatingQaPolicy(requireVerifiedEmail), async (req, res) => {
+    const input = updateOrganizationSchema.parse(req.body);
+    const organization = await updateOrganization(getMembership(req).organizationId, getAuth(req).userId, input);
+
+    res.status(200).json({ success: true, data: { organization } });
+  }
+);
 
 // Membership is checked once here; the nested routers check roles per route.
 router.use("/:orgId/members", requireOrgRole(), memberRoutes);

@@ -34,7 +34,11 @@ export const createOrganizationSchema = z.object({
 });
 
 export const updateOrganizationSchema = z.object({
-  name: organizationNameSchema,
+  name: organizationNameSchema.optional(),
+  qaRequiredForTests: z.boolean().optional(),
+}).refine((input) => input.name !== undefined || input.qaRequiredForTests !== undefined, {
+  message: "Provide a name or QA requirement",
+  path: ["name"],
 });
 
 export type CreateOrganizationInput = z.infer<typeof createOrganizationSchema>;

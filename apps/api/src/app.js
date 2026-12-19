@@ -9,6 +9,7 @@ import { requireTrustedOrigin } from "./middleware/trusted-origin.js";
 import { publicApprovalRoutes } from "./modules/approvals/approvals.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import { agentMcpRoutes } from "./modules/agents/agent-mcp.routes.js";
+import { ciDeploymentRoutes } from "./modules/deployments/ci-deployments.routes.js";
 import guestRoutes from "./modules/guest/guest.routes.js";
 import { notificationSettingsRoutes } from "./modules/notifications/notification-settings.routes.js";
 import { invitationLinkRoutes, organizationInvitationRoutes } from "./modules/invitations/invitations.routes.js";
@@ -23,6 +24,12 @@ app.set("trust proxy", env.TRUST_PROXY);
 app.use(helmet());
 
 app.use("/mcp", agentMcpRoutes);
+app.use("/api/v1/deployments", ciDeploymentRoutes);
+app.use(/^\/api\/v1\/organizations\/[^/]+\/projects\/[^/]+\/environments\/[^/]+\/deploy-tokens(?=\/|$)/i, (_req, res, next) => {
+  res.locals.sensitiveDeployToken = true;
+  res.set("Cache-Control", "no-store");
+  next();
+});
 app.use(/^\/api\/v1\/organizations\/[^/]+\/projects\/[^/]+\/agent-tokens(?:\/|$)/i, (_req, res, next) => {
   res.locals.sensitiveAgent = true;
   res.set("Cache-Control", "no-store");
