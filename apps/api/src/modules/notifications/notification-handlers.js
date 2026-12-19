@@ -1,9 +1,10 @@
+import { onBehalfMethodLabels } from "@pinforth/shared";
 import { env } from "../../config/env.js";
 import { formatEmailDate } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 
 export const withoutCapabilities = (text) =>
-  text.replace(/pf_(?:ap|gr|ws|hc)_[\w-]+/gi, "[redacted]");
+  text.replace(/pf_(?:ap|gr|ws|hc|dep)_[\w-]+/gi, "[redacted]");
 export const emailExcerpt = (text, limit) => [...withoutCapabilities(text)].slice(0, limit).join("");
 export const emailSubject = (text) => withoutCapabilities(text).replace(/[\r\n\t]+/g, " ");
 const teamText = (text) => withoutCapabilities(text).replace(/(?:https?:\/\/|www\.)[^\s<>"']+/gi, "[link omitted]");
@@ -37,19 +38,32 @@ export const notificationHandlers = {
     loadSubjects: rows => loadByOrganization(rows, (id, organizationId) => prisma.approvalDecision.findMany({
       where: { id, approvalRequest: { project: { organizationId } } },
       select: {
-        id: true, decision: true, confirmedName: true, note: true, createdAt: true,
+        id: true, decision: true, confirmedName: true, note: true, createdAt: true, requestStatusAfterDecision: true,
+        source: true, method: true, recordedBy: { select: { name: true } },
         approvalRequest: {
-          select: { id: true, deployment: { select: { label: true } }, project: { select: projectSelect } },
+          select: {
+            id: true, deployment: { select: { label: true } }, project: { select: projectSelect },
+            _count: { select: { approvers: true } },
+          },
         },
       },
     })),
     render({ entries: [{ subject }] }) {
-      const { id, deployment, project } = subject.approvalRequest;
+      const { id, deployment, project, _count } = subject.approvalRequest;
       const decision = subject.decision === "APPROVED" ? "approved" : "changes requested";
+      const requestOutcome = _count.approvers > 1 ? {
+        OPEN: "The request is awaiting other approvers.",
+        APPROVED: `All approvers approved ${deployment.label}.`,
+        CHANGES_REQUESTED: `${subject.confirmedName} requested changes. The request is closed.`,
+      }[subject.requestStatusAfterDecision] : null;
+      const onBehalf = subject.source === "TEAM_ON_BEHALF";
       return {
-        subject: teamSubject(`${project.name}: ${deployment.label} ${decision}`),
+        subject: teamSubject(`${project.name}: ${deployment.label} ${decision}${onBehalf ? " (recorded on behalf)" : ""}`),
         paragraphs: [
-          teamText(`${subject.confirmedName} marked ${deployment.label} as "${decision}" on ${formatEmailDate(subject.createdAt)}.`),
+          onBehalf
+            ? teamText(`Decision for ${deployment.label}: ${decision}. Recorded by ${subject.recordedBy?.name ?? "A team member"} on behalf of ${subject.confirmedName} (${onBehalfMethodLabels[subject.method]}) on ${formatEmailDate(subject.createdAt)}.`)
+            : teamText(`${subject.confirmedName} marked ${deployment.label} as "${decision}" on ${formatEmailDate(subject.createdAt)}.`),
+          ...(requestOutcome ? [teamText(requestOutcome)] : []),
           ...(subject.note ? [teamExcerpt(subject.note, 500)] : []),
         ],
         action: { label: "View release decision", url: dashboardLink(`${projectPath(project)}/release/requests/${id}`) },

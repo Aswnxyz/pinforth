@@ -14,14 +14,20 @@ export const attachmentIdsSchema = z.array(z.string().uuid().transform(id => id.
   .refine(ids => new Set(ids).size === ids.length, "Attachment IDs must be unique");
 export const uploadFieldsSchema = z.object({
   clientUploadId: z.string().trim().min(1).max(128),
-  purpose: z.enum(["ISSUE", "VERIFICATION"]),
+  purpose: z.enum(["ISSUE", "VERIFICATION", "APPROVAL_EVIDENCE"]),
   issueNumber: z.coerce.number().int().positive().optional(),
+  approvalRequestId: z.uuid().transform(id => id.toLowerCase()).optional(),
 }).strict().refine(v => v.purpose !== "VERIFICATION" || v.issueNumber !== undefined, {
   message: "Verification uploads require issueNumber", path: ["issueNumber"],
+}).refine(v => (v.purpose === "APPROVAL_EVIDENCE") === (v.approvalRequestId !== undefined), {
+  message: "Only approval evidence requires approvalRequestId", path: ["approvalRequestId"],
+}).refine(v => v.purpose !== "APPROVAL_EVIDENCE" || v.issueNumber === undefined, {
+  message: "Approval evidence is scoped to a request", path: ["issueNumber"],
 });
 export const attachmentSchema = z.object({
   id: z.string().uuid(), projectId: z.string().uuid(),
   issueId: z.string().uuid().nullable(), verificationId: z.string().uuid().nullable(),
+  approvalRequestId: z.uuid().optional(),
   contentType: attachmentContentTypeSchema, size: z.number().int().positive(),
   originalFilename: z.string(), width: z.number().int().positive().nullable(),
   height: z.number().int().positive().nullable(), hasThumbnail: z.boolean(),

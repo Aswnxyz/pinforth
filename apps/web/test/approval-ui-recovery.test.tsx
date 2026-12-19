@@ -90,6 +90,7 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+  window.sessionStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   container = document.createElement("div");
   document.body.append(container);
@@ -329,12 +330,13 @@ describe("frozen snapshot link review", () => {
 });
 
 describe("safe link rotation", () => {
-  it("hides the obsolete link after a committed rotation loses its response and requires confirmation to recover", async () => {
-    let committedRotations = 0;
-    mocks.replace.mockImplementation(async () => {
-      committedRotations += 1;
-      if (committedRotations === 2) return { status: "unavailable", message: "response lost after commit" };
-      return { status: "success", created: true, data: { request, link: `https://app/approve#token=rotation-${committedRotations}` } };
+  it("reuses the committed intent after a lost response, then starts a new intent only when asked", async () => {
+    const committed = new Set<string>();
+    mocks.replace.mockImplementation(async (_org, _project, _id, _actor, { clientMutationId }) => {
+      if (committed.has(clientMutationId)) return { status: "success", data: { request, replayed: true, link: null } };
+      committed.add(clientMutationId);
+      if (committed.size === 2) return { status: "unavailable", message: "response lost after commit" };
+      return { status: "success", created: true, data: { request, link: `https://app/approve#token=rotation-${committed.size}` } };
     });
     mocks.withdraw.mockResolvedValue({ status: "success", created: false, data: { request } });
     await act(() => root?.render(createElement(RequestActions, {
@@ -351,9 +353,14 @@ describe("safe link rotation", () => {
     expect(container.querySelector('input[id^="approval-link-"]')).toBeNull();
     expect(container.textContent).toContain("rotation may have succeeded");
 
-    await click("Make another link");
+    await click("Send again");
+    expect(mocks.replace.mock.calls[2]).toEqual(mocks.replace.mock.calls[1]);
+    expect(container.textContent).toContain("The replacement was confirmed");
+    expect(container.querySelector('input[id^="approval-link-"]')).toBeNull();
     await click("Make a new link");
-    expect(mocks.replace).toHaveBeenCalledTimes(3);
+    await click("Make a new link");
+    expect(mocks.replace).toHaveBeenCalledTimes(4);
+    expect(committed.size).toBe(3);
     expect(container.querySelector<HTMLInputElement>('input[id^="approval-link-"]')?.value).toContain("rotation-3");
   });
 
@@ -368,14 +375,42 @@ describe("safe link rotation", () => {
     await click("Make a new link");
     expect(container.textContent).toContain("Also email the new link to client@example.com");
     await click("Make a new link");
-    expect(mocks.replace).toHaveBeenLastCalledWith("org", "site", "request-1", "actor-a", false);
+    expect(mocks.replace).toHaveBeenLastCalledWith("org", "site", "request-1", "actor-a", { clientMutationId: expect.any(String), emailLink: false }, undefined);
     expect(container.textContent).not.toContain("couldn’t send the email");
 
     await click("Make a new link");
     await act(() => { container.querySelector<HTMLInputElement>('[role="alertdialog"] input[type="checkbox"]')!.click(); });
     await click("Make a new link");
-    expect(mocks.replace).toHaveBeenLastCalledWith("org", "site", "request-1", "actor-a", true);
+    expect(mocks.replace).toHaveBeenLastCalledWith("org", "site", "request-1", "actor-a", { clientMutationId: expect.any(String), emailLink: true }, undefined);
     expect(container.textContent).toContain("We couldn’t send the email. Copy the link below");
+  });
+
+  it("retains the scoped intent across a network failure and reload until it succeeds", async () => {
+    const scopedRequest = { ...request, approvers: [
+      { id: "a4544dac-ff54-46e8-8a66-81567bb0fc69", name: "First", email: "first@example.com", expiresAt: request.expiresAt, position: 0, decision: null, decisionSource: null },
+      { id: "c91d6471-1724-42c4-a030-eeb5a55747c2", name: "Second", email: "second@example.com", expiresAt: request.expiresAt, position: 1, decision: null, decisionSource: null },
+    ] } as ApprovalRequestDetail;
+    const props = {
+      orgId: "org", projectSlug: "site", request: scopedRequest, meId: "actor-a", onCheckActor: async () => "actor-a",
+      onChanged: vi.fn(), onStale: vi.fn(), onLogin: vi.fn(),
+    };
+    mocks.replace.mockRejectedValueOnce(new Error("network failure")).mockResolvedValueOnce({
+      status: "success", data: { request: scopedRequest, link: "https://app/approve#token=new", linkEmail: null },
+    });
+    await act(() => root?.render(createElement(RequestActions, props)));
+    await click("Make a new link");
+    await act(() => {
+      const select = container.querySelector<HTMLSelectElement>("select")!;
+      select.value = scopedRequest.approvers![1].id;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click("Make a new link");
+    await act(() => root?.render(null));
+    await act(() => root?.render(createElement(RequestActions, props)));
+    await click("Send again");
+    expect(mocks.replace.mock.calls[1]).toEqual(mocks.replace.mock.calls[0]);
+    expect(mocks.replace.mock.calls[1][5]).toBe(scopedRequest.approvers![1].id);
+    expect(container.querySelector<HTMLInputElement>('input[id^="approval-link-"]')?.value).toContain("token=new");
   });
 
   it("locks synchronous duplicate rotation attempts", async () => {
