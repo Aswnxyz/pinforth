@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { approvalLinkEmailOptionsSchema, type ApprovalLinkEmailStatus } from "./notifications.js";
 import type { IssueCloseReason, IssuePriority, IssueStatus } from "./issues.js";
-import type { AnyFrozenApprovalSnapshot, ReadinessChecklist } from "./release-signoff.js";
+import type {
+  AnyFrozenApprovalSnapshot, ApprovalLinkEntry, ApprovalProgress, ApproverSummary, OnBehalfMethod,
+  PublicCurrentApprovalV2Response, ReadinessChecklist,
+} from "./release-signoff.js";
 import type { VerificationResult } from "./verification.js";
 
 export const approvalRequestStatusSchema = z.enum([
@@ -31,6 +34,10 @@ const note = z.string().trim().max(5000).refine(noNullCharacter).nullish().trans
 const name = z.string().trim().min(1).max(160).refine(noNullCharacter);
 const email = z.string().trim().toLowerCase().max(320).pipe(z.email());
 const clientMutationId = z.string().trim().min(1).max(128).refine(noNullCharacter);
+
+export const keyedReplaceApprovalLinkSchema = approvalLinkEmailOptionsSchema.unwrap().extend({ clientMutationId });
+export const replaceApprovalLinkSchema = keyedReplaceApprovalLinkSchema.partial({ clientMutationId: true }).prefault({});
+export type KeyedReplaceApprovalLinkInput = z.input<typeof keyedReplaceApprovalLinkSchema>;
 
 export const readinessQuerySchema = z.strictObject({ deploymentId: uuid });
 export const createApprovalRequestSchema = z.strictObject({
@@ -160,6 +167,9 @@ export interface ApprovalDecisionSummary {
 export interface PublicApprovalReceipt extends ApprovalDecisionSummary {
   note: string | null;
   confirmedName: string;
+  source?: "TEAM_ON_BEHALF";
+  recordedByName?: string;
+  method?: OnBehalfMethod;
 }
 
 export interface TeamApprovalDecision extends PublicApprovalReceipt {
@@ -167,6 +177,9 @@ export interface TeamApprovalDecision extends PublicApprovalReceipt {
   approvalRequestId: string;
   confirmedEmail: string;
   clientMutationId: string;
+  recordedById?: string | null;
+  evidenceNote?: string;
+  evidenceIds?: string[];
 }
 
 export interface ApprovalRequestSummary {
@@ -177,6 +190,8 @@ export interface ApprovalRequestSummary {
   deployment: ReadinessDeployment;
   approverName: string;
   approverEmail: string;
+  approvers?: ApproverSummary[];
+  approvalProgress?: ApprovalProgress;
   expiresAt: string;
   createdAt: string;
   decision: ApprovalDecisionSummary | null;
@@ -194,7 +209,7 @@ export interface ApprovalRequestDetail extends ApprovalRequestSummary {
   supersededAt: string | null;
   supersededByRequestId: string | null;
   supersededById: string | null;
-  linkRotations: { id: string; rotatedById: string | null; createdAt: string; expiresAt: string }[];
+  linkRotations: { id: string; approverId?: string; rotatedById: string | null; createdAt: string; expiresAt: string }[];
   decision: TeamApprovalDecision | null;
 }
 
@@ -216,9 +231,14 @@ export interface ApprovalRequestDetailResponse {
 }
 
 export interface ApprovalLinkResponse {
+  replayed?: boolean;
   request: ApprovalRequestDetail;
   link: string | null;
   linkEmail: ApprovalLinkEmailStatus | null;
+}
+
+export interface CreateApprovalResponse extends ApprovalLinkResponse {
+  links: ApprovalLinkEntry[];
 }
 
 export interface WithdrawApprovalResponse {
@@ -230,11 +250,12 @@ export interface ApprovalCountResponse {
 }
 
 export type PublicCurrentApprovalResponse =
+  | PublicCurrentApprovalV2Response
   | { status: "WITHDRAWN" | "SUPERSEDED" }
   | { status: "OPEN"; expiresAt: string; snapshot: AnyFrozenApprovalSnapshot; decision: null }
   | { status: ApprovalDecisionResult; expiresAt: string; snapshot: AnyFrozenApprovalSnapshot; decision: PublicApprovalReceipt };
 
 export interface PublicApprovalDecisionResponse {
-  status: ApprovalDecisionResult;
+  status: "OPEN" | ApprovalDecisionResult;
   decision: PublicApprovalReceipt;
 }

@@ -354,10 +354,14 @@ it("keeps an existing v1 request readable, retryable and decidable through its o
   const snapshot = { version: 1, client, baseline: [] };
   const body = site.createInput();
   const { emailLink: _emailLink, supersedeRequestId, ...fields } = createApprovalRequestSchema.parse(body);
+  const legacyHash = hashToken(JSON.stringify({ ...fields, supersedeRequestId }));
   const { id } = await prisma.approvalRequest.create({
     data: {
       ...fields, projectId: site.project.id, createdById: site.owner.id, expiresAt, createdAt, snapshot,
-      tokenHash: hashToken(token), createPayloadHash: hashToken(JSON.stringify({ ...fields, supersedeRequestId })),
+      tokenHash: hashToken(token), createPayloadHash: legacyHash, legacyCreatePayloadHash: legacyHash,
+      approvers: { create: {
+        position: 0, name: fields.approverName, email: fields.approverEmail, tokenHash: hashToken(token), expiresAt, createdAt,
+      } },
     },
   });
   const detail = async () => (await site.owner.as("get", `${site.approvals}/${id}`).expect(200)).body.data;

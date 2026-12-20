@@ -90,7 +90,9 @@ it("requires both blocker acknowledgement fields and freezes an explicit client 
     blockerNote: "PRIVATE-BLOCKER-NOTE",
   });
   const stored = await prisma.approvalRequest.findUniqueOrThrow({ where: { id: approval.id } });
-  expect(stored.tokenHash).toBe(hashToken(token));
+  const approver = await prisma.approvalApprover.findUniqueOrThrow({ where: { id: approval.approvers[0].id } });
+  expect(approver.tokenHash).toBe(hashToken(token));
+  expect(stored.tokenHash).toBeNull();
   expect(stored.snapshot.baseline.map(({ id }) => id)).toContain(hidden.id);
   expect(stored.hiddenIssueIds).toEqual([hidden.id]);
   expect(response.headers["cache-control"]).toBe("no-store");
@@ -137,11 +139,14 @@ it("requires both blocker acknowledgement fields and freezes an explicit client 
   const current = await publicApproval("get", token).expect(200);
   expect(current.headers["cache-control"]).toBe("no-store");
   expect(current.body).toEqual({
-    success: true, data: { status: "OPEN", expiresAt: approval.expiresAt, snapshot: approval.snapshot, decision: null },
+    success: true, data: {
+      status: "OPEN", expiresAt: approval.expiresAt, snapshot: approval.snapshot, decision: null,
+      approvers: [{ name: approval.approverName, isYou: true, decision: null, onBehalf: false }],
+    },
   });
   expect(current.text).not.toMatch(/PRIVATE-|tokenHash|baseline|ipAddress|userAgent|hiddenIssueIds|approverEmail/);
   for (const body of [response.body, detail, (await site.owner.as("get", site.approvals)).body, current.body]) {
-    expect(JSON.stringify(body)).not.toContain(stored.tokenHash);
+    expect(JSON.stringify(body)).not.toContain(approver.tokenHash);
   }
   expect((await prisma.approvalRequest.findUnique({ where: { id: approval.id } })).snapshot).toEqual(stored.snapshot);
 });
@@ -155,7 +160,7 @@ it("maintains one OPEN request, normalizes retries and atomically supersedes an 
   });
   const { approval, token } = await createOpen(site, input);
   const replay = await create(site, { ...input, hiddenIssueIds: [issue.id], message: null, approverName: "Client Reviewer" }).expect(200);
-  expect(replay.body.data).toEqual({ request: approval, link: null, linkEmail: null });
+  expect(replay.body.data).toEqual({ request: approval, links: [], link: null, linkEmail: null });
   expect((await create(site, { ...input, message: "Changed" }).expect(409)).body.code).toBe("IDEMPOTENCY_KEY_REUSED");
   expect((await create(site).expect(409)).body.code).toBe("APPROVAL_ALREADY_OPEN");
 
@@ -249,7 +254,7 @@ it("handles missing, malformed, expired, replaced and withdrawn capabilities", a
   await site.owner.as("get", "/approvals/current").expect(401);
   await request(app).get(`/api/v1${site.approvals}`).set("Authorization", `Bearer ${token}`).expect(401);
 
-  await prisma.approvalRequest.update({ where: { id: approval.id }, data: { expiresAt: new Date(0) } });
+  await prisma.approvalApprover.update({ where: { id: approval.approvers[0].id }, data: { expiresAt: new Date(0) } });
   expect((await publicApproval("get", token).expect(410)).body.code).toBe("APPROVAL_LINK_EXPIRED");
   await publicApproval("post", token, { intentionallyInvalid: true }).expect(410);
   expect(await count(site)).toBe(1);
@@ -305,9 +310,10 @@ it.each(["APPROVED", "CHANGES_REQUESTED"])("records an immutable %s decision and
   const current = await publicApproval("get", token).expect(200);
   expect(current.body.data).toEqual({
     status: decision, decision: receipt, expiresAt: approval.expiresAt, snapshot: approval.snapshot,
+    approvers: [{ name: approval.approverName, isYou: true, decision, onBehalf: false }],
   });
   expect(current.text).not.toMatch(/confirmedEmail|reviewer@example.com|PRIVATE-USER-AGENT|tokenHash|ipAddress|userAgent|clientMutationId/);
-  const persisted = await prisma.approvalDecision.findUniqueOrThrow({ where: { approvalRequestId: approval.id } });
+  const persisted = await prisma.approvalDecision.findUniqueOrThrow({ where: { approverId: approval.approvers[0].id } });
   expect(persisted).toMatchObject({ decision, confirmedEmail: "reviewer@example.com", clientMutationId: input.clientMutationId });
   expect(persisted.userAgent).toHaveLength(512);
   expect(persisted.ipAddress).toBeTruthy();
@@ -321,7 +327,7 @@ it.each(["APPROVED", "CHANGES_REQUESTED"])("records an immutable %s decision and
   await act(site, approval.id, "link").expect(409);
   await create(site, site.createInput({ supersedeRequestId: approval.id })).expect(409);
   expect(await count(site)).toBe(0);
-  await prisma.approvalRequest.update({ where: { id: approval.id }, data: { expiresAt: new Date(0) } });
+  await prisma.approvalApprover.update({ where: { id: approval.approvers[0].id }, data: { expiresAt: new Date(0) } });
   await publicApproval("post", token, input).expect(410);
   expect(await prisma.approvalDecision.count()).toBe(1);
 });
@@ -353,19 +359,19 @@ it.each(["withdraw", "link", "supersede"])("serializes a public decision racing 
   const decision = decisionInput();
   const [publicRes, managerRes] = await Promise.all([publicApproval("post", token, decision), manager]);
   const persisted = await prisma.approvalRequest.findUniqueOrThrow({
-    where: { id: approval.id }, include: { decision: true, linkRotations: true },
+    where: { id: approval.id }, include: { decisions: true, linkRotations: true },
   });
   if (publicRes.status === 201) {
     expect(managerRes.status).toBe(409);
     expect(managerRes.body.code).toBe("APPROVAL_NOT_OPEN");
     expect(persisted.status).toBe("APPROVED");
-    expect(persisted.decision.clientMutationId).toBe(decision.clientMutationId);
+    expect(persisted.decisions).toMatchObject([{ clientMutationId: decision.clientMutationId }]);
     expect(persisted.linkRotations).toEqual([]);
     expect(await prisma.approvalRequest.count()).toBe(1);
   } else {
     expect(publicRes.status).toBe(operation === "link" ? 401 : 409);
     expect(managerRes.status).toBe(operation === "supersede" ? 201 : 200);
-    expect(persisted.decision).toBeNull();
+    expect(persisted.decisions).toEqual([]);
     if (operation === "link") {
       expect(persisted.status).toBe("OPEN");
       expect(persisted.linkRotations).toHaveLength(1);

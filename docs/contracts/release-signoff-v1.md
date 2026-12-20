@@ -118,7 +118,7 @@ Only active, `visibleToClient` items appear, in position order. Readers accept b
 
 `ApprovalRequest.tokenHash`, `approverName`, `approverEmail` remain for history but are no longer written by new code; the request's `expiresAt` becomes the latest approver expiry.
 
-**Migration:** for every existing request, create approver 0 from `approverName`, `approverEmail`, `tokenHash` and `expiresAt`, and point its decision (if any) and rotations at that approver with `source = APPROVER_LINK`. Existing links keep working. One transaction; the API version that reads approvers deploys with it.
+**Migration:** for every existing request, create approver 0 from `approverName`, `approverEmail`, `tokenHash` and `expiresAt`, and point its decision (if any) and rotations at that approver with `source = APPROVER_LINK`. Existing links keep working. The backfill runs in one transaction. Follow the [Phase 9 maintenance window](#10-rollout) before applying it.
 
 ### 4.2 Status rules
 
@@ -141,12 +141,12 @@ Create accepts either `approvers: [{ name, email }]` (1–5, distinct emails) **
 ```
 
 - `links` lists every new link; `link` and `linkEmail` repeat the single entry when there is exactly one approver, else are null. Replays return `links: []`.
-- `emailLink: true` emails every approver their own link, each with the phase 7 limits (counted per request and per organization).
+- `emailLink: true` sends personal links in parallel, with at most five sends per request. Limits are three attempts per request per approver and twenty attempts per organization per rolling hour. Newly issued links are returned even when email fails or is rate-limited.
 - `createPayloadHash` is computed on the body as received without `emailLink`, so old-shape replays still match.
 
 Request detail and list rows add `approvers` (each with `decision` summary or null, and `decisionSource`), and `approvalProgress: { approved, total }`. The old `approverName`, `approverEmail` and `decision` fields stay, filled from approver 0, until the web moves to `approvers`.
 
-Link replacement becomes per approver: `POST P/approval-requests/:id/approvers/:approverId/link`, body `{ emailLink? }`, response `{ request, link, linkEmail }`. The old `POST …/:id/link` keeps working only for single-approver requests (409 `APPROVER_REQUIRED` otherwise).
+Link replacement is per approver at `POST P/approval-requests/:id/approvers/:approverId/link`. The old `POST …/:id/link` works for single-approver requests (409 `APPROVER_REQUIRED` otherwise). Both accept `{ emailLink?, clientMutationId? }` and respond with `{ request, replayed, link, linkEmail }`. A key is scoped to the request and approver across both routes. The first call decides whether to email. Reusing the key returns `replayed: true` with null link fields and reserves no email attempt. During the compatibility window, each keyless call is a new rotation. After frontend rollout and verification, enable `APPROVAL_REPLACEMENT_REQUIRE_MUTATION_KEY=true` to reject missing keys on both routes. Create and keyed replacement replays return no raw links. The approval stores a token hash, and recoverable links are encrypted in the outbox. Concurrent replacements for a recipient wait for active email delivery or return `409 APPROVAL_LINK_DELIVERY_IN_PROGRESS` if the wait expires. See the [email recovery policy](notifications-v1.md#72-behavior).
 
 ### 4.4 Public routes
 
@@ -188,34 +188,34 @@ Link replacement becomes per approver: `POST P/approval-requests/:id/approvers/:
 }
 ```
 
-- `method`: `EMAIL`, `CALL`, `MEETING` or `OTHER`. `evidenceNote` required, 1–2,000 characters, team-only. `note` is the client-facing decision note, required for `CHANGES_REQUESTED` as usual. `evidenceIds` optional, up to 5.
-- Allowed while the request is `OPEN` and that approver has not decided, including when their link has expired.
+- `method`: `EMAIL`, `CALL`, `MEETING` or `OTHER`. Lowercase input is normalized to these values. `evidenceNote` required, 1–2,000 characters, team-only. `note` is the client-facing decision note, required for `CHANGES_REQUESTED` as usual. `evidenceIds` optional, up to 5.
+- Allowed while the request is `OPEN` and that approver has not decided, including when their link has expired. A closed request or an already-decided approver returns 409 `APPROVER_ALREADY_DECIDED`, except for an identical replay.
 - Stored as that approver's decision with `source = TEAM_ON_BEHALF`, `recordedById`, `method`, `evidenceNote`; `confirmedName` and `confirmedEmail` are the approver's own. Status rules in 4.2 apply.
-- Evidence uses attachments-v1 uploads with a new purpose `APPROVAL_EVIDENCE` and field `approvalRequestId` (required for that purpose). Evidence is immutable once used, team-only, never on client screens or in the PDF (the PDF says how many files are attached).
+- Evidence uses attachments-v1 uploads with a new purpose `APPROVAL_EVIDENCE` and field `approvalRequestId` (required for that purpose). Evidence is immutable once used and team-only. Its signed delivery link also requires a session for the member it was issued to. It never appears on client screens or in the PDF (the PDF says how many files are attached).
 - Idempotent per `(recordedById, clientMutationId)`; changed input returns 409 `IDEMPOTENCY_KEY_REUSED`.
-- **Approver email:** after commit, the approver is emailed: "{Member} recorded that you approved / requested changes to {Project} {label} on {date}, after your {method}. If this is wrong, contact {organization}." It reuses the approval-link email limits and never contains a link token. Failure does not undo the decision; the response reports `approverEmail: "SENT" | "FAILED" | "RATE_LIMITED"`.
+- **Approver email:** after commit, the approver is emailed: "{Member} recorded that you approved / requested changes to {Project} {label} on {date}, after your {method}. If this is wrong, contact {organization}." The notice never contains a link token. Its reservation quota permits up to three attempts per approval request per approver and twenty per organization in a rolling hour. The server reserves an attempt after committing the decision and before sending. Failed attempts count. Retrying the decision never reserves an additional attempt, and these notices never consume the approval-link email quota. Failure does not undo the decision; the response reports `approverEmail: "SENT" | "FAILED" | "RATE_LIMITED"`.
 
-Everywhere a decision appears, team screens, the client page and the PDF label it "Recorded by {member} on behalf of {approver} ({method})".
+Everywhere a decision appears, team screens, the client page and the PDF label it "Recorded by {member} on behalf of {approver} ({method})". The team notification subject identifies the decision as recorded on behalf, and the body gives the decision, deployment, recorder, approver and method.
 
 ## 6. Sign-off PDF
 
 | Route | Access | Notes |
 | --- | --- | --- |
-| `GET P/approval-requests/:id/signoff.pdf` | member | Any status; open requests are marked "Awaiting decision" on every page |
+| `GET P/approval-requests/:id/signoff.pdf` | member | Any status. Open requests are marked "Awaiting decision" on every page. Limited to 20 requests per authenticated user per 15 minutes across requests and projects. |
 | `GET /approvals/current/signoff.pdf` | approval Bearer token | Only once the request is `APPROVED` or `CHANGES_REQUESTED`; otherwise 409 `APPROVAL_NOT_DECIDED` |
 
 Contents, in order:
 
-1. Organization, project, environment, request ID, status, created and decided times (UTC, readable).
+1. Organization, project, environment, request ID, status and created time (UTC). The team PDF shows the request-level decided time only for `APPROVED` and `CHANGES_REQUESTED`. A public PDF shows this time only when the viewing approver made the final decision. Individual decision times remain visible in team PDFs for open requests.
 2. Deployment: label, destination URL, commit SHA when recorded, recorded time.
-3. Approvers: name, email, decision, time, method (`Approver link` or `Recorded by X on behalf, method`), decision note, evidence file count.
-4. Team message, the blocker warning when `hasBlockers`, and the frozen issue list with client states.
+3. Approvers: the team PDF shows names, emails, decisions, times, methods, decision notes, and evidence file counts. The public PDF shows the viewing approver’s own receipt, with recorder and method for on-behalf decisions. For other approvers, it shows only name, decision, and whether it was recorded on their behalf.
+4. Team message, the blocker warning when `hasBlockers`, and the first 100 frozen issues in snapshot order with client states. If more issues are present, the PDF adds a `+N more` line.
 5. Client-visible checklist with done / not done (version 2 snapshots).
-6. Fingerprint: SHA-256 of the canonical JSON of the frozen client copy plus the decision records (fields above, keys sorted), and "generated at".
+6. Fingerprint: SHA-256 of the canonical JSON of the full frozen client copy plus the decision records visible to the export’s audience, with sorted keys and capability tokens redacted before hashing. The PDF also shows its generation time. The display cap applies only to the PDF issue list. Every frozen issue remains in the snapshot and contributes to the fingerprint.
 
 Never in the PDF: blocker note, hidden issues, internal comments, evidence content, IP addresses, user agents, tokens, member emails.
 
-Built with `pdfkit` on the server, embedding Noto Sans (OFL) so names in Latin, Greek and Cyrillic scripts print correctly; characters the font lacks are replaced with `?` and never fail the request. `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="signoff-{project-slug}-{label}.pdf"` (ASCII-safe), `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`. The document spans as many pages as the issue list needs and should generate in under 2 seconds for 500 issues.
+Built with `pdfkit` on the server, embedding Noto Sans (OFL) so names in Latin, Greek and Cyrillic scripts print correctly; characters the font lacks are replaced with `?` and never fail the request. `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="signoff-{project-slug}-{label}.pdf"` (ASCII-safe), `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`. The document paginates the displayed issues and should generate in under 2 seconds for a frozen snapshot with 500 issues. The team download uses the existing in-memory limiter when `AUTH_RATE_LIMIT` is enabled. It applies per API process and sends `Retry-After` when it returns 429.
 
 ## 7. Errors (new codes)
 
@@ -224,8 +224,9 @@ Built with `pdfkit` on the server, embedding Noto Sans (OFL) so names in Latin, 
 | 400 | `VALIDATION_ERROR` | Both approver shapes, duplicate approver emails, more than 5 approvers, bad checklist order |
 | 409 | `CHECKLIST_LIMIT` | More than 50 active items |
 | 409 | `APPROVER_REQUIRED` | Old link route on a multi-approver request |
-| 409 | `APPROVER_ALREADY_DECIDED` | On-behalf decision for an approver who decided |
+| 409 | `APPROVER_ALREADY_DECIDED` | On-behalf decision when the request is closed or the approver has decided |
 | 409 | `APPROVAL_NOT_DECIDED` | Client PDF before a final decision |
+| 429 | `TOO_MANY_REQUESTS` | Team PDF download rate limit exceeded |
 
 Existing approvals-v1 and attachments-v1 codes keep their meanings.
 
@@ -237,7 +238,7 @@ Existing approvals-v1 and attachments-v1 codes keep their meanings.
 - Multiple approvers: all approve → `APPROVED`; one change request → `CHANGES_REQUESTED` and others refused; concurrent last approvals and a concurrent change request resolve to one final status.
 - Old create shape and old link route still work for one approver; old-shape replays match.
 - On-behalf: only managers, only open and undecided, evidence purpose and ownership enforced, labelled everywhere, approver emailed, idempotent.
-- PDF: contains the listed sections, none of the excluded data, identical bytes apart from "generated at" across downloads, client route refused before a decision.
+- PDF: contains the listed sections, none of the excluded data, identical bytes apart from "generated at" across downloads, client route refused before a decision. Covers the per-user team limit, open requests with partial decisions, scoped public receipts and fingerprints, capability redaction, and the issue display cap with the full snapshot fingerprint.
 
 ## 9. Frontend handover
 
@@ -253,7 +254,17 @@ Existing approvals-v1 and attachments-v1 codes keep their meanings.
 
 ## 10. Rollout
 
-Two additive migrations: checklists, then approvers (with the data move in 4.1). Add `pdfkit` and the Noto Sans font files to the API. Deploy the API before the web; the web keeps working against the compatibility fields until it moves to `approvers` and `links`.
+Apply the checklist migration before the multiple-approver, approval-link email quota, link-replacement idempotency, email outbox, and delivery reliability migrations. Schedule an API maintenance window for the multiple-approver migration and follow this order.
+
+1. Pause the scheduled notification worker. Drain in-flight API requests and email sends, then stop all running API instances.
+2. Apply the database migrations with `pnpm --filter @pinforth/api exec prisma migrate deploy` against the intended database.
+3. After the migrations succeed, start the new API version and resume the notification worker on the same version, both with a regenerated Prisma client.
+
+Rolling deployments are prohibited across the multiple-approver migration. Old API instances cannot safely process approval decisions after it makes the approver ID and resulting request status mandatory on decision writes.
+
+Before restarting the API and the scheduled `notifications:send` worker, configure the same 32-byte hex `APPROVAL_LINK_EMAIL_KEY` on both. Configure `APPROVAL_DELIVERY_DATABASE_URL` for the same PostgreSQL database via a direct or verified session-pooled endpoint, and set `APPROVAL_DELIVERY_DATABASE_MODE` to `direct` or `session`. Transaction pooling is prohibited for the lock connection. In session mode, give the delivery endpoint a distinct backend login role. Check `SHOW POOLS` for separate application and delivery roles in the same database and reserve backend slots for both. Account for up to ten delivery connections per API or worker process in database-wide connection limits. The application checks the actual authenticated roles before using the lock connection. Configure PgBouncer to clear advisory locks on disconnect with `DISCARD ALL` or an equivalent reset. Do not use `DEALLOCATE ALL` by itself. Verify that the shortest production upstream response deadline covers up to 12 seconds of replacement waiting, the 10-second SMTP window, connection and lock-query deadlines, and database and response overhead. Deploy the public approval page compatibility release before this API rollout. The team dashboard can continue to use the legacy response fields until it moves to `approvers` and `links`. The later PDF feature adds `pdfkit` and the Noto Sans font files to the API.
+
+For replacement keys, start with enforcement disabled on the compatible API. Deploy the frontend with stable keys, verify key presence and reuse on both routes without logging mutation keys or link payloads, then enable `APPROVAL_REPLACEMENT_REQUIRE_MUTATION_KEY=true` on all API instances. Remove the legacy compatibility switch after the rollback window closes and old clients are retired.
 
 ## 11. Delivery plan
 
