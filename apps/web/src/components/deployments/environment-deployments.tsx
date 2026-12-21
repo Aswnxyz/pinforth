@@ -3,6 +3,7 @@
 import { useId, useState } from "react";
 import type { Deployment, LatestDeployment } from "@/lib/deployments/api";
 import { formatDeploymentTime, newestDeployment } from "@/lib/deployments/deployment-values";
+import { DeployTokens } from "./deploy-tokens";
 import { DeploymentHistory } from "./deployment-history";
 import { RecordDeploymentForm } from "./record-deployment-form";
 
@@ -18,6 +19,7 @@ export function EnvironmentDeployments({
   projectSlug,
   environment,
   latest,
+  canManage,
   onGone,
   onLogin,
 }: {
@@ -26,11 +28,14 @@ export function EnvironmentDeployments({
   environment: { id: string; name: string };
   /** From the project read; undefined when it wasn't sent. */
   latest: LatestDeployment | null | undefined;
+  /** Owners and admins create and revoke deploy tokens. */
+  canManage: boolean;
   onGone: () => void;
   onLogin: () => void;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [tokensOpen, setTokensOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   // Recorded here since the project was read, so the line updates without a reload.
   const [recorded, setRecorded] = useState<Deployment | null>(null);
@@ -46,7 +51,8 @@ export function EnvironmentDeployments({
   }
 
   return (
-    <div className="space-y-1">
+    // "Reported on" links from an issue land here.
+    <div id={`deployments-${environment.id}`} className="scroll-mt-20 space-y-1">
       <p className="text-sm text-muted-foreground">
         {shown ? (
           <>
@@ -75,6 +81,16 @@ export function EnvironmentDeployments({
             <span className="sr-only"> for {environment.name}</span>
           </button>
         ) : null}
+        <button
+          type="button"
+          aria-expanded={tokensOpen}
+          aria-controls={`${id}-tokens`}
+          onClick={() => setTokensOpen((value) => !value)}
+          className={linkButton}
+        >
+          Deploy tokens
+          <span className="sr-only"> for {environment.name}</span>
+        </button>
         {recording ? null : (
           <button
             type="button"
@@ -104,6 +120,12 @@ export function EnvironmentDeployments({
           onGone={onGone}
           onLogin={onLogin}
         />
+      ) : null}
+
+      {tokensOpen ? (
+        <div id={`${id}-tokens`} className="pl-5">
+          <DeployTokens orgId={orgId} projectSlug={projectSlug} environment={environment} canManage={canManage} />
+        </div>
       ) : null}
 
       {open && shown ? (

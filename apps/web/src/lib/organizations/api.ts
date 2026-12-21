@@ -23,6 +23,8 @@ export interface OrganizationSummary {
   /** The organization's creation date. Not the user's join date. */
   createdAt: string;
   updatedAt: string;
+  /** Only QA members may record test results; absent from older APIs. */
+  qaRequiredForTests?: boolean;
 }
 
 /** Fields the backend can attribute an error to. */

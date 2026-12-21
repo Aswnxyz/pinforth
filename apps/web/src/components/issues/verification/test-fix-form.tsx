@@ -25,6 +25,7 @@ import { secondaryButton } from "./styles";
 import { useEnvironmentDeployments } from "./use-environment-deployments";
 import type { RetrySafeSender } from "./use-retry-safe-send";
 
+const QA_ROLE_REQUIRED_MESSAGE = "This workspace only lets QA members record test results.";
 const EVIDENCE_USED_MESSAGE = "An evidence file expired or was already used. Remove it, add it again, then record the result.";
 
 const RESULTS = [
@@ -130,7 +131,7 @@ export function TestFixForm({
             if (outcome.fields) return setErrors(outcome.fields);
             return setMessage(outcome.message);
           case "forbidden":
-            return setMessage(outcome.message);
+            return setMessage(outcome.code === "QA_ROLE_REQUIRED" ? QA_ROLE_REQUIRED_MESSAGE : outcome.message);
         }
       },
     );

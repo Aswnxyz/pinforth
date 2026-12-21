@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { WorkRoleTags } from "@/components/members/member-work-roles";
 import { formatDeploymentTime } from "@/lib/deployments/deployment-values";
 import type { LoadState } from "@/lib/issues/issue-loading";
 import type { Attachment } from "@/lib/attachments/api";
@@ -83,7 +84,7 @@ function AttemptRow({
       </div>
 
       <Line note={fix.note}>
-        Fix in <Label>{fix.deployment.label}</Label> by {actorName(fix.submittedBy)} · {formatDeploymentTime(fix.createdAt)}
+        Fix in <Label>{fix.deployment.label}</Label> by {actorName(fix.submittedBy)}<WorkRoleTags inline roles={fix.submittedBy?.workRoles} /> · {formatDeploymentTime(fix.createdAt)}
       </Line>
 
       {fix.withdrawnAt ? (
@@ -95,7 +96,7 @@ function AttemptRow({
       {verification ? (
         <Line note={verification.note}>
           {verification.result === "PASS" ? "Passed" : "Failed"} on <Label>{verification.deployment.label}</Label> · tested
-          by {actorName(verification.verifiedBy)} · {formatDeploymentTime(verification.createdAt)}
+          by {actorName(verification.verifiedBy)}<WorkRoleTags inline roles={verification.verifiedBy?.workRoles} /> · {formatDeploymentTime(verification.createdAt)}
         </Line>
       ) : null}
 

@@ -98,9 +98,15 @@ export function DeploymentHistory({
   );
 }
 
+/** "Recorded by CI (name)" for a token; the member's name otherwise. */
+export function recorderLabel(deployment: Deployment): string | null {
+  if (deployment.recordedBy?.kind === "TOKEN") return `Recorded by CI (${deployment.recordedBy.name})`;
+  return deployment.createdBy?.name?.trim() || null;
+}
+
 function DeploymentRow({ deployment }: { deployment: Deployment }) {
   const href = deployment.url ? safeWebsiteUrl(deployment.url) : null;
-  const by = deployment.createdBy?.name?.trim();
+  const by = recorderLabel(deployment);
 
   return (
     <li className="py-2 text-sm">

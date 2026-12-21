@@ -1037,6 +1037,7 @@ function ProjectDetailSection({
                     project.environments.find((candidate) => candidate.id === environment.id)
                       ?.latestDeployment
                   }
+                  canManage={canManageProjects(organization.role)}
                   onGone={() => setRetryToken((token) => token + 1)}
                   onLogin={() => router.replace("/login")}
                 />
