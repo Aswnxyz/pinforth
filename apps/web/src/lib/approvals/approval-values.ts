@@ -2,6 +2,9 @@ import {
   approvalClientStates,
   approvalDestinationUrl,
   createApprovalRequestSchema,
+  createMultipleApproverRequestSchema,
+  MAX_APPROVERS,
+  type CreateMultipleApproverRequestInput,
   readinessGroups,
   type AnyFrozenApprovalSnapshot,
   type ApprovalLinkEmailStatus,
@@ -125,6 +128,8 @@ export interface RequestValues {
   approverEmail: string;
   /** Email the one-time link to the approver as well as showing it once. */
   emailLink: boolean;
+  /** Approvers after the first; empty keeps the original single-approver request. */
+  moreApprovers: { name: string; email: string }[];
 }
 
 export const EMPTY_REQUEST_VALUES: RequestValues = {
@@ -135,16 +140,18 @@ export const EMPTY_REQUEST_VALUES: RequestValues = {
   approverName: "",
   approverEmail: "",
   emailLink: false,
+  moreApprovers: [],
 };
 
-export type RequestErrors = ApprovalFieldErrors & { acknowledged?: string };
+export type RequestErrors = ApprovalFieldErrors & { acknowledged?: string; moreApprovers?: string };
+export type RequestInput = CreateApprovalRequestInput | CreateMultipleApproverRequestInput;
 
 /** Checks the form and builds what is sent; blockers need a tick and an internal note. */
 export function prepareRequest(
   values: RequestValues,
   target: { environmentId: string; deploymentId: string; blocking: number; supersedeRequestId: string | null },
   clientMutationId: string,
-): { input: CreateApprovalRequestInput } | { errors: RequestErrors } {
+): { input: RequestInput } | { errors: RequestErrors } {
   const errors: RequestErrors = {};
   const hasBlockers = target.blocking > 0;
   if (hasBlockers && !values.acknowledged) errors.acknowledged = "Confirm you want to send it with blockers open.";
@@ -173,11 +180,24 @@ export function prepareRequest(
       else if (field === "message" || field === "blockerNote") errors[field] ??= "Keep it under 5,000 characters.";
     }
   }
-  return Object.keys(errors).length > 0 ? { errors } : { input };
+  if (Object.keys(errors).length > 0) return { errors };
+  if (values.moreApprovers.length === 0) return { input };
+
+  // Several approvers use the `approvers` list instead of the single-approver fields.
+  const { approverName, approverEmail, ...shared } = input;
+  const approvers = [{ name: approverName, email: approverEmail }, ...values.moreApprovers];
+  const multiple: CreateMultipleApproverRequestInput = { ...shared, approvers };
+  const emails = approvers.map(({ email }) => email.trim().toLowerCase());
+  if (approvers.length > MAX_APPROVERS) return { errors: { moreApprovers: `Up to ${MAX_APPROVERS} approvers.` } };
+  if (new Set(emails).size !== emails.length) return { errors: { moreApprovers: "Each approver needs a different email address." } };
+  if (!createMultipleApproverRequestSchema.safeParse(multiple).success) {
+    return { errors: { moreApprovers: "Enter a name and a valid email address for every approver." } };
+  }
+  return { input: multiple };
 }
 
 /** Same request and same id: what was sent stays what is resent. */
-export function sameRequest(a: CreateApprovalRequestInput, b: CreateApprovalRequestInput): boolean {
+export function sameRequest(a: RequestInput, b: RequestInput): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 

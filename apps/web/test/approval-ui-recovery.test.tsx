@@ -254,7 +254,9 @@ describe("public approval request status", () => {
     expect(container.querySelector("#decision-heading")).toBeNull();
     if (decision) expect(container.textContent).toContain("Your approval note");
     else expect(container.textContent).not.toContain("Your approval note");
-    expect(container.textContent).not.toMatch(/PRIVATE-PEER-|Other approver/);
+    // The other approver appears by name and decision only.
+    expect(container.textContent).toContain("Other approver");
+    expect(container.textContent).not.toMatch(/PRIVATE-PEER-/);
   });
 
   it("checks the overall status after a successful individual approval", async () => {

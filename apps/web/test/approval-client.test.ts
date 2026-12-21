@@ -68,8 +68,13 @@ describe("reading the request", () => {
     const receiptWithExtraData = decision ? { ...decision, confirmedEmail: "PRIVATE-EMAIL" } : null;
     stubFetch({ success: true, data: { status, expiresAt, snapshot, decision: receiptWithExtraData, approvers } });
 
+    // Peers keep only name, decision and whether the team recorded it; never emails, notes or times.
     expect(await getCurrentApproval(TOKEN)).toEqual({
-      status: "success", data: { status, expiresAt, snapshot, decision, multipleApprovers: true },
+      status: "success",
+      data: {
+        status, expiresAt, snapshot, decision, multipleApprovers: true,
+        approvers: approvers.map(({ name, isYou, decision: choice, onBehalf }) => ({ name, isYou, decision: choice, onBehalf })),
+      },
     });
   });
 

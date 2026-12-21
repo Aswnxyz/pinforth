@@ -1,6 +1,6 @@
 # Pinforth API Contract: Release Checklists, Multiple Approvers and Sign-off Records (v1)
 
-**Status:** Ready for backend implementation
+**Status:** Implemented: backend (BE-1 to BE-5) and frontend (FE-1 to FE-5). Follow-up fixes are listed in the review of PRs #62 to #64.
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/release-signoff.ts`

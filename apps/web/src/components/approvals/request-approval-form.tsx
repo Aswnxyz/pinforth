@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { createApprovalRequestSchema, type ApprovalLinkEmailStatus } from "@pinforth/shared";
+import { createApprovalRequestSchema, createMultipleApproverRequestSchema, type ApprovalLinkEmailStatus, type ApprovalLinkEntry } from "@pinforth/shared";
 import { FormAlert } from "@/components/ui/form-alert";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { TextArea } from "@/components/ui/text-area";
@@ -11,7 +11,6 @@ import {
   createApprovalRequest,
   type ApprovalRequestDetail,
   type ApprovalRequestSummary,
-  type CreateApprovalRequestInput,
   type ReadinessResponse,
 } from "@/lib/approvals/api";
 import {
@@ -21,6 +20,7 @@ import {
   scopedIssues,
   UNCONFIRMED_REQUEST_MESSAGE,
   type RequestErrors,
+  type RequestInput,
   type RequestValues,
 } from "@/lib/approvals/approval-values";
 import { newMutationId } from "@/lib/issues/verification-values";
@@ -28,17 +28,20 @@ import { secondaryButton } from "@/components/issues/verification/styles";
 import { ClientSnapshot } from "./client-snapshot";
 import { SendRecovery } from "./send-recovery";
 import { useActorBoundSend } from "./use-actor-bound-send";
+import { MoreApproversField } from "./more-approvers-field";
 import { VisibleIssuesField } from "./visible-issues-field";
 
 type Created = {
   request: ApprovalRequestDetail;
   link: string | null;
   linkEmail: ApprovalLinkEmailStatus | null;
+  /** One per approver; empty on a replay. */
+  links: ApprovalLinkEntry[];
   provisionalSnapshot: ReturnType<typeof previewSnapshot>;
 };
 
-const isCreateInput = (value: unknown): value is CreateApprovalRequestInput =>
-  createApprovalRequestSchema.safeParse(value).success;
+const isCreateInput = (value: unknown): value is RequestInput =>
+  createApprovalRequestSchema.safeParse(value).success || createMultipleApproverRequestSchema.safeParse(value).success;
 
 /** 409s that mean the readiness or open request on screen is out of date. */
 const STALE_CODES = ["APPROVAL_BLOCKERS_UNACKNOWLEDGED", "APPROVAL_ALREADY_OPEN", "APPROVAL_NOT_OPEN", "DEPLOYMENT_ENVIRONMENT_MISMATCH"];
@@ -84,7 +87,7 @@ export function RequestApprovalForm({
     ? [meId, orgId, projectSlug, readiness.environment.id].join("|")
     : null;
   const sender = useActorBoundSend(
-    (input: CreateApprovalRequestInput, actorId: string) =>
+    (input: RequestInput, actorId: string) =>
       createApprovalRequest(orgId, projectSlug, input, actorId),
     { scope: recoveryScope, actorId: meId, validInput: isCreateInput },
   );
@@ -248,12 +251,15 @@ export function RequestApprovalForm({
           value={values.approverEmail} disabled={locked} error={errors.approverEmail} onChange={(approverEmail) => edit({ approverEmail })} />
       </div>
 
+      <MoreApproversField approvers={values.moreApprovers} disabled={locked} error={errors.moreApprovers}
+        onChange={(moreApprovers) => edit({ moreApprovers })} />
+
       <label className="flex items-start gap-2 text-sm text-foreground">
         <input type="checkbox" name="emailLink" checked={values.emailLink} disabled={locked}
           onChange={(event) => edit({ emailLink: event.currentTarget.checked })}
           aria-describedby="email-link-hint" className="mt-1 accent-accent" />
         <span>
-          Email the link to the approver
+          {values.moreApprovers.length > 0 ? "Email each approver their link" : "Email the link to the approver"}
           <span id="email-link-hint" className="mt-0.5 block text-xs leading-5 text-muted-foreground">
             Pinforth sends it as soon as the request is created, before you see the final copy. The link is still shown here once.
           </span>

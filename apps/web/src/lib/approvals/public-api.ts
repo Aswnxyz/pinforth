@@ -1,7 +1,9 @@
 import {
+  onBehalfMethodSchema,
   publicApprovalDecisionSchema,
   type AnyFrozenApprovalSnapshot,
   type ApprovalDecisionResult,
+  type PublicApproverProgress,
   type PublicApprovalDecisionInput,
   type PublicApprovalReceipt,
 } from "@pinforth/shared";
@@ -15,7 +17,7 @@ import { isSnapshot } from "./api";
  * Pinforth session.
  */
 
-export type { PublicApprovalDecisionInput, PublicApprovalReceipt };
+export type { PublicApprovalDecisionInput, PublicApprovalReceipt, PublicApproverProgress };
 
 type RequestStatus = "OPEN" | ApprovalDecisionResult;
 
@@ -28,6 +30,8 @@ export type CurrentApproval =
       snapshot: AnyFrozenApprovalSnapshot;
       decision: PublicApprovalReceipt | null;
       multipleApprovers?: boolean;
+      /** Everyone asked to approve, names and decisions only; present when there is more than one. */
+      approvers?: PublicApproverProgress[];
     };
 
 type Failure =
@@ -71,7 +75,22 @@ function readReceipt(value: unknown): PublicApprovalReceipt | null {
   const { decision, note, confirmedName, createdAt } = value;
   if (!isDecision(decision) || (note !== null && typeof note !== "string") ||
     typeof confirmedName !== "string" || typeof createdAt !== "string") return null;
-  return { decision, note, confirmedName, createdAt };
+  const receipt = { decision, note, confirmedName, createdAt };
+  if (value.source === undefined) return receipt;
+  // A decision the team recorded for the client must never read as the client's own click.
+  const method = onBehalfMethodSchema.safeParse(value.method);
+  if (value.source !== "TEAM_ON_BEHALF" || !method.success || typeof value.recordedByName !== "string") return null;
+  return { ...receipt, source: "TEAM_ON_BEHALF", method: method.data, recordedByName: value.recordedByName };
+}
+
+function readApprovers(value: unknown): PublicApproverProgress[] | null {
+  if (!Array.isArray(value)) return null;
+  const approvers = value.map((entry) => {
+    if (!isRecord(entry) || typeof entry.name !== "string" || typeof entry.isYou !== "boolean" ||
+      (entry.decision !== null && !isDecision(entry.decision)) || typeof entry.onBehalf !== "boolean") return null;
+    return { name: entry.name, isYou: entry.isYou, decision: entry.decision, onBehalf: entry.onBehalf };
+  });
+  return approvers.every((entry) => entry !== null) ? (approvers as PublicApproverProgress[]) : null;
 }
 
 function matchesRequestStatus(status: RequestStatus, receipt: PublicApprovalReceipt | null): boolean {
@@ -88,10 +107,11 @@ function readCurrent(data: unknown): CurrentApproval | null {
   const decision = readReceipt(data.decision);
   if ((data.decision !== null && !decision) || !matchesRequestStatus(status, decision)) return null;
 
-  // The page only needs to know whether a decision can leave other approvers pending.
-  // Keep the peer progress records out of the parsed result.
-  const multipleApprovers = Array.isArray(data.approvers) && data.approvers.length > 1;
-  return { status, expiresAt, snapshot, decision, ...(multipleApprovers ? { multipleApprovers: true } : {}) };
+  // Older APIs send no progress; a malformed list is treated as an unreadable answer.
+  const approvers = data.approvers === undefined ? [] : readApprovers(data.approvers);
+  if (!approvers) return null;
+  const multipleApprovers = approvers.length > 1;
+  return { status, expiresAt, snapshot, decision, ...(multipleApprovers ? { multipleApprovers: true, approvers } : {}) };
 }
 
 async function call(token: string, path: string, body?: unknown) {
@@ -115,6 +135,34 @@ async function call(token: string, path: string, body?: unknown) {
     };
   } catch {
     return { status: 0, data: undefined, code: null, message: NETWORK_MESSAGE, details: undefined };
+  }
+}
+
+export type SignoffOutcome =
+  | { status: "success"; file: Blob; filename: string }
+  /** The request has no final decision yet. */
+  | { status: "not-decided" }
+  | Failure;
+
+/** The client's copy of the sign-off record, available once the request is decided. */
+export async function downloadSignoff(token: string): Promise<SignoffOutcome> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/approvals/current/signoff.pdf`, {
+      credentials: "omit",
+      cache: "no-store",
+      referrerPolicy: "no-referrer",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      const name = /filename="([A-Za-z0-9._-]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1];
+      return { status: "success", file: await res.blob(), filename: name ?? "signoff.pdf" };
+    }
+    if (res.status === 409) return { status: "not-decided" };
+    const json: unknown = await res.json().catch(() => null);
+    const message = isRecord(json) && typeof json.message === "string" ? json.message : MALFORMED_MESSAGE;
+    return failure({ status: res.status, message });
+  } catch {
+    return { status: "unavailable", message: NETWORK_MESSAGE };
   }
 }
 

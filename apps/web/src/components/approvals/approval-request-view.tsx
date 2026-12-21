@@ -13,7 +13,9 @@ export function ApprovalRequestFacts({
   nameOf: (userId: string | null) => string;
 }) {
   const expired = isExpired(request.expiresAt);
-  const decision = request.decision;
+  // With per-approver records, the approver list below shows decisions instead.
+  const perApprover = (request.approvers?.length ?? 0) > 0;
+  const decision = perApprover ? null : request.decision;
 
   return (
     <div className="space-y-4">
@@ -37,7 +39,7 @@ export function ApprovalRequestFacts({
 
       <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
         <Fact term="Version">{request.deployment.label} on {request.environment.name}</Fact>
-        <Fact term="Approver">{request.approverName} · {request.approverEmail}</Fact>
+        {perApprover ? null : <Fact term="Approver">{request.approverName} · {request.approverEmail}</Fact>}
         <Fact term="Sent">{formatDateTime(request.createdAt)} by {nameOf(request.createdById)}</Fact>
         {request.status === "OPEN" ? (
           <Fact term={expired ? "Link expired" : "Link works until"}>{formatDateTime(request.expiresAt)}</Fact>
