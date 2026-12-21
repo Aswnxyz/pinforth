@@ -3,11 +3,13 @@ import { organizationSlugSchema, slugify } from "@pinforth/shared";
 import { Prisma } from "../../generated/prisma/index.js";
 import { badRequest, conflict } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
+import { assertQaMemberExists, lockOrganizationMembership, requireMemberManagement } from "./members.service.js";
 
 const organizationSelect = {
   id: true,
   name: true,
   slug: true,
+  qaRequiredForTests: true,
   createdAt: true,
   updatedAt: true,
 };
@@ -18,6 +20,7 @@ const toOrganization = (org, role) => ({
   name: org.name,
   slug: org.slug,
   role,
+  qaRequiredForTests: org.qaRequiredForTests,
   createdAt: org.createdAt.toISOString(),
   updatedAt: org.updatedAt.toISOString(),
 });
@@ -87,13 +90,17 @@ export async function getOrganization(organizationId, role) {
   return toOrganization(org, role);
 }
 
-export async function updateOrganization(organizationId, role, input) {
-  // Slug isn't editable: it will appear in URLs and widget embed codes.
-  const org = await prisma.organization.update({
-    where: { id: organizationId },
-    data: { name: input.name },
-    select: organizationSelect,
-  });
+export async function updateOrganization(organizationId, userId, { name, qaRequiredForTests }) {
+  return prisma.$transaction(async (tx) => {
+    await lockOrganizationMembership(tx, organizationId);
+    const { role } = await requireMemberManagement(tx, organizationId, userId);
+    if (qaRequiredForTests === true) await assertQaMemberExists(tx, organizationId);
 
-  return toOrganization(org, role);
+    const org = await tx.organization.update({
+      where: { id: organizationId },
+      data: { name, qaRequiredForTests },
+      select: organizationSelect,
+    });
+    return toOrganization(org, role);
+  });
 }

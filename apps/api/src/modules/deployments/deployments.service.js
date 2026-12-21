@@ -3,7 +3,7 @@ import { Prisma } from "../../generated/prisma/index.js";
 import { AppError, badRequest, notFound } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 
-const deploymentSelect = {
+const deploymentSelect = (organizationId) => ({
   id: true,
   environmentId: true,
   label: true,
@@ -11,21 +11,38 @@ const deploymentSelect = {
   url: true,
   notes: true,
   createdAt: true,
-  createdBy: { select: { id: true, name: true } },
-};
+  createdByTokenId: true,
+  createdByTokenName: true,
+  createdBy: {
+    select: {
+      id: true,
+      name: true,
+      memberships: { where: { organizationId }, select: { id: true } },
+    },
+  },
+});
 
 const uuidSchema = z.uuid();
 
-const toDeployment = (deployment) => ({
-  id: deployment.id,
-  environmentId: deployment.environmentId,
-  label: deployment.label,
-  commitSha: deployment.commitSha,
-  url: deployment.url,
-  notes: deployment.notes,
-  createdBy: deployment.createdBy ?? null,
-  createdAt: deployment.createdAt.toISOString(),
-});
+const toDeployment = (deployment) => {
+  const creator = deployment.createdBy;
+  const createdBy = creator ? { id: creator.id, name: creator.name } : null;
+  const recordedBy = deployment.createdByTokenId
+    ? { kind: "TOKEN", id: deployment.createdByTokenId, name: deployment.createdByTokenName }
+    : creator?.memberships.length ? { kind: "MEMBER", ...createdBy } : null;
+
+  return {
+    id: deployment.id,
+    environmentId: deployment.environmentId,
+    label: deployment.label,
+    commitSha: deployment.commitSha,
+    url: deployment.url,
+    notes: deployment.notes,
+    createdBy,
+    recordedBy,
+    createdAt: deployment.createdAt.toISOString(),
+  };
+};
 
 const isUniqueViolation = (error) =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
@@ -40,7 +57,7 @@ const deploymentLabelTaken = () =>
 // The environment ownership check happens in requireEnvironment. The insert
 // itself is the only source of truth for label uniqueness: checking first
 // would still race with a concurrent create.
-export async function createDeployment(environmentId, createdById, input) {
+export async function createDeployment(organizationId, environmentId, createdById, input) {
   try {
     const deployment = await prisma.deployment.create({
       data: {
@@ -51,7 +68,7 @@ export async function createDeployment(environmentId, createdById, input) {
         notes: input.notes ?? null,
         createdById,
       },
-      select: deploymentSelect,
+      select: deploymentSelect(organizationId),
     });
 
     return toDeployment(deployment);
@@ -59,6 +76,35 @@ export async function createDeployment(environmentId, createdById, input) {
     if (isUniqueViolation(error)) throw deploymentLabelTaken();
     throw error;
   }
+}
+
+export async function recordCiDeployment(tx, token, input) {
+  const values = {
+    label: input.label,
+    commitSha: input.commitSha?.toLowerCase() ?? null,
+    url: input.url ?? null,
+    notes: input.notes ?? null,
+  };
+  // ON CONFLICT DO NOTHING leaves the transaction usable. The following
+  // Read Committed statement can see the winner of a concurrent insert.
+  const { count } = await tx.deployment.createMany({
+    data: {
+      ...values,
+      environmentId: token.environmentId,
+      createdByTokenId: token.id,
+      createdByTokenName: token.name,
+    },
+    skipDuplicates: true,
+  });
+  const row = await tx.deployment.findUniqueOrThrow({
+    where: { environmentId_label: { environmentId: token.environmentId, label: values.label } },
+    select: deploymentSelect(token.organizationId),
+  });
+  if (!count && (
+    (row.commitSha?.toLowerCase() ?? null) !== values.commitSha || row.url !== values.url || row.notes !== values.notes
+  )) throw deploymentLabelTaken();
+
+  return { deployment: toDeployment(row), created: count === 1 };
 }
 
 export const encodeCursor = (createdAt, id) =>
@@ -99,14 +145,14 @@ export const buildCursorWhere = (cursor) => {
   };
 };
 
-export async function listDeployments(environmentId, query) {
+export async function listDeployments(organizationId, environmentId, query) {
   const limit = query.limit;
   const cursor = query.cursor ? decodeDeploymentCursor(query.cursor) : null;
   const take = limit + 1;
 
   const deployments = await prisma.deployment.findMany({
     where: { environmentId, ...buildCursorWhere(cursor) },
-    select: deploymentSelect,
+    select: deploymentSelect(organizationId),
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take,
   });
@@ -121,13 +167,13 @@ export async function listDeployments(environmentId, query) {
   };
 }
 
-export async function getDeployment(environmentId, deploymentId) {
+export async function getDeployment(organizationId, environmentId, deploymentId) {
   const parsed = z.uuid().safeParse(deploymentId);
   if (!parsed.success) throw notFound("Deployment not found");
 
   const deployment = await prisma.deployment.findFirst({
     where: { id: parsed.data, environmentId },
-    select: deploymentSelect,
+    select: deploymentSelect(organizationId),
   });
 
   if (!deployment) throw notFound("Deployment not found");

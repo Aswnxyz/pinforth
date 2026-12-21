@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { DeploymentRecorder } from "./team-integrations.js";
 
 export const DEPLOYMENT_LABEL_MAX_LENGTH = 100;
 export const DEPLOYMENT_COMMIT_SHA_MIN_LENGTH = 7;
@@ -105,6 +106,7 @@ export interface Deployment {
   url: string | null;
   notes: string | null;
   createdBy: DeploymentCreator | null;
+  recordedBy?: DeploymentRecorder;
   createdAt: string;
 }
 

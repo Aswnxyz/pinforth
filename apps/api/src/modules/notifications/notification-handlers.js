@@ -4,7 +4,7 @@ import { formatEmailDate } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 
 export const withoutCapabilities = (text) =>
-  text.replace(/pf_(?:ap|gr|ws|hc)_[\w-]+/gi, "[redacted]");
+  text.replace(/pf_(?:ap|gr|ws|hc|dep)_[\w-]+/gi, "[redacted]");
 export const emailExcerpt = (text, limit) => [...withoutCapabilities(text)].slice(0, limit).join("");
 export const emailSubject = (text) => withoutCapabilities(text).replace(/[\r\n\t]+/g, " ");
 const teamText = (text) => withoutCapabilities(text).replace(/(?:https?:\/\/|www\.)[^\s<>"']+/gi, "[link omitted]");

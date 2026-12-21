@@ -314,19 +314,19 @@ it("hashes sorted canonical public data and changes only timestamp operands acro
   expect((await renderSignoffPdf(row)).filename).toBe("signoff-website-Release-redacted.pdf");
 });
 
-it("redacts synthetic agent tokens from PDF text, filenames and fingerprint inputs", async () => {
+it.each(["pf_mcp_", "pf_dep_"])("redacts %s tokens from PDF text, filenames and fingerprint inputs", async (prefix) => {
   const site = await approvalSite();
   const { request: approval } = (await open(site)).body.data;
   const row = await getTeamSignoff(site.project.id, approval.id);
-  const agentToken = `pf_mcp_${"a".repeat(43)}`;
-  row.snapshot.client.message = `Synthetic test token ${agentToken}`;
-  row.snapshot.client.deployment.label = `Release ${agentToken.toUpperCase()}`;
+  const token = `${prefix}${"a".repeat(43)}`;
+  row.snapshot.client.message = `Synthetic test token ${token}`;
+  row.snapshot.client.deployment.label = `Release ${token.toUpperCase()}`;
   const generatedAt = new Date("2030-01-02T03:04:05Z");
   const { bytes, filename } = await renderSignoffPdf(row, generatedAt);
   const text = (await pages(bytes)).join(" ");
   expect(text).toContain("Synthetic test token [redacted]");
   expect(text).toContain("Label: Release [redacted]");
-  expect(text).not.toMatch(/pf_mcp_/i);
+  expect(text.toLowerCase()).not.toContain(prefix);
   expect(filename).toBe("signoff-website-Release-redacted.pdf");
 
   row.snapshot.client.message = "Synthetic test token [redacted]";

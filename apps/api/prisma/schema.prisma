@@ -14,6 +14,11 @@ enum OrganizationRole {
   MEMBER
 }
 
+enum WorkRole {
+  DEVELOPER
+  QA
+}
+
 enum VerificationTokenType {
   EMAIL_VERIFY
   PASSWORD_RESET
@@ -193,6 +198,8 @@ model User {
   decidedAiSuggestions   AiSuggestion[]  @relation("AiSuggestionDecider")
   agentTokensCreated     AgentToken[]    @relation("AgentTokenCreator")
   agentTokensRevoked     AgentToken[]    @relation("AgentTokenRevoker")
+  deployTokensCreated    DeployToken[]   @relation("DeployTokenCreator")
+  deployTokensRevoked    DeployToken[]   @relation("DeployTokenRevoker")
 }
 
 // One row per refresh token. Rotation creates a new row in the same family;
@@ -244,6 +251,7 @@ model Organization {
   aiEnabledAt   DateTime? @db.Timestamptz(3)
   aiEnabledById String?   @db.Uuid
   aiMonthlyLimit Int     @default(300)
+  qaRequiredForTests Boolean @default(false)
 
   members     OrganizationMember[]
   projects    Project[]
@@ -255,6 +263,7 @@ model Organization {
   aiEnabledBy User? @relation("AiEnabledBy", fields: [aiEnabledById], references: [id], onDelete: SetNull)
   aiSuggestions AiSuggestion[]
   agentTokens AgentToken[]
+  deployTokens DeployToken[]
 }
 
 // The subject is resolved by kind at send time and may already be deleted.
@@ -326,6 +335,7 @@ model OrganizationMember {
   userId         String           @db.Uuid
   organizationId String           @db.Uuid
   role           OrganizationRole @default(MEMBER)
+  workRoles      WorkRole[]       @default([DEVELOPER, QA])
   createdAt      DateTime         @default(now()) @db.Timestamptz(3)
 
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -356,6 +366,7 @@ model Project {
   attachments Attachment[]
   aiSuggestions AiSuggestion[]
   agentTokens AgentToken[]
+  deployTokens DeployToken[]
 
   @@unique([organizationId, slug])
 }
@@ -374,6 +385,7 @@ model Environment {
   reviewRounds ReviewRound[]
   deployments  Deployment[]
   approvalRequests ApprovalRequest[]
+  deployTokens DeployToken[]
 
   @@unique([projectId, slug])
   @@unique([id, projectId])
@@ -467,6 +479,7 @@ model Issue {
   reporterId       String?       @db.Uuid
   assigneeId       String?       @db.Uuid
   environmentId    String?       @db.Uuid
+  reportedOnDeploymentId String? @db.Uuid
   reviewRoundId    String?       @db.Uuid
   guestLinkId      String?       @db.Uuid
   guestName        String?       @db.VarChar(160)
@@ -486,6 +499,7 @@ model Issue {
   reporter       User?               @relation("IssueReporter", fields: [reporterId], references: [id], onDelete: Restrict)
   assignee       OrganizationMember? @relation(fields: [assigneeId], references: [id], onDelete: SetNull)
   environment    Environment?        @relation(fields: [environmentId], references: [id], onDelete: SetNull)
+  reportedOn     Deployment?         @relation(fields: [reportedOnDeploymentId], references: [id], onDelete: SetNull)
   reviewRound    ReviewRound?        @relation(fields: [reviewRoundId], references: [id], onDelete: SetNull)
   guestLink      GuestAccessLink?    @relation(fields: [guestLinkId], references: [id], onDelete: SetNull)
   closedBy       User?               @relation("IssueCloser", fields: [closedById], references: [id], onDelete: SetNull)
@@ -503,6 +517,7 @@ model Issue {
   @@index([projectId, status])
   @@index([assigneeId])
   @@index([reporterId])
+  @@index([reportedOnDeploymentId])
   @@index([reviewRoundId])
   @@index([guestLinkId])
   @@index([closedById])
@@ -664,10 +679,14 @@ model Deployment {
   url           String?  @db.VarChar(2048)
   notes         String?  @db.Text
   createdById   String?  @db.Uuid
+  createdByTokenId   String? @db.Uuid
+  createdByTokenName String? @db.VarChar(80)
   createdAt     DateTime @default(now()) @db.Timestamptz(3)
 
   environment    Environment     @relation(fields: [environmentId], references: [id], onDelete: Restrict)
   createdBy      User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdByToken DeployToken?    @relation(fields: [createdByTokenId], references: [id], onDelete: SetNull)
+  reportedIssues Issue[]
   fixSubmissions FixSubmission[]
   verifications  Verification[]
   approvalRequests ApprovalRequest[]
@@ -677,6 +696,36 @@ model Deployment {
   @@unique([environmentId, label])
   @@unique([id, environmentId])
   @@index([environmentId, createdAt, id])
+  @@index([createdByTokenId])
+}
+
+model DeployToken {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  projectId      String    @db.Uuid
+  environmentId  String    @db.Uuid
+  name           String    @db.VarChar(80)
+  tokenHash      String    @unique @db.Char(64)
+  createdById    String?   @db.Uuid
+  revokedById    String?   @db.Uuid
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt      DateTime  @db.Timestamptz(3)
+  lastUsedAt     DateTime? @db.Timestamptz(3)
+  revokedAt      DateTime? @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project      Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  environment  Environment  @relation(fields: [environmentId], references: [id], onDelete: Restrict)
+  createdBy    User?        @relation("DeployTokenCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  revokedBy    User?        @relation("DeployTokenRevoker", fields: [revokedById], references: [id], onDelete: SetNull)
+  deployments  Deployment[]
+
+  @@index([environmentId, createdAt, id])
+  @@index([environmentId, revokedAt, expiresAt])
+  @@index([organizationId])
+  @@index([projectId])
+  @@index([createdById])
+  @@index([revokedById])
 }
 
 model ChecklistItem {

@@ -69,7 +69,8 @@ it("enqueues only the first approval decision for its creator and deduplicated m
 
   // The original creator still receives decisions after moving to MEMBER.
   await prisma.organizationMember.updateMany({ where: { userId: creator.id }, data: { role: "MEMBER" } });
-  const note = `<script> ${tokenFrom(create)} https://private.example/path ${"a".repeat(520)} END_OF_NOTE`;
+  const deployToken = `pf_dep_${"a".repeat(43)}`;
+  const note = `<script> ${tokenFrom(create)} ${deployToken} https://private.example/path ${"a".repeat(520)} END_OF_NOTE`;
   const input = decisionInput({ decision: "CHANGES_REQUESTED", note });
   const token = tokenFrom(create);
   const responses = await Promise.all([publicApproval("post", token, input), publicApproval("post", token, input)]);
@@ -89,7 +90,8 @@ it("enqueues only the first approval decision for its creator and deduplicated m
     expect(mail.text).toContain("Client Reviewer");
     expect(mail.text).toContain(`/release/requests/${create.body.data.request.id}`);
     expect(mail.text).toContain("/account#email-notifications");
-    for (const hidden of ["END_OF_NOTE", "Internal note", token, "https://private.example/path"]) {
+    expect(mail.html).not.toContain(deployToken);
+    for (const hidden of ["END_OF_NOTE", "Internal note", token, deployToken, "https://private.example/path"]) {
       expect(mail.text).not.toContain(hidden);
     }
   }

@@ -133,7 +133,7 @@ describe("POST deployments", () => {
 
     expect(res.status).toBe(201);
     expect(Object.keys(res.body.data.deployment).sort()).toEqual(
-      ["commitSha", "createdAt", "createdBy", "environmentId", "id", "label", "notes", "url"].sort()
+      ["commitSha", "createdAt", "createdBy", "environmentId", "id", "label", "notes", "recordedBy", "url"].sort()
     );
     expect(res.body.data.deployment).toMatchObject({
       environmentId: t.environment.id,
@@ -142,6 +142,7 @@ describe("POST deployments", () => {
       url: null,
       notes: null,
       createdBy: { id: t.member.userId, name: "member" },
+      recordedBy: { kind: "MEMBER", id: t.member.userId, name: "member" },
     });
     expect(res.body.data.deployment.id).toBeDefined();
     expect(res.body.data.deployment.createdAt).toBeDefined();
