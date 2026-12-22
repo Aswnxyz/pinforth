@@ -234,6 +234,17 @@ it("keeps the request open until all approve, exposes only the current receipt a
   expect(testOutbox.filter(({ text }) => text.includes("awaiting other approvers"))).toHaveLength(1);
 });
 
+it("rejects link replacement for an approver who already decided while the request stays open", async () => {
+  const site = await approvalSite();
+  const { request, tokens: [ana, ben] } = await createMulti(site);
+  await publicApproval("post", ana, decision(0)).expect(201);
+  const decided = await site.owner.mutate("post", `${site.approvals}/${request.id}/approvers/${request.approvers[0].id}/link`).expect(409);
+  expect(decided.body.code).toBe("APPROVER_ALREADY_DECIDED");
+  const rotated = (await site.owner.mutate("post", `${site.approvals}/${request.id}/approvers/${request.approvers[1].id}/link`).expect(200)).body.data;
+  await publicApproval("get", ben).expect(401);
+  await publicApproval("get", tokenFromLink(rotated.link)).expect(200);
+});
+
 it("closes on the first change request and preserves only the viewer's own receipt", async () => {
   const site = await approvalSite();
   const { tokens: [ana, ben, pending] } = await createMulti(site, { approvers: [...recipients, { name: "Chen", email: "chen@example.com" }] });

@@ -156,9 +156,9 @@ export function IssueFieldsPanel({
           <div>
             <dt className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Reported on</dt>
             <dd className="mt-1 truncate text-sm text-foreground">
-              {projectHref && issue.environment ? (
+              {projectHref ? (
                 <Link
-                  href={`${projectHref}#deployments-${issue.environment.id}`}
+                  href={`${projectHref}#deployments-${issue.reportedOn.environmentId}`}
                   className="font-mono font-semibold underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                 >
                   {issue.reportedOn.label}

@@ -143,7 +143,7 @@ and a GitHub Actions step using `secrets.PINFORTH_DEPLOY_TOKEN`, `github.sha` an
 
 - Widget feedback (`POST /widget/issues`) sets it to the newest deployment of the round's environment, read inside the issue-creation transaction. No deployment: null.
 - Dashboard-created issues leave it null. It never changes after creation and is not editable.
-- Team issue detail adds `reportedOn: { id, label, createdAt } \| null`. Widget, client-progress, public approval and MCP responses don't include it.
+- Team issue detail always carries `reportedOn: { id, environmentId, label, createdAt } \| null`, so consumers link by the deployment's own environment. Widget, client-progress, public approval and MCP responses don't include it.
 
 ## 6. Errors (new codes)
 

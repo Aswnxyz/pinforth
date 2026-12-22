@@ -394,6 +394,9 @@ export async function changeOpenApproval({ id: projectId, organizationId }, acto
       });
       if (existing) return { request: toDetail(row), replayed: true, link: null, approverId: approver.id };
     }
+    if (approver?.decision) {
+      throw new AppError(409, "APPROVER_ALREADY_DECIDED", "The approval request is closed or the approver has already decided");
+    }
     if (row.status !== "OPEN") throw notOpen();
     if (!approver) throw notFound("Approver not found");
     await invalidatePendingApprovalLinkEmails(tx, id, approver.id);

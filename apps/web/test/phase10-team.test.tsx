@@ -288,9 +288,9 @@ describe("members page controls", () => {
 describe("reported on", () => {
   const issue = {
     id: DEP, number: 7, title: "Broken", status: "NEW", priority: "HIGH", type: "BUG", source: "WIDGET",
-    assignee: null, environment: { id: ENV, name: "Staging" }, reporter: null, guest: { name: "Dana", email: null },
+    assignee: null, environment: { id: "11111111-2222-4333-8444-555555555555", name: "Staging" }, reporter: null, guest: { name: "Dana", email: null },
     reviewRound: null, createdAt: AT, updatedAt: AT, attemptCount: 0,
-    reportedOn: { id: DEP, label: "v1.4", createdAt: AT },
+    reportedOn: { id: DEP, environmentId: ENV, label: "v1.4", createdAt: AT },
   } as unknown as Issue;
 
   it("links the version to the environment's deployments", async () => {

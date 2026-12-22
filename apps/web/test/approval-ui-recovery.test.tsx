@@ -366,6 +366,27 @@ describe("safe link rotation", () => {
     expect(container.querySelector<HTMLInputElement>('input[id^="approval-link-"]')?.value).toContain("rotation-3");
   });
 
+  it("excludes decided approvers from replacement and hides it when none remain", async () => {
+    const decided = { id: "a4544dac-ff54-46e8-8a66-81567bb0fc69", name: "First", email: "first@example.com", expiresAt: request.expiresAt, position: 0, decision: { decision: "APPROVED", createdAt: request.createdAt }, decisionSource: null };
+    const pending = { id: "c91d6471-1724-42c4-a030-eeb5a55747c2", name: "Second", email: "second@example.com", expiresAt: request.expiresAt, position: 1, decision: null, decisionSource: null };
+    const mixed = { ...request, approvers: [decided, pending] } as ApprovalRequestDetail;
+    await act(() => root?.render(createElement(RequestActions, {
+      orgId: "org", projectSlug: "site", request: mixed, meId: "actor-a", onCheckActor: async () => "actor-a",
+      onChanged: vi.fn(), onStale: vi.fn(), onLogin: vi.fn(),
+    })));
+    await click("Make a new link");
+    expect(container.textContent).not.toContain("First (first@example.com)");
+    expect(container.textContent).toContain("Also email the new link to second@example.com");
+
+    const settled = { ...request, approvers: [decided, { ...pending, decision: decided.decision }] } as ApprovalRequestDetail;
+    await act(() => root?.render(createElement(RequestActions, {
+      orgId: "org", projectSlug: "site", request: settled, meId: "actor-a", onCheckActor: async () => "actor-a",
+      onChanged: vi.fn(), onStale: vi.fn(), onLogin: vi.fn(),
+    })));
+    expect([...container.querySelectorAll("button")].map((item) => item.textContent?.trim())).not.toContain("Make a new link");
+    expect([...container.querySelectorAll("button")].map((item) => item.textContent?.trim())).toContain("Withdraw request");
+  });
+
   it("emails a new link only when asked, and says whether the email went out", async () => {
     mocks.replace.mockResolvedValueOnce({ status: "success", created: true, data: { request, link: "https://app/approve#token=one", linkEmail: null } });
     mocks.replace.mockResolvedValueOnce({ status: "success", created: true, data: { request, link: "https://app/approve#token=two", linkEmail: "FAILED" } });

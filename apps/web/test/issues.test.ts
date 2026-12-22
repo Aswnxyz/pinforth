@@ -68,6 +68,7 @@ const summary: IssueSummary = {
 
 const issue: Issue = {
   ...summary,
+  reportedOn: null,
   description: "Tapping it on iOS Safari does nothing.",
   pageUrl: null,
   context: null,

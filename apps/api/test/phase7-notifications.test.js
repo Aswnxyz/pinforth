@@ -288,7 +288,7 @@ it("emails a committed creation and rotation, preserves the legacy hash and neve
   expect(await prisma.notification.count()).toBe(0);
 });
 
-it("returns FAILED with a usable link when SMTP rejects and never logs transport details", async () => {
+it("returns no status for an ambiguous SMTP failure, with a usable link and no logged transport details", async () => {
   const site = await approvalSite();
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const transport = vi.spyOn(mailer, "sendMailWithDeadline").mockImplementation(async (message) => {
@@ -300,11 +300,11 @@ it("returns FAILED with a usable link when SMTP rejects and never logs transport
   const input = site.createInput({ emailLink: true });
   const created = await site.owner.mutate("post", site.approvals, input).expect(201);
   const path = `${site.approvals}/${created.body.data.request.id}/link`;
-  expect(created.body.data.linkEmail).toBe("FAILED");
+  expect(created.body.data.linkEmail).toBeNull();
   await site.owner.mutate("post", site.approvals, input).expect(200);
   const rotation = { emailLink: true, clientMutationId: randomUUID() };
   const rotated = await site.owner.mutate("post", path, rotation).expect(200);
-  expect(rotated.body.data.linkEmail).toBe("FAILED");
+  expect(rotated.body.data.linkEmail).toBeNull();
   expect((await site.owner.mutate("post", path, rotation).expect(200)).body.data)
     .toMatchObject({ replayed: true, link: null, linkEmail: null });
   await publicApproval("get", tokenFrom(rotated)).expect(200);
@@ -338,7 +338,7 @@ it("returns all five links before the HTTP deadline when parallel SMTP sends rej
     .timeout({ deadline: 14_000 }).expect(201);
   expect(started).toBe(5);
   expect(data.links.map(({ approverId }) => approverId)).toEqual(data.request.approvers.map(({ id }) => id));
-  expect(data.links.map(({ linkEmail }) => linkEmail)).toEqual(["SENT", "FAILED", "SENT", "FAILED", "SENT"]);
+  expect(data.links.map(({ linkEmail }) => linkEmail)).toEqual(["SENT", null, "SENT", null, "SENT"]);
   expect(new Set(data.links.map(({ link }) => link)).size).toBe(5);
   for (const [index, { email }] of recipients.entries()) {
     const message = accepted.find(({ to }) => to === email);

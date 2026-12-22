@@ -63,7 +63,11 @@ export function RequestActions({
   const [selectedApproverId, setSelectedApproverId] = useState<string>();
   const [linkRecipient, setLinkRecipient] = useState<{ email: string; expiresAt: string } | null>(null);
   const approvers = request.approvers ?? [];
-  const target = approvers.find(({ id }) => id === selectedApproverId) ?? approvers[0];
+  const replaceableApprovers = approvers.filter((approver) => !approver.decision);
+  // Legacy responses carry no approver list; the request-level decision still gates replacement.
+  const canReplace = approvers.length ? replaceableApprovers.length > 0 : !request.decision;
+  const visibleConfirming = confirming === "link" && !canReplace ? null : confirming;
+  const target = replaceableApprovers.find(({ id }) => id === selectedApproverId) ?? replaceableApprovers[0] ?? approvers[0];
   const rotation = useActorBoundSend(
     ({ approverId, ...input }: RotationIntent, actorId) => replaceApprovalLink(orgId, projectSlug, request.id, actorId, input, approverId),
     { scope: `${context}|link`, actorId: meId, validInput: validRotationIntent },
@@ -182,25 +186,25 @@ export function RequestActions({
         </div>
       ) : null}
 
-      {confirming ? (
-        <div role="alertdialog" aria-label={confirming === "withdraw" ? "Withdraw this request?" : "Make a new link?"}
+      {visibleConfirming ? (
+        <div role="alertdialog" aria-label={visibleConfirming === "withdraw" ? "Withdraw this request?" : "Make a new link?"}
           className="space-y-3 rounded-lg border border-danger/40 bg-danger/5 p-4">
           <p className="text-sm leading-6 text-foreground">
-            {confirming === "withdraw"
+            {visibleConfirming === "withdraw"
               ? `Withdraw this request? ${request.approverName} won’t be able to approve or ask for changes.`
               : `Make a new link? The link ${target?.name ?? request.approverName} has now stops working.`}
           </p>
-          {confirming === "link" && approvers.length > 1 ? (
+          {visibleConfirming === "link" && replaceableApprovers.length > 1 ? (
             <label className="block text-sm text-foreground">
               Approver
               <select value={target?.id ?? ""} disabled={busy}
                 onChange={(event) => setSelectedApproverId(event.currentTarget.value)}
                 className="ml-2 rounded border border-border bg-background px-2 py-1">
-                {approvers.map(({ id, name, email }) => <option key={id} value={id}>{name} ({email})</option>)}
+                {replaceableApprovers.map(({ id, name, email }) => <option key={id} value={id}>{name} ({email})</option>)}
               </select>
             </label>
           ) : null}
-          {confirming === "link" ? (
+          {visibleConfirming === "link" ? (
             <label className="flex items-start gap-2 text-sm text-foreground">
               <input type="checkbox" checked={emailNewLink} disabled={busy}
                 onChange={(event) => setEmailNewLink(event.currentTarget.checked)} className="mt-1 accent-accent" />
@@ -209,7 +213,7 @@ export function RequestActions({
           ) : null}
           <div className="flex flex-col gap-2 sm:flex-row">
             <button type="button" disabled={busy || !meId} aria-busy={busy} className={dangerButton} onClick={() => void confirmAction()}>
-              {busy ? "Working…" : confirming === "withdraw" ? "Withdraw request" : "Make a new link"}
+              {busy ? "Working…" : visibleConfirming === "withdraw" ? "Withdraw request" : "Make a new link"}
             </button>
             <button type="button" disabled={busy} onClick={() => setConfirming(null)} className={`${secondaryButton} sm:w-auto`}>
               Keep it
@@ -218,9 +222,11 @@ export function RequestActions({
         </div>
       ) : (
         <div className="flex flex-col gap-2 sm:flex-row">
-          <button type="button" disabled={busy} onClick={() => { setMessage(null); setConfirming("link"); }} className={`${primaryButton} h-11`}>
-            Make a new link
-          </button>
+          {canReplace ? (
+            <button type="button" disabled={busy} onClick={() => { setMessage(null); setConfirming("link"); }} className={`${primaryButton} h-11`}>
+              Make a new link
+            </button>
+          ) : null}
           <button type="button" disabled={busy} onClick={() => { setMessage(null); setConfirming("withdraw"); }} className={`${secondaryButton} sm:w-auto`}>
             Withdraw request
           </button>
