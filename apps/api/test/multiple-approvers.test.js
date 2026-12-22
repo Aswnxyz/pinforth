@@ -138,12 +138,31 @@ it("limits each approver independently across create and link replacements", asy
   ).expect(200);
   const [first, second] = request.approvers;
   const rotations = await Promise.all(Array.from({ length: 3 }, () => rotate(first.id)));
-  expect(rotations.map(({ body }) => body.data.linkEmail).sort()).toEqual(["RATE_LIMITED", "SENT", "SENT"]);
+  const rotationData = rotations.map(({ body }) => body.data);
+  const emails = rotationData.map(({ linkEmail }) => linkEmail);
+  // Reservation quota is atomic under concurrency: exactly one rotation is
+  // rate-limited and only two attempts are reserved beyond creation. A
+  // reserved rotation superseded by a later concurrent one may have its
+  // queued email cancelled, reporting null instead of SENT.
+  expect(emails.filter((email) => email === "RATE_LIMITED")).toHaveLength(1);
+  expect(emails.every((email) => email === "RATE_LIMITED" || email === "SENT" || email === null)).toBe(true);
+  expect(await prisma.approvalLinkEmailAttempt.count({
+    where: { approvalRequestId: request.id, approverId: first.id },
+  })).toBe(3);
+  const validity = await Promise.all(rotationData.map(({ link }) => publicApproval("get", tokenFromLink(link))));
+  expect(validity.map(({ status }) => status).sort()).toEqual([200, 401, 401]);
+  const sentCount = emails.filter((email) => email === "SENT").length;
   const result = (await rotate(second.id)).body.data;
   expect(result.linkEmail).toBe("SENT");
-  expect(testOutbox).toHaveLength(5);
+  expect(await prisma.approvalLinkEmailAttempt.count({
+    where: { approvalRequestId: request.id, approverId: second.id },
+  })).toBe(2);
+  expect(testOutbox).toHaveLength(3 + sentCount);
+  expect(testOutbox.filter(({ to }) => to === first.email)).toHaveLength(1 + sentCount);
   expect(testOutbox.at(-1).to).toBe(second.email);
   expect(testOutbox.at(-1).text).toContain(result.link);
+  await publicApproval("get", tokenFromLink(links[1].link)).expect(401);
+  await publicApproval("get", tokenFromLink(result.link)).expect(200);
 });
 
 it.each(["legacy", "per-approver"])("replays a keyed replacement through the %s route without another rotation or email", async (route) => {

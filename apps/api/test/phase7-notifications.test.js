@@ -403,9 +403,18 @@ it("enforces the per-approver and rolling organization limits while still return
   const rotations = await Promise.all(Array.from({ length: 4 }, () =>
     site.owner.mutate("post", path, { emailLink: true })));
   expect(rotations.map(res => res.status)).toEqual([200, 200, 200, 200]);
-  expect(rotations.map(res => res.body.data.linkEmail).sort()).toEqual(["RATE_LIMITED", "SENT", "SENT", "SENT"]);
+  const emails = rotations.map(res => res.body.data.linkEmail);
+  const sentCount = emails.filter(email => email === "SENT").length;
+  // Reservation quota is atomic under concurrency: exactly one rotation is
+  // rate-limited and three attempts are reserved. A reserved rotation
+  // superseded by a later concurrent one may have its queued email
+  // cancelled, reporting null instead of SENT.
+  expect(emails.filter(email => email === "RATE_LIMITED")).toHaveLength(1);
+  expect(emails.every(email => email === "RATE_LIMITED" || email === "SENT" || email === null)).toBe(true);
   expect(rotations.every(res => res.body.data.link.includes("#token="))).toBe(true);
   expect(await prisma.approvalLinkEmailAttempt.count()).toBe(3);
+  const validity = await Promise.all(rotations.map(res => publicApproval("get", tokenFrom(res))));
+  expect(validity.map(({ status }) => status).sort()).toEqual([200, 401, 401, 401]);
 
   const next = await site.owner.mutate("post", site.approvals, site.createInput({
     supersedeRequestId: created.body.data.request.id,
@@ -424,5 +433,5 @@ it("enforces the per-approver and rolling organization limits while still return
   await prisma.$executeRaw`UPDATE "ApprovalLinkEmailAttempt" SET "createdAt" = clock_timestamp() - interval '61 minutes'`;
   const afterWindow = await site.owner.mutate("post", nextPath, { emailLink: true }).expect(200);
   expect(afterWindow.body.data.linkEmail).toBe("SENT");
-  expect(mailer.testOutbox).toHaveLength(4);
+  expect(mailer.testOutbox).toHaveLength(sentCount + 1);
 });

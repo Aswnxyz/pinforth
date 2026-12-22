@@ -363,7 +363,7 @@ it.each(["withdraw", "link", "supersede"])("serializes a public decision racing 
   });
   if (publicRes.status === 201) {
     expect(managerRes.status).toBe(409);
-    expect(managerRes.body.code).toBe("APPROVAL_NOT_OPEN");
+    expect(managerRes.body.code).toBe(operation === "link" ? "APPROVER_ALREADY_DECIDED" : "APPROVAL_NOT_OPEN");
     expect(persisted.status).toBe("APPROVED");
     expect(persisted.decisions).toMatchObject([{ clientMutationId: decision.clientMutationId }]);
     expect(persisted.linkRotations).toEqual([]);
