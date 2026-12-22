@@ -9,6 +9,7 @@ import { AwaitingApprovals } from "@/components/approvals/awaiting-approvals";
 import { MembersEntry } from "@/components/workspace/members-entry";
 import { WorkspaceEmptyState } from "@/components/workspace/workspace-empty-state";
 import { WorkspaceGate } from "@/components/workspace/workspace-gate";
+import { WorkspaceOverview } from "@/components/workspace/workspace-overview";
 import { WorkspaceLoading } from "@/components/workspace/workspace-states";
 import { ORGANIZATION_ROLE_LABELS } from "@/lib/organizations/api";
 import { useWorkspaces } from "@/lib/organizations/context";
@@ -59,6 +60,8 @@ function WorkspaceView() {
               releases you approve for this workspace.
             </p>
           </div>
+
+          <WorkspaceOverview orgId={organization.id} orgSlug={organization.slug} />
 
           <dl className="grid grid-cols-1 gap-x-6 gap-y-5 rounded-xl border border-border bg-surface-raised p-6 shadow-xs sm:grid-cols-2">
             <div>

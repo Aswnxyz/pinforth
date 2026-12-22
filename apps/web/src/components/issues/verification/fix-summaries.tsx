@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { WorkRoleTags } from "@/components/members/member-work-roles";
 import { formatDeploymentTime } from "@/lib/deployments/deployment-values";
 import type { PendingFix, VerifiedOn } from "@/lib/issues/api";
 import { actorName } from "@/lib/issues/verification-values";
@@ -33,7 +34,7 @@ export function PendingFixSummary({
       <div className="rounded-md border border-status-qa-pending/40 bg-status-qa-pending-bg px-3 py-2.5 text-sm">
         <p className="text-status-qa-pending-foreground">
           Attempt {fix.attemptNumber} is waiting to be tested. Fix in <Label>{fix.deployment.label}</Label> by{" "}
-          {actorName(fix.submittedBy)} · {formatDeploymentTime(fix.createdAt)}
+          {actorName(fix.submittedBy)}<WorkRoleTags inline roles={fix.submittedBy?.workRoles} /> · {formatDeploymentTime(fix.createdAt)}
         </p>
         {fix.note ? <p className="mt-1 wrap-break-word whitespace-pre-wrap text-foreground">{fix.note}</p> : null}
       </div>
@@ -80,7 +81,7 @@ export function VerifiedSummary({ verified }: { verified: VerifiedOn }) {
   return (
     <p className="rounded-md border border-status-qa-verified/40 bg-status-qa-verified/10 px-3 py-2.5 text-sm text-status-qa-verified-foreground">
       {verified.selfVerified ? "Self-verified" : "Verified"} on <Label>{verified.deployment.label}</Label> by{" "}
-      {actorName(verified.verifiedBy)} · {formatDeploymentTime(verified.verifiedAt)}
+      {actorName(verified.verifiedBy)}<WorkRoleTags inline roles={verified.verifiedBy?.workRoles} /> · {formatDeploymentTime(verified.verifiedAt)}
     </p>
   );
 }

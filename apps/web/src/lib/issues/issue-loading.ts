@@ -1,3 +1,4 @@
+import { workRoleLabels, workRoles } from "@pinforth/shared";
 import { listMembers, type OrganizationMember } from "@/lib/organizations/members-api";
 import { getProject, type ProjectDetail } from "@/lib/projects/api";
 import type { IssuePage } from "./api";
@@ -100,7 +101,9 @@ export function assigneeOptions(
 ): AssigneeOption[] {
   return members.map((member) => {
     const name = personName(member.user);
-    return { id: member.id, label: member.isYou ? `${name} (you)` : name };
+    const roles = workRoles.filter((role) => member.workRoles?.includes(role)).map((role) => workRoleLabels[role]);
+    const label = member.isYou ? `${name} (you)` : name;
+    return { id: member.id, label: roles.length > 0 ? `${label} · ${roles.join(", ")}` : label };
   });
 }
 

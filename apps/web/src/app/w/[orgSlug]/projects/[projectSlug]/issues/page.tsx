@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { IssueFilters } from "@/components/issues/issue-filters";
 import { IssueList } from "@/components/issues/issue-list";
 import {
@@ -14,6 +14,7 @@ import {
 import { FormAlert } from "@/components/ui/form-alert";
 import type { OrganizationSummary } from "@/lib/organizations/api";
 import {
+  filtersFromSearch,
   hasNextPage,
   issueListQuery,
   listIssues,
@@ -58,7 +59,9 @@ function IssuesSection({
   projectSlug: string;
 }) {
   const router = useRouter();
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const search = useSearchParams();
+  // Links such as the workspace overview's arrive with filters in the URL.
+  const [filters, setFilters] = useState<Filters>(() => filtersFromSearch(search));
   const projectHref = `/w/${organization.slug}/projects/${projectSlug}`;
 
   const workspace = useGuardedLoad(`${organization.id}|${projectSlug}`, () =>

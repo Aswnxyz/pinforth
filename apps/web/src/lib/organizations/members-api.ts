@@ -1,4 +1,4 @@
-import type { OrganizationRole } from "@pinforth/shared";
+import { workRoleSchema, type OrganizationRole, type WorkRole } from "@pinforth/shared";
 import { apiFetch, type ApiResult } from "@/lib/auth/api";
 
 /**
@@ -21,6 +21,8 @@ export interface OrganizationMember {
     email: string;
   };
   isYou: boolean;
+  /** Labels only (team-and-integrations-v1); absent from older APIs. */
+  workRoles?: WorkRole[];
 }
 
 export interface MemberRemoval {
@@ -79,7 +81,9 @@ function isOrganizationMember(value: unknown): value is OrganizationMember {
     isString(value.user.id) &&
     isString(value.user.name) &&
     isString(value.user.email) &&
-    typeof value.isYou === "boolean"
+    typeof value.isYou === "boolean" &&
+    (value.workRoles === undefined ||
+      (Array.isArray(value.workRoles) && value.workRoles.every((role) => workRoleSchema.safeParse(role).success)))
   );
 }
 

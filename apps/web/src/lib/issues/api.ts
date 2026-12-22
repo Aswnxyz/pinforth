@@ -1,5 +1,6 @@
-import { attachmentSchema, type Attachment, type PendingFix, type VerifiedOn } from "@pinforth/shared";
+import { attachmentSchema, reportedOnSchema, type Attachment, type PendingFix, type ReportedOn, type VerifiedOn } from "@pinforth/shared";
 import { apiFetch, type ApiResult } from "@/lib/auth/api";
+import { isWorkRoleList } from "@/lib/organizations/work-roles-api";
 
 /**
  * The issue API client.
@@ -77,6 +78,8 @@ export interface IssueGuest {
 /** The full issue, as the single-issue endpoints return it. */
 export interface Issue extends IssueSummary {
   description: string | null;
+  /** The environment's latest deployment when the widget report arrived (team-and-integrations-v1 §6). */
+  reportedOn?: ReportedOn;
   /** Filled by the feedback widget; null for dashboard issues. */
   pageUrl: string | null;
   /** Widget-captured page context (selector, viewport, browser); free-form JSON. */
@@ -279,7 +282,8 @@ export function isIssueSummary(value: unknown): value is IssueSummary {
 
 /** `{ id, name }`, as fix and verification records show people. */
 export const isActor = (value: unknown): value is { id: string; name: string | null } =>
-  isRecord(value) && isString(value.id) && isNullableString(value.name);
+  isRecord(value) && isString(value.id) && isNullableString(value.name) &&
+  (value.workRoles === undefined || isWorkRoleList(value.workRoles));
 
 /** The deployment a fix or test points at. */
 export const isFixDeployment = (value: unknown): value is PendingFix["deployment"] =>
@@ -335,7 +339,8 @@ export function isIssue(value: unknown): value is Issue {
     (value.reproSteps === undefined || isStringList(value.reproSteps)) &&
     (value.acceptanceCriteria === undefined || isStringList(value.acceptanceCriteria)) &&
     (value.duplicateOfNumber === undefined || value.duplicateOfNumber === null || Number.isInteger(value.duplicateOfNumber)) &&
-    (value.duplicates === undefined || isDuplicates(value.duplicates))
+    (value.duplicates === undefined || isDuplicates(value.duplicates)) &&
+    (value.reportedOn === undefined || reportedOnSchema.safeParse(value.reportedOn).success)
   );
 }
 
@@ -449,6 +454,21 @@ const issuesPath = (orgId: string, projectSlug: string) =>
 
 const issuePath = (orgId: string, projectSlug: string, number: number) =>
   `${issuesPath(orgId, projectSlug)}/${encodeURIComponent(String(number))}`;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Filters from a link such as `?status=READY_FOR_VERIFICATION&assignee=me`; anything unknown is ignored. */
+export function filtersFromSearch(search: Pick<URLSearchParams, "get">): IssueFilters {
+  const pick = <T extends string>(values: readonly T[], value: string | null) =>
+    value !== null && (values as readonly string[]).includes(value) ? (value as T) : null;
+  const assignee = search.get("assignee");
+  return {
+    status: pick(ISSUE_STATUSES, search.get("status")),
+    priority: pick(ISSUE_PRIORITIES, search.get("priority")),
+    type: pick(ISSUE_TYPES, search.get("type")),
+    assignee: assignee === "me" || assignee === "unassigned" || (assignee !== null && UUID.test(assignee)) ? assignee : null,
+  };
+}
 
 /**
  * Builds the list query; unset filters and page 1 are left out entirely.

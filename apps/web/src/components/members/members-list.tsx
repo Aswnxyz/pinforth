@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { OrganizationRoleBadge } from "@/components/workspace/organization-role-badge";
 import type { OrganizationMember } from "@/lib/organizations/members-api";
 
@@ -15,6 +16,7 @@ export function MembersList({
   onEdit,
   canRemove,
   onRemove,
+  workRoles,
 }: {
   members: readonly OrganizationMember[];
   /** OWNER-only role editing, decided by the caller from the org role. */
@@ -25,6 +27,8 @@ export function MembersList({
   canRemove?: (member: OrganizationMember) => boolean;
   /** Present when the caller may remove and no other interaction is open. */
   onRemove?: (member: OrganizationMember) => void;
+  /** Developer and QA labels or checkboxes for a row. */
+  workRoles?: (member: OrganizationMember) => ReactNode;
 }) {
   if (members.length === 0) {
     return (
@@ -63,6 +67,7 @@ export function MembersList({
             <p className="mt-0.5 text-sm leading-5 break-all text-muted-foreground">
               {member.user.email}
             </p>
+            {workRoles ? <div className="mt-1 flex flex-wrap items-center gap-1.5">{workRoles(member)}</div> : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:justify-end">

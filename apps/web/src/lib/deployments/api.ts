@@ -1,4 +1,4 @@
-import type { CreateDeploymentInput, Deployment, LatestDeployment } from "@pinforth/shared";
+import { deploymentRecorderSchema, type CreateDeploymentInput, type Deployment, type LatestDeployment } from "@pinforth/shared";
 import { apiFetch, type ApiResult } from "@/lib/auth/api";
 
 /**
@@ -53,7 +53,9 @@ export function isDeployment(value: unknown): value is Deployment {
     isNullableString(value.url) &&
     isNullableString(value.notes) &&
     (value.createdBy === null ||
-      (isRecord(value.createdBy) && isString(value.createdBy.id) && isNullableString(value.createdBy.name)))
+      (isRecord(value.createdBy) && isString(value.createdBy.id) && isNullableString(value.createdBy.name))) &&
+    // Absent before team-and-integrations-v1.
+    (value.recordedBy === undefined || deploymentRecorderSchema.safeParse(value.recordedBy).success)
   );
 }
 

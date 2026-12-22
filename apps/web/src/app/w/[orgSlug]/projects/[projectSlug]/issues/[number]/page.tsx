@@ -523,6 +523,7 @@ function IssueDetailSection({
           assignees={members ? assigneeOptions(members) : null}
           environments={project.environments}
           environmentLocked={issue.attemptCount > 0}
+          projectHref={`/w/${organization.slug}/projects/${projectSlug}`}
           disabled={locked || editing}
           fieldErrors={session.editingText || session.editingPlan || session.closing ? null : session.fields}
           onSave={(changes) => {

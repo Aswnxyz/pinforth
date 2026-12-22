@@ -4,7 +4,10 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { AppHeader } from "@/components/app/app-header";
+import { MemberWorkRoles } from "@/components/members/member-work-roles";
 import { MembersList } from "@/components/members/members-list";
+import { QaPolicyCard } from "@/components/members/qa-policy-card";
+import { withWorkRoles } from "@/lib/organizations/work-roles-api";
 import { MemberRoleEditor } from "@/components/members/member-role-editor";
 import { MemberRemovalCard } from "@/components/members/member-removal-card";
 import {
@@ -73,7 +76,8 @@ export default function MembersPage() {
 
 function MembersView() {
   const params = useParams<{ orgSlug: string }>();
-  const { organizations } = useWorkspaces();
+  const router = useRouter();
+  const { organizations, refresh } = useWorkspaces();
 
   // The URL slug is never trusted: the workspace must be one the signed-in
   // user can actually reach, or the state is "unavailable".
@@ -129,6 +133,12 @@ function MembersView() {
               organizationId={organization.id}
             />
           )}
+
+          <QaPolicyCard
+            organization={organization}
+            onSaved={() => void refresh()}
+            onLogin={() => router.replace("/login")}
+          />
 
           <MemberListSection
             key={`members-${organization.id}`}
@@ -934,6 +944,27 @@ function MemberListSection({
         }
         canRemove={(member) => canRemoveMember(organization.role, member)}
         onRemove={interactionOpen ? undefined : handleStartRemoval}
+        workRoles={(member) => (
+          <MemberWorkRoles
+            orgId={organization.id}
+            member={member}
+            canEdit={organization.role === "OWNER" || organization.role === "ADMIN"}
+            onSaved={(workRoles) =>
+              setResult((current) =>
+                current && current.key === requestKey && current.state.kind === "ready"
+                  ? {
+                      key: requestKey,
+                      state: {
+                        kind: "ready",
+                        members: replaceMember(current.state.members, withWorkRoles(member, workRoles)),
+                      },
+                    }
+                  : current,
+              )
+            }
+            onLogin={() => router.replace("/login")}
+          />
+        )}
       />
 
       {activeRoleEdit && editingMember ? (
