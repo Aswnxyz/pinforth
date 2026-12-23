@@ -22,6 +22,9 @@ const rotationIntent = keyedReplaceApprovalLinkSchema.extend({ approverId: z.uui
 type RotationIntent = z.input<typeof rotationIntent>;
 const validRotationIntent = (value: unknown): value is RotationIntent => rotationIntent.safeParse(value).success;
 
+// An approver deciding after the page loaded also means the shown request is stale.
+const STALE_CODES = ["APPROVAL_NOT_OPEN", "APPROVER_ALREADY_DECIDED"];
+
 type Confirming = "withdraw" | "link" | null;
 const dangerButton =
   "inline-flex h-11 items-center justify-center rounded-md bg-danger px-4 text-sm font-semibold text-danger-foreground shadow-xs transition-colors hover:bg-danger/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger disabled:cursor-not-allowed disabled:opacity-60";
@@ -81,7 +84,7 @@ export function RequestActions({
   function fail(outcome: Exclude<ApprovalApiOutcome<unknown>, { status: "success" }>) {
     setConfirming(null);
     if (outcome.status === "unauthorized") return onLogin();
-    if (outcome.status === "not-found" || (outcome.status === "conflict" && outcome.code === "APPROVAL_NOT_OPEN")) {
+    if (outcome.status === "not-found" || (outcome.status === "conflict" && outcome.code !== null && STALE_CODES.includes(outcome.code))) {
       return onStale("This request changed since the page loaded. It was read again.");
     }
     if (outcome.status === "conflict" && outcome.code === "AUTH_ACTOR_MISMATCH") {
