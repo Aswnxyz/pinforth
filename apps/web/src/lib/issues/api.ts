@@ -79,7 +79,7 @@ export interface IssueGuest {
 export interface Issue extends IssueSummary {
   description: string | null;
   /** The environment's latest deployment when the widget report arrived (team-and-integrations-v1 §6). */
-  reportedOn?: ReportedOn;
+  reportedOn: ReportedOn;
   /** Filled by the feedback widget; null for dashboard issues. */
   pageUrl: string | null;
   /** Widget-captured page context (selector, viewport, browser); free-form JSON. */
@@ -340,7 +340,7 @@ export function isIssue(value: unknown): value is Issue {
     (value.acceptanceCriteria === undefined || isStringList(value.acceptanceCriteria)) &&
     (value.duplicateOfNumber === undefined || value.duplicateOfNumber === null || Number.isInteger(value.duplicateOfNumber)) &&
     (value.duplicates === undefined || isDuplicates(value.duplicates)) &&
-    (value.reportedOn === undefined || reportedOnSchema.safeParse(value.reportedOn).success)
+    reportedOnSchema.safeParse(value.reportedOn).success
   );
 }
 

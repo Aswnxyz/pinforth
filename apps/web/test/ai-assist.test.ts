@@ -138,7 +138,7 @@ describe("steps, criteria and duplicates on the issue", () => {
     const base = {
       id: "i", number: 7, title: "t", type: "BUG", priority: "LOW", status: "NEW", source: "WIDGET", reporter: null,
       assignee: null, environment: null, commentsCount: 0, closeReason: null, createdAt: "x", updatedAt: "x",
-      description: null, pageUrl: null, context: null, attemptCount: 0, pendingFix: null, verifiedOn: null,
+      description: null, pageUrl: null, context: null, reportedOn: null, attemptCount: 0, pendingFix: null, verifiedOn: null,
       closeNote: null, closedAt: null, closedBy: null,
     };
     expect(isIssue(base)).toBe(true);

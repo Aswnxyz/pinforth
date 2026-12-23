@@ -1,7 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { env } from "../../config/env.js";
-import { AppError } from "../../lib/errors.js";
 import { formatEmailDate, renderEmail, sendMailWithDeadline } from "../../lib/mailer.js";
 import { getPrismaDatabaseIdentity, prisma } from "../../lib/prisma.js";
 import { Prisma } from "../../generated/prisma/index.js";
@@ -98,34 +97,13 @@ export async function enqueueApprovalLinkEmails(tx, organizationId, approvalRequ
   });
 }
 
-// Call while holding the request lock. Locking approver rows also prevents a
-// SERIALIZABLE supersession from reading a fence older than an in-flight claim.
+// Call while holding the request lock. Cancel queued attempts for the
+// affected approvers in this transaction without waiting for delivery: a
+// claim (which also needs the request lock) either already committed as
+// SENDING -- and may finish sending a link the caller is about to
+// invalidate -- or will observe the invalidated link and skip. Attempt rows
+// stay, so reservation and dispatch quota accounting is unchanged.
 export async function invalidatePendingApprovalLinkEmails(tx, approvalRequestId, approverId) {
-  const scope = approverId ? Prisma.sql`AND id = ${approverId}::uuid` : Prisma.empty;
-  const approvers = await tx.$queryRaw`
-    SELECT id, ("emailDeliveryUntil" > clock_timestamp()) AS active
-    FROM "ApprovalApprover"
-    WHERE "approvalRequestId" = ${approvalRequestId}::uuid ${scope}
-    FOR UPDATE
-  `;
-  const busy = () => new AppError(409, "APPROVAL_LINK_DELIVERY_IN_PROGRESS", "An approval link is being emailed. Try again shortly.");
-  for (const approver of approvers) {
-    if (approver.active) throw busy();
-    // Never wait with the request row locked. The dispatcher may need that row to finish.
-    const [{ acquired }] = await tx.$queryRaw`
-      SELECT pg_try_advisory_xact_lock(hashtextextended(${deliveryLockKey(approver.id)}, 0)) AS acquired
-    `;
-    if (!acquired) throw busy();
-  }
-  if (approverId) {
-    const [pending] = await tx.$queryRaw`
-      SELECT id FROM "ApprovalLinkEmailAttempt"
-      WHERE "approvalRequestId" = ${approvalRequestId}::uuid AND "approverId" = ${approverId}::uuid
-        AND "deliveryState" = 'PENDING' AND "createdAt" > clock_timestamp() - interval '30 seconds'
-      LIMIT 1
-    `;
-    if (pending) throw busy();
-  }
   await tx.approvalLinkEmailAttempt.updateMany({
     where: { approvalRequestId, approverId, deliveryState: "PENDING" },
     data: { deliveryState: "SKIPPED", encryptedLink: null, encryptionKeyId: null, nextDeliveryAt: null },
@@ -424,10 +402,12 @@ export async function deliverApprovalLinks(approvalRequestId, issued) {
   const results = await Promise.allSettled(issued.map(async ({ deliveryId, linkEmail }) => {
     if (!deliveryId) return linkEmail ?? null;
     const state = await dispatchApprovalLinkEmail(deliveryId, approvalRequestId);
-    return state === "SENT" ? "SENT" : ["PENDING", "SENDING"].includes(state) ? null : "FAILED";
+    // FAILED only for a definitive terminal failure. Queued, in-flight,
+    // skipped and ambiguous (UNKNOWN) outcomes report no status.
+    return state === "SENT" || state === "FAILED" ? state : null;
   }));
   return issued.map(({ approverId, link }, index) => ({
-    approverId, link, linkEmail: results[index].status === "fulfilled" ? results[index].value : "FAILED",
+    approverId, link, linkEmail: results[index].status === "fulfilled" ? results[index].value : null,
   }));
 }
 

@@ -106,7 +106,7 @@ const issueSelectDetail = (organizationId, projectId) => ({
   acceptanceCriteria: true,
   projectId: true,
   pageUrl: true,
-  reportedOn: { select: { id: true, label: true, createdAt: true } },
+  reportedOn: { select: { id: true, environmentId: true, label: true, createdAt: true } },
   context: true,
   closeNote: true,
   closedAt: true,
@@ -259,6 +259,7 @@ const toIssueDetail = (issue) => {
     pageUrl: issue.pageUrl,
     reportedOn: issue.reportedOn ? {
       id: issue.reportedOn.id,
+      environmentId: issue.reportedOn.environmentId,
       label: issue.reportedOn.label,
       createdAt: iso(issue.reportedOn.createdAt),
     } : null,

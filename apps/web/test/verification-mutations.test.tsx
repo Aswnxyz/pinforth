@@ -115,7 +115,7 @@ beforeEach(() => {
     id: crypto.randomUUID(), number: 12, title: "Checkout fails", type: "BUG", priority: "HIGH",
     status: "NEW", source: "DASHBOARD", reporter: null, assignee: null, environment, commentsCount: 0,
     createdAt: deployment.createdAt, updatedAt: deployment.createdAt, description: null, pageUrl: null, context: null,
-    closeReason: null, closeNote: null, closedAt: null, closedBy: null, attemptCount: 0, pendingFix: null, verifiedOn: null,
+    closeReason: null, closeNote: null, closedAt: null, closedBy: null, reportedOn: null, attemptCount: 0, pendingFix: null, verifiedOn: null,
   };
   attempts = [];
   writes = [];

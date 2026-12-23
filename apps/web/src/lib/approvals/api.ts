@@ -363,7 +363,7 @@ export async function replaceApprovalLink(
     headers: actorHeader(expectedActorId),
     body: JSON.stringify(input),
   });
-  if (!res.ok && ([408, 429].includes(res.status) || res.code === "APPROVAL_LINK_DELIVERY_IN_PROGRESS")) {
+  if (!res.ok && [408, 429].includes(res.status)) {
     return { status: "unavailable", message: res.message } as const;
   }
   const outcome = withLinkEmail(mapOutcome(res, isLinkResponse));

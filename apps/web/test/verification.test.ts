@@ -62,7 +62,7 @@ const issue = (over = {}) => ({
   status: "READY_FOR_VERIFICATION", source: "DASHBOARD", reporter: null, assignee: null,
   environment: { id: "env-1", name: "Staging" }, commentsCount: 0, closeReason: null,
   createdAt: "2026-11-01T09:00:00.000Z", updatedAt: "2026-11-26T10:20:00.000Z",
-  description: null, pageUrl: null, context: null,
+  description: null, pageUrl: null, context: null, reportedOn: null,
   attemptCount: 1,
   pendingFix: { id: FIX_ID, issueId: "i-1", attemptNumber: 1, deployment: deployment(), submittedBy: sachin, note: null, createdAt: "2026-11-26T10:20:00.000Z" },
   verifiedOn: null, closeNote: null, closedAt: null, closedBy: null,

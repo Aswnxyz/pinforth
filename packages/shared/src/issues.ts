@@ -219,7 +219,7 @@ export interface IssueSummary {
 }
 
 export interface IssueDetail extends IssueSummary {
-  reportedOn?: ReportedOn;
+  reportedOn: ReportedOn;
   attachments?: Attachment[];
   description: string | null;
   reproSteps: string[];

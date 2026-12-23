@@ -34,7 +34,7 @@ async function agePending(id) {
   `;
 }
 
-it("holds a per-approver delivery lock until SMTP completes, while a same-key replay returns immediately", async () => {
+it("replaces and withdraws without waiting for in-flight delivery, while a same-key replay returns immediately", async () => {
   const site = await approvalSite();
   const { body: { data: { request } } } = await site.owner.mutate("post", site.approvals, site.createInput()).expect(201);
   const approverId = request.approvers[0].id;
@@ -52,8 +52,6 @@ it("holds a per-approver delivery lock until SMTP completes, while a same-key re
     if (tokensAtSend.length === 1) {
       entered();
       await transportPaused;
-      const current = await prisma.approvalApprover.findUniqueOrThrow({ where: { id: approverId } });
-      expect(current.tokenHash).toBe(tokenHash);
     }
   });
 
@@ -63,27 +61,30 @@ it("holds a per-approver delivery lock until SMTP completes, while a same-key re
   await transportEntered;
   let second;
   try {
-    await expect(changeOpenApproval(site.project, site.owner.id, request.id, "link", {
-      approverId, ...secondInput,
-    })).rejects.toMatchObject({ code: "APPROVAL_LINK_DELIVERY_IN_PROGRESS" });
+    // No waiting for the paused SMTP send: the replacement commits at once,
+    // its queued email is cancelled by the withdrawal below, and the
+    // in-flight send is allowed to finish for a now-invalid link.
     second = site.owner.mutate("post", scopedPath, secondInput).expect(200).then((response) => response.body.data);
+    const issuedSecond = await second;
+    expect(issuedSecond.linkEmail).toBeNull();
     const replay = await site.owner.mutate("post", scopedPath, firstInput).expect(200);
     expect(replay.body.data).toMatchObject({ replayed: true, link: null, linkEmail: null });
-    expect(await prisma.approvalLinkRotation.count()).toBe(1);
-    expect(await prisma.approvalLinkEmailAttempt.count()).toBe(1);
+    expect(await prisma.approvalLinkRotation.count()).toBe(2);
+    expect(await prisma.approvalLinkEmailAttempt.count()).toBe(2);
     expect(transport).toHaveBeenCalledTimes(1);
-    await site.owner.mutate("post", `${site.approvals}/${request.id}/withdraw`).expect(409);
+    await site.owner.mutate("post", `${site.approvals}/${request.id}/withdraw`).expect(200);
+    const attempts = await prisma.approvalLinkEmailAttempt.findMany({ orderBy: { createdAt: "asc" } });
+    expect(attempts.map(({ deliveryState }) => deliveryState)).toEqual(["SENDING", "SKIPPED"]);
   } finally {
     release();
   }
-  const [issuedFirst, issuedSecond] = await Promise.all([first, second]);
-  expect([issuedFirst.linkEmail, issuedSecond.linkEmail]).toEqual(["SENT", "SENT"]);
-  expect(tokensAtSend).toHaveLength(2);
+  const issuedFirst = await first;
+  expect(issuedFirst.linkEmail).toBe("SENT");
+  expect(tokensAtSend).toHaveLength(1);
   for (const { actual, expected } of tokensAtSend) expect(actual).toBe(expected);
-  expect(await prisma.approvalLinkRotation.count()).toBe(2);
-  expect(await prisma.approvalLinkEmailAttempt.count()).toBe(2);
+  expect(await prisma.approvalLinkEmailAttempt.findMany({ orderBy: { createdAt: "asc" } }))
+    .toMatchObject([{ deliveryState: "SENT" }, { deliveryState: "SKIPPED", encryptedLink: null }]);
   await publicApproval("get", tokenFrom(issuedFirst.link)).expect(401);
-  await publicApproval("get", tokenFrom(issuedSecond.link)).expect(200);
 }, 12_000);
 
 it("recovers an encrypted rotation committed before interruption without reserving again", async () => {
@@ -171,14 +172,14 @@ it.each([["SENT", undefined], ["FAILED", 550]])("reconciles a recovered UNKNOWN 
 });
 
 it.each([
-  [550, "FAILED"],
-  [undefined, "UNKNOWN"],
-])("keeps one reservation and records SMTP response %s as %s", async (responseCode, state) => {
+  [550, "FAILED", "FAILED"],
+  [undefined, "UNKNOWN", null],
+])("keeps one reservation and records SMTP response %s as %s", async (responseCode, state, linkEmail) => {
   const site = await approvalSite();
   vi.spyOn(mailer, "sendMailWithDeadline").mockRejectedValue(Object.assign(new Error("Transport failure"), { responseCode }));
   const body = site.createInput({ emailLink: true });
   const response = await site.owner.mutate("post", site.approvals, body).expect(201);
-  expect(response.body.data.linkEmail).toBe("FAILED");
+  expect(response.body.data.linkEmail).toBe(linkEmail);
   await site.owner.mutate("post", site.approvals, body).expect(200);
   expect(await sweepApprovalLinkEmails()).toBe(0);
   expect(mailer.sendMailWithDeadline).toHaveBeenCalledTimes(1);

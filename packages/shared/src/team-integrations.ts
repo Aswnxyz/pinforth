@@ -93,5 +93,5 @@ export type WorkspaceOverview = z.infer<typeof workspaceOverviewSchema>;
 
 // Reported-on deployment -----------------------------------------------------------
 
-export const reportedOnSchema = z.strictObject({ id: z.uuid(), label: z.string(), createdAt: z.iso.datetime() }).nullable();
+export const reportedOnSchema = z.strictObject({ id: z.uuid(), environmentId: z.uuid(), label: z.string(), createdAt: z.iso.datetime() }).nullable();
 export type ReportedOn = z.infer<typeof reportedOnSchema>;

@@ -10,7 +10,7 @@ import { widgetGuest, widgetRound } from "./widget-report-fixtures.js";
 
 const data = (res) => res.body.data;
 const issuePath = (site, number) => `${site.path}/issues/${number}`;
-const reportedOn = ({ id, label, createdAt }) => ({ id, label, createdAt: createdAt.toISOString() });
+const reportedOn = ({ id, environmentId, label, createdAt }) => ({ id, environmentId, label, createdAt: createdAt.toISOString() });
 
 function storeDeployment(environment, label, createdAt, id) {
   return prisma.deployment.create({ data: { environmentId: environment.id, label, createdAt, id } });

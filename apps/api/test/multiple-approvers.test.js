@@ -138,12 +138,31 @@ it("limits each approver independently across create and link replacements", asy
   ).expect(200);
   const [first, second] = request.approvers;
   const rotations = await Promise.all(Array.from({ length: 3 }, () => rotate(first.id)));
-  expect(rotations.map(({ body }) => body.data.linkEmail).sort()).toEqual(["RATE_LIMITED", "SENT", "SENT"]);
+  const rotationData = rotations.map(({ body }) => body.data);
+  const emails = rotationData.map(({ linkEmail }) => linkEmail);
+  // Reservation quota is atomic under concurrency: exactly one rotation is
+  // rate-limited and only two attempts are reserved beyond creation. A
+  // reserved rotation superseded by a later concurrent one may have its
+  // queued email cancelled, reporting null instead of SENT.
+  expect(emails.filter((email) => email === "RATE_LIMITED")).toHaveLength(1);
+  expect(emails.every((email) => email === "RATE_LIMITED" || email === "SENT" || email === null)).toBe(true);
+  expect(await prisma.approvalLinkEmailAttempt.count({
+    where: { approvalRequestId: request.id, approverId: first.id },
+  })).toBe(3);
+  const validity = await Promise.all(rotationData.map(({ link }) => publicApproval("get", tokenFromLink(link))));
+  expect(validity.map(({ status }) => status).sort()).toEqual([200, 401, 401]);
+  const sentCount = emails.filter((email) => email === "SENT").length;
   const result = (await rotate(second.id)).body.data;
   expect(result.linkEmail).toBe("SENT");
-  expect(testOutbox).toHaveLength(5);
+  expect(await prisma.approvalLinkEmailAttempt.count({
+    where: { approvalRequestId: request.id, approverId: second.id },
+  })).toBe(2);
+  expect(testOutbox).toHaveLength(3 + sentCount);
+  expect(testOutbox.filter(({ to }) => to === first.email)).toHaveLength(1 + sentCount);
   expect(testOutbox.at(-1).to).toBe(second.email);
   expect(testOutbox.at(-1).text).toContain(result.link);
+  await publicApproval("get", tokenFromLink(links[1].link)).expect(401);
+  await publicApproval("get", tokenFromLink(result.link)).expect(200);
 });
 
 it.each(["legacy", "per-approver"])("replays a keyed replacement through the %s route without another rotation or email", async (route) => {
@@ -232,6 +251,17 @@ it("keeps the request open until all approve, exposes only the current receipt a
   await waitForPendingMail();
   expect(testOutbox.filter(({ text }) => text.includes("All approvers approved v1."))).toHaveLength(1);
   expect(testOutbox.filter(({ text }) => text.includes("awaiting other approvers"))).toHaveLength(1);
+});
+
+it("rejects link replacement for an approver who already decided while the request stays open", async () => {
+  const site = await approvalSite();
+  const { request, tokens: [ana, ben] } = await createMulti(site);
+  await publicApproval("post", ana, decision(0)).expect(201);
+  const decided = await site.owner.mutate("post", `${site.approvals}/${request.id}/approvers/${request.approvers[0].id}/link`).expect(409);
+  expect(decided.body.code).toBe("APPROVER_ALREADY_DECIDED");
+  const rotated = (await site.owner.mutate("post", `${site.approvals}/${request.id}/approvers/${request.approvers[1].id}/link`).expect(200)).body.data;
+  await publicApproval("get", ben).expect(401);
+  await publicApproval("get", tokenFromLink(rotated.link)).expect(200);
 });
 
 it("closes on the first change request and preserves only the viewer's own receipt", async () => {

@@ -8,7 +8,6 @@ import {
   onBehalfDecisionSchema,
   readinessQuerySchema,
 } from "@pinforth/shared";
-import { setTimeout as delay } from "node:timers/promises";
 import { Router } from "express";
 import { z } from "zod";
 import { env } from "../../config/env.js";
@@ -102,19 +101,6 @@ teamApprovalRoutes.post("/:id/withdraw", canManage, async (req, res) => {
   res.json({ success: true, data });
 });
 
-async function replaceAfterDelivery(project, actorId, id, options) {
-  const deadline = performance.now() + 12_000;
-  for (;;) {
-    try {
-      return await changeOpenApproval(project, actorId, id, "link", options);
-    } catch (error) {
-      if (error.code !== "APPROVAL_LINK_DELIVERY_IN_PROGRESS" || performance.now() >= deadline) throw error;
-      // Wait outside the database transaction. An interrupted send can outlive this HTTP wait.
-      await delay(100);
-    }
-  }
-}
-
 async function replaceLink(req, res) {
   const id = parseRequestId(req);
   const schema = env.APPROVAL_REPLACEMENT_REQUIRE_MUTATION_KEY ? keyedReplaceApprovalLinkSchema : replaceApprovalLinkSchema;
@@ -122,8 +108,10 @@ async function replaceLink(req, res) {
   const project = getProject(req);
   const parsed = idSchema.optional().safeParse(req.params.approverId);
   if (!parsed.success) throw notFound("Approver not found");
-  const { request, replayed, link, issued } = await replaceAfterDelivery(
-    project, getAuth(req).userId, id, { approverId: parsed.data?.toLowerCase(), clientMutationId, emailLink },
+  // Withdrawal/replacement never waits for email delivery: queued attempts
+  // for the old link are cancelled in the replacement transaction.
+  const { request, replayed, link, issued } = await changeOpenApproval(
+    project, getAuth(req).userId, id, "link", { approverId: parsed.data?.toLowerCase(), clientMutationId, emailLink },
   );
   const [delivery] = await deliverApprovalLinks(id, issued ? [issued] : []);
   res.json({ success: true, data: { request, replayed, link, linkEmail: delivery?.linkEmail ?? null } });
