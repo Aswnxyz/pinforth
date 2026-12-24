@@ -151,7 +151,7 @@ describe("provider-wide Groq budget", () => {
       }));
     }
     const firstResult = await first;
-    expect(firstResult.suggestion).toMatchObject({ provider: "groq", model: "openai/gpt-oss-120b", status: "READY" });
+    expect(firstResult.suggestion).toMatchObject({ provider: "groq", model: "openai/gpt-oss-20b", status: "READY" });
     const row = await prisma.aiSuggestion.findUniqueOrThrow({ where: { id: firstResult.suggestion.id } });
     expect(row).toMatchObject({ provider: "groq", inputTokens: 30, outputTokens: 10, cacheReadTokens: 5, cacheWriteTokens: null });
     await expect(one(args)).resolves.toMatchObject({ created: false, suggestion: firstResult.suggestion });
@@ -207,6 +207,65 @@ describe("provider-wide Groq budget", () => {
     await expect(second(other.args)).resolves.toMatchObject({ created: true });
     await expect(run(args)).resolves.toMatchObject({ created: false, suggestion: { errorCode: "RATE_LIMITED" } });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns TOO_LARGE with no reservation for a single request over the TPM budget", async () => {
+    const { args } = await setup();
+    const provider = { ...model(), provider: "groq", estimateTokens: () => 9000 };
+    await expect(createAiSuggestionRunner({ client: provider })(args)).rejects.toMatchObject({
+      status: 503, code: "AI_UNAVAILABLE", details: { reason: "TOO_LARGE" },
+    });
+    expect(provider.generate).not.toHaveBeenCalled();
+    expect(await prisma.aiSuggestion.count()).toBe(0);
+    expect(await prisma.aiProviderUsage.count()).toBe(0);
+  });
+
+  it("returns RATE_LIMITED for a busy Groq budget that fits alone", async () => {
+    const { args } = await setup();
+    const provider = groqMock();
+    const run = createAiSuggestionRunner({ client: provider, providerLimits: { ...providerLimits, tpm: 550 } });
+    await run(args);
+    await expect(run({ ...args, clientMutationId: "busy" })).rejects.toMatchObject({
+      status: 503, code: "AI_UNAVAILABLE", details: { reason: "RATE_LIMITED" },
+    });
+    expect(provider.generate).toHaveBeenCalledTimes(1);
+    expect(await prisma.aiProviderUsage.count()).toBe(1);
+  });
+
+  it("fits 15 ordinary duplicate candidates in the default budget and trims until a request fits", async () => {
+    const { site, args } = await setup();
+    const candidates = [];
+    for (let number = 2; number <= 16; number++) {
+      candidates.push((await site.issue(number, {
+        title: "Checkout button covered", description: "The cart bar covers the checkout button on narrow screens.",
+      })).id);
+    }
+    const fetch = vi.fn(async () => Response.json({
+      model: "openai/gpt-oss-120b",
+      choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ matches: [] }) } }],
+      usage: { prompt_tokens: 90, completion_tokens: 20 },
+    }));
+    const adapter = createGroqAiClient({ apiKey: "mock", fetch });
+    const fitted = await createAiSuggestionRunner({ client: adapter })({
+      ...args, kind: "DUPLICATES", clientMutationId: "fifteen", candidateIssueIds: candidates,
+    });
+    expect(fitted.created).toBe(true);
+    const stored = await prisma.aiSuggestion.findUniqueOrThrow({ where: { id: fitted.suggestion.id } });
+    expect(stored.input.candidates).toHaveLength(15);
+
+    const trimming = {
+      ...model(async () => modelReply({ model: "openai/gpt-oss-120b", output: { matches: [] } })),
+      provider: "groq",
+      estimateTokens: vi.fn((kind, input) => (input.candidates.length > 10 ? 9000 : input.candidates.length > 5 ? 8500 : 500)),
+    };
+    const trimmed = await createAiSuggestionRunner({ client: trimming })({
+      ...args, kind: "DUPLICATES", clientMutationId: "trimmed", candidateIssueIds: candidates,
+    });
+    expect(trimmed.created).toBe(true);
+    const generateInput = trimming.generate.mock.calls[0][0].input;
+    expect(generateInput.candidates).toHaveLength(5);
+    expect((await prisma.aiSuggestion.findUniqueOrThrow({ where: { id: trimmed.suggestion.id } })).input.candidates)
+      .toHaveLength(5);
   });
 });
 
@@ -317,15 +376,31 @@ describe("AI execution", () => {
     expect(result.created).toBe(true);
     const { suggestion } = aiSuggestionResponseSchema.parse({ suggestion: result.suggestion });
     expect(suggestion).toMatchObject({
-      status: "READY", output: writeUp, model: "claude-opus-5-5", requestedBy: { id: args.actorId },
+      status: "READY", output: writeUp, model: "claude-opus-4-8", requestedBy: { id: args.actorId },
     });
     expect(await run(args)).toEqual({ created: false, suggestion });
     expect(provider.generate).toHaveBeenCalledTimes(1);
     expect(await prisma.aiSuggestion.findFirst()).toMatchObject({
-      status: "READY", model: "claude-opus-5-5", output: writeUp,
+      status: "READY", model: "claude-opus-4-8", output: writeUp,
       inputTokens: 41, outputTokens: 19, cacheReadTokens: 5, cacheWriteTokens: 3, completedAt: expect.any(Date),
     });
     expect(await prisma.issue.findUnique({ where: { id: issue.id } })).toEqual(issue);
+  });
+
+  it("replays a finished suggestion after the workspace switch is off or credentials are gone", async () => {
+    const { site, args } = await setup();
+    const provider = model();
+    const run = createAiSuggestionRunner({ client: provider });
+    const result = await run(args);
+    expect(result.created).toBe(true);
+    await prisma.organization.update({ where: { id: site.org.id }, data: { aiEnabled: false } });
+    await expect(run(args)).resolves.toEqual({ created: false, suggestion: result.suggestion });
+    await prisma.organization.update({ where: { id: site.org.id }, data: { aiEnabled: true } });
+    const uncredentialled = { ...model(), isAvailable: vi.fn(async () => false) };
+    await expect(createAiSuggestionRunner({ client: uncredentialled })(args))
+      .resolves.toEqual({ created: false, suggestion: result.suggestion });
+    expect(provider.generate).toHaveBeenCalledTimes(1);
+    expect(uncredentialled.generate).not.toHaveBeenCalled();
   });
 
   it("serializes duplicate requests and rejects reuse across issues or kinds within the workspace", async () => {
@@ -428,7 +503,7 @@ describe("AI execution", () => {
     const row = await prisma.aiSuggestion.findFirstOrThrow();
     expect(row).toMatchObject({ status: "FAILED", errorCode: reason, output: null, completedAt: expect.any(Date) });
     if (reason === "REFUSED" || reason === "INVALID_OUTPUT") {
-      expect(row).toMatchObject({ model: "claude-opus-5-5", inputTokens: 41, outputTokens: 19 });
+      expect(row).toMatchObject({ model: "claude-opus-4-8", inputTokens: 41, outputTokens: 19 });
     }
     expect(await run(args)).toMatchObject({ created: false, suggestion: { id: row.id, status: "FAILED" } });
     expect(provider.generate).toHaveBeenCalledTimes(1);

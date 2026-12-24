@@ -34,6 +34,7 @@ export async function reserveProviderBudget(tx, { provider, tokens, limits, cloc
     FROM "AiProviderUsage"
     WHERE provider = ${provider}::"AiProvider" AND ("requestedAt" > ${day} OR "tokensAt" > ${day})
   `;
+  if (tokens > limits.tpm) throw aiUnavailable("TOO_LARGE");
   if (usage.rpm >= limits.rpm || usage.rpd >= limits.rpd ||
       usage.tpm + tokens > limits.tpm || usage.tpd + tokens > limits.tpd) {
     throw aiUnavailable("RATE_LIMITED");

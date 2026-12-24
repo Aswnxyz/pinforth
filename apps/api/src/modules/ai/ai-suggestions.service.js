@@ -205,8 +205,6 @@ export function createAiSuggestionRunner({
       const settings = await tx.organization.findUniqueOrThrow({
         where: { id: organizationId }, select: { aiEnabled: true, aiMonthlyLimit: true },
       });
-      if (!settings.aiEnabled) throw new AppError(403, "AI_DISABLED", "AI is turned off for this workspace");
-      if (unavailableReason) throw aiUnavailable(unavailableReason);
 
       const now = await clock(tx);
       const key = { organizationId_requestedById_clientMutationId: {
@@ -221,6 +219,9 @@ export function createAiSuggestionRunner({
         if (stale.status === "RUNNING") throw notReady();
         return { created: false, suggestion: toSuggestion(stale) };
       }
+
+      if (!settings.aiEnabled) throw new AppError(403, "AI_DISABLED", "AI is turned off for this workspace");
+      if (unavailableReason) throw aiUnavailable(unavailableReason);
 
       const candidates = kind === "DUPLICATES"
         ? await candidateIssues(tx, scope, issueId, candidateIssueIds ?? await findDuplicateCandidateIds(tx, projectId, issue))
@@ -241,6 +242,13 @@ export function createAiSuggestionRunner({
       let prepared;
       try {
         prepared = prepareAiRequest(issue, candidates);
+        if (kind === "DUPLICATES" && client.provider === "groq" && typeof client.estimateTokens === "function") {
+          while (client.estimateTokens(kind, prepared.input) > providerLimits.tpm &&
+                 prepared.input.candidates.length > 5) {
+            const size = prepared.input.candidates.length > 10 ? 10 : 5;
+            prepared = prepareAiRequest(issue, candidates.slice(0, size));
+          }
+        }
       } catch {
         throw aiUnavailable("INVALID_INPUT");
       }

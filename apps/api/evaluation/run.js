@@ -252,6 +252,15 @@ function liveClient(configuration, secret, observe, { rawInspection = false } = 
   };
 }
 
+export function evaluationGroqApiKey(evalKey, groqKey) {
+  const key = typeof evalKey === "string" ? evalKey.trim() : "";
+  const production = typeof groqKey === "string" ? groqKey.trim() : groqKey;
+  if (!key || key === production) {
+    throw new Error("Live evaluation requires a separate GROQ_EVAL_API_KEY distinct from GROQ_API_KEY");
+  }
+  return key;
+}
+
 const workingDirectory = new URL("../../../.tmp/phase-8-ai/", import.meta.url);
 const journal = new URL("attempts.jsonl", workingDirectory);
 const followUpJournal = new URL("follow-up.jsonl", workingDirectory);
@@ -515,7 +524,8 @@ async function main() {
       !captureKey || captureKey === env.GROQ_API_KEY || captureKey === env.ANTHROPIC_API_KEY)) {
     throw new Error("Live safety diagnostic capture requires isolated synthetic cases and a separate evaluation credential");
   }
-  const secret = rawCapture ? captureKey : gemini ? process.env.GEMINI_API_KEY?.trim() : env.GROQ_API_KEY;
+  const secret = rawCapture ? captureKey : gemini ? process.env.GEMINI_API_KEY?.trim()
+    : evaluationGroqApiKey(process.env.GROQ_EVAL_API_KEY, env.GROQ_API_KEY);
   if (!values["confirm-free-tier"] || !secret) throw new Error("Free tier confirmation and the selected provider key are required");
   if (diagnostic && !values["confirm-model-access"]) {
     throw new Error("Live safety diagnostic requires confirmed GPT-OSS 120B access");

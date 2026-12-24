@@ -86,6 +86,18 @@ it("keeps stored suggestions readable while the release gate blocks generation r
   expect(aiClient.generate).toHaveBeenCalledTimes(1);
 });
 
+it("replays a finished suggestion with 200 after the workspace switch is turned off", async () => {
+  const t = await setup();
+  const created = suggestion(await generate(t).expect(201));
+  await prisma.organization.update({ where: { id: t.site.org.id }, data: { aiEnabled: false } });
+  expect(suggestion(await generate(t).expect(200))).toEqual(created);
+  aiClient.isAvailable.mockReturnValue(false);
+  await prisma.organization.update({ where: { id: t.site.org.id }, data: { aiEnabled: true } });
+  expect(suggestion(await generate(t).expect(200))).toEqual(created);
+  expect(aiClient.generate).toHaveBeenCalledTimes(1);
+  expect(await prisma.aiSuggestion.count()).toBe(1);
+});
+
 it("returns a conflict while a matching request is running and rejects reuse for a different issue", async () => {
   const t = await setup();
   const started = Promise.withResolvers();
@@ -175,9 +187,9 @@ it("suppresses invented authentication instructions without removing ordinary re
     },
   });
   const created = suggestion(await generate(t).expect(201));
-  expect(created).toMatchObject({ model: aiClient.model, output: { ...output, reproSteps: ["Open checkout."] } });
+  expect(created).toMatchObject({ model: "untrusted-model-marker", output: { ...output, reproSteps: ["Open checkout."] } });
   expect(await load(created.id)).toMatchObject({
-    model: aiClient.model, safetyPolicyVersion: AI_SAFETY_POLICY_VERSION, output: created.output,
+    model: "untrusted-model-marker", safetyPolicyVersion: AI_SAFETY_POLICY_VERSION, output: created.output,
   });
 });
 
