@@ -142,4 +142,4 @@ Reverse proxies must forward `Authorization` to `/mcp`, preserve HTTP statuses, 
 
 ## 10. Follow-up fixes
 
-Planned, from the review of PR #55: **BE-F1** (reject JSON-RPC batches, which currently bypass the rate limits) and **BE-F2** (redact emails and tokens in URL paths). Details, tests and order are in [ai-assist-v1 §13](ai-assist-v1.md#13-follow-up-fixes). Don't create agent tokens in production until BE-F1 ships.
+Moved to the [pre-launch cleanup](pre-launch-cleanup-v1.md): BE-1 (reject JSON-RPC batches, which bypass the rate limits) and BE-2 (redact credentials and emails in text and URL paths). Don't create agent tokens in production until both ship.
