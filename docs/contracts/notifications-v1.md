@@ -138,7 +138,7 @@ The email reads "{Organization} asks you to review {Project}, version {deploymen
 
 ### 7.3 On-behalf notice to the approver
 
-When a manager records a decision on an approver’s behalf, the approver receives a separate notice identifying the decision, recorder and method. The email contains no approval link. These notices have their own quota of three attempts per request per approver and twenty attempts per organization per rolling hour. Failed attempts count. Retries return the existing notice outcome without reserving or sending again. The approval-link quota is independent. See [on-behalf decisions](release-signoff-v1.md#5-decision-recorded-on-the-clients-behalf).
+When a manager records a decision on an approver’s behalf, the approver receives a separate notice identifying the decision, recorder and method. The email contains no approval link. These notices are sent once per decision, with their own quota of twenty attempts per organization per rolling hour. Failed attempts count. Retries return the existing notice outcome without reserving or sending again. The approval-link quota is independent. See [on-behalf decisions](release-signoff-v1.md#5-decision-recorded-on-the-clients-behalf).
 
 ## 8. Errors
 
