@@ -233,7 +233,9 @@ export function createAiSuggestionRunner({
         });
       }
       const recentCalls = await tx.aiSuggestion.count({ where: {
-        organizationId, projectId, requestedById: actorId,
+        organizationId, requestedById: actorId,
+        // Deleted projects must not restore a member's allowance elsewhere.
+        OR: [{ projectId }, { projectId: null }],
         createdAt: { gt: new Date(now.getTime() - MEMBER_WINDOW_MS), lte: now },
       } });
       if (recentCalls >= MEMBER_LIMIT) throw tooManyRequests("This project reached your 15-minute AI limit");
