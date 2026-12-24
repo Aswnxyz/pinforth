@@ -35,7 +35,7 @@ export type AiOutcome<Data> =
   /** AI_LIMIT_REACHED (monthly, with `resetsAt`) or the per-member rate limit. */
   | { status: "limited"; message: string; resetsAt: string | null }
   /**
-   * AI_UNAVAILABLE with its `reason`: RELEASE_DISABLED, NO_CREDENTIALS, RATE_LIMITED,
+   * AI_UNAVAILABLE with its `reason`: RELEASE_DISABLED, NO_CREDENTIALS, RATE_LIMITED, TOO_LARGE, INVALID_INPUT,
    * or why generation failed. Network failures have reason null.
    */
   | { status: "unavailable"; message: string; reason: string | null; retryAt: string | null }
@@ -164,7 +164,11 @@ export function describeAiFailure(outcome: Exclude<AiOutcome<unknown>, { status:
         case "RATE_LIMITED":
           return outcome.retryAt
             ? `The AI service is busy. Try again after ${new Date(outcome.retryAt).toLocaleTimeString()}.`
-            : "This request is too large for the AI service’s current limits.";
+            : "The AI service is busy. Try again in a few minutes.";
+        case "TOO_LARGE":
+          return "This issue has too much text for the AI service right now.";
+        case "INVALID_INPUT":
+          return "This issue contains something that looks like a password or key, so it can’t be sent to the AI. Remove it, then ask again.";
         case null:
           return outcome.message;
         default:

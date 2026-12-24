@@ -2,12 +2,15 @@
 
 import { SelectField } from "@/components/ui/select-field";
 import {
+  HIGH_ISSUE_PRIORITIES,
   ISSUE_PRIORITIES,
   ISSUE_STATUSES,
   ISSUE_TYPES,
+  OPEN_ISSUE_STATUSES,
   type IssueCounts,
   type IssueFilters as Filters,
   type IssuePriority,
+  type IssueStatus,
   type IssueType,
 } from "@/lib/issues/api";
 import type { AssigneeOption } from "@/lib/issues/issue-loading";
@@ -18,6 +21,12 @@ import {
 } from "@/lib/issues/labels";
 
 const ANY = "";
+
+const sameList = (a: readonly string[] | null, b: readonly string[] | null) =>
+  a === null || b === null ? a === b : a.length === b.length && a.every((value, index) => value === b[index]);
+
+const joinLabels = <T extends string>(values: readonly T[], labels: Record<T, string>) =>
+  values.map((value) => labels[value]).join(" or ");
 
 /**
  * Status tabs plus priority, type and assignee filters.
@@ -37,21 +46,37 @@ export function IssueFilters({
   assignees: readonly AssigneeOption[] | null;
   onChange: (filters: Filters) => void;
 }) {
+  const statusTab = (value: IssueStatus[], label: string) => ({
+    value,
+    label,
+    count: counts ? value.reduce((sum, status) => sum + counts[status], 0) : null,
+  });
   const tabs = [
     { value: null, label: "All", count: counts ? counts.all : null },
-    ...ISSUE_STATUSES.map((status) => ({
-      value: status,
-      label: ISSUE_STATUS_LABELS[status],
-      count: counts ? counts[status] : null,
-    })),
+    statusTab([...OPEN_ISSUE_STATUSES], "Open"),
+    ...ISSUE_STATUSES.map((status) => statusTab([status], ISSUE_STATUS_LABELS[status])),
   ];
+  // A link can carry a combination with no tab of its own; show it so it can be cleared.
+  if (filters.status && !tabs.some((tab) => sameList(tab.value, filters.status))) {
+    tabs.push(statusTab(filters.status, joinLabels(filters.status, ISSUE_STATUS_LABELS)));
+  }
+
+  const priorityOptions: { value: string; label: string }[] = [
+    { value: ANY, label: "Any priority" },
+    { value: HIGH_ISSUE_PRIORITIES.join(","), label: joinLabels(HIGH_ISSUE_PRIORITIES, ISSUE_PRIORITY_LABELS) },
+    ...ISSUE_PRIORITIES.map((value) => ({ value, label: ISSUE_PRIORITY_LABELS[value] })),
+  ];
+  const priorityValue = filters.priority?.join(",") ?? ANY;
+  if (filters.priority && !priorityOptions.some((option) => option.value === priorityValue)) {
+    priorityOptions.push({ value: priorityValue, label: joinLabels(filters.priority, ISSUE_PRIORITY_LABELS) });
+  }
 
   return (
     <div className="space-y-4">
       {/* Wraps instead of scrolling sideways on narrow screens. */}
       <div className="flex flex-wrap gap-2" aria-label="Filter by status" role="group">
         {tabs.map((tab) => {
-          const active = filters.status === tab.value;
+          const active = sameList(filters.status, tab.value);
 
           return (
             <button
@@ -82,17 +107,11 @@ export function IssueFilters({
         <SelectField
           label="Priority"
           name="priority"
-          value={filters.priority ?? ANY}
+          value={priorityValue}
           onChange={(value) =>
-            onChange({ ...filters, priority: (value || null) as IssuePriority | null })
+            onChange({ ...filters, priority: value ? (value.split(",") as IssuePriority[]) : null })
           }
-          options={[
-            { value: ANY, label: "Any priority" },
-            ...ISSUE_PRIORITIES.map((value) => ({
-              value,
-              label: ISSUE_PRIORITY_LABELS[value],
-            })),
-          ]}
+          options={priorityOptions}
         />
 
         <SelectField

@@ -166,7 +166,7 @@ export function describeActivity(entry: ActivityEntry): string {
 export const canEditComment = (comment: IssueComment, userId: string | null) =>
   !comment.deletedAt && !comment.guest && userId !== null && comment.author?.id === userId;
 
-/** Authors delete their own; owners and admins can delete any member comment. Client replies can't be deleted. */
+/** Authors delete their own; owners and admins can delete any comment, client replies included. */
 export const canDeleteComment = (comment: IssueComment, userId: string | null, isManager: boolean) =>
   !comment.deletedAt && (isManager || (!comment.guest && userId !== null && comment.author?.id === userId));
 

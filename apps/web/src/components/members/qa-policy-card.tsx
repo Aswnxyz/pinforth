@@ -5,7 +5,7 @@ import { useAuth } from "@/lib/auth/context";
 import type { OrganizationSummary } from "@/lib/organizations/api";
 import { updateQaRequiredForTests } from "@/lib/organizations/work-roles-api";
 
-/** "Only QA can record test results" (team-and-integrations-v1 §3). Hidden when the API doesn't send it. */
+/** "Only QA can record test results" (team-and-integrations-v1 §2). Hidden when the API doesn't send it. */
 export function QaPolicyCard({
   organization,
   onSaved,

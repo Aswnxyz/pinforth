@@ -218,16 +218,31 @@ describe("deployment recorder", () => {
 describe("workspace overview", () => {
   it("links each number to the matching list or the Release page", () => {
     expect(overviewHref("acme", "site", "waitingForTest")).toBe("/w/acme/projects/site/issues?status=READY_FOR_VERIFICATION");
-    expect(overviewHref("acme", "site", "assignedToMe")).toBe("/w/acme/projects/site/issues?assignee=me");
+    expect(overviewHref("acme", "site", "assignedToMe"))
+      .toBe("/w/acme/projects/site/issues?assignee=me&status=NEW,IN_PROGRESS,READY_FOR_VERIFICATION");
     expect(overviewHref("acme", "site", "awaitingApproval")).toBe("/w/acme/projects/site/release");
-    expect(overviewHref("acme", "site", "open")).toBe("/w/acme/projects/site/issues");
+    expect(overviewHref("acme", "site", "open")).toBe("/w/acme/projects/site/issues?status=NEW,IN_PROGRESS,READY_FOR_VERIFICATION");
+    expect(overviewHref("acme", "site", "highPriorityOpen"))
+      .toBe("/w/acme/projects/site/issues?status=NEW,IN_PROGRESS,READY_FOR_VERIFICATION&priority=HIGH,CRITICAL");
   });
 
   it("starts the issue list from link filters and ignores unknown values", () => {
     expect(filtersFromSearch(new URLSearchParams("status=READY_FOR_VERIFICATION&assignee=me")))
-      .toEqual({ status: "READY_FOR_VERIFICATION", priority: null, type: null, assignee: "me" });
+      .toEqual({ status: ["READY_FOR_VERIFICATION"], priority: null, type: null, assignee: "me" });
     expect(filtersFromSearch(new URLSearchParams("status=DONE&priority=urgent&assignee=../x")))
       .toEqual({ status: null, priority: null, type: null, assignee: null });
+  });
+
+  it("reads the overview's status and priority lists in list order, and drops a bad list whole", () => {
+    const href = overviewHref("acme", "site", "highPriorityOpen");
+    expect(filtersFromSearch(new URL(href, "https://pinforth.test").searchParams)).toEqual({
+      status: ["NEW", "IN_PROGRESS", "READY_FOR_VERIFICATION"], priority: ["HIGH", "CRITICAL"], type: null, assignee: null,
+    });
+    expect(filtersFromSearch(new URLSearchParams("status=CLOSED,NEW&priority=CRITICAL,HIGH")))
+      .toMatchObject({ status: ["NEW", "CLOSED"], priority: ["HIGH", "CRITICAL"] });
+    expect(filtersFromSearch(new URLSearchParams("status=NEW,DONE&priority=HIGH,HIGH")))
+      .toMatchObject({ status: null, priority: null });
+    expect(filtersFromSearch(new URLSearchParams("status=NEW,"))).toMatchObject({ status: null });
   });
 
   it("treats a malformed overview as unavailable", async () => {

@@ -74,7 +74,9 @@ describe("AI client", () => {
   it("explains the monthly limit, a stale suggestion and a busy provider", () => {
     expect(describeAiFailure({ status: "limited", message: "x", resetsAt: "2027-01-01T00:00:00.000Z" })).toContain("used its AI requests");
     expect(describeAiFailure({ status: "conflict", message: "x", code: "AI_SUGGESTION_STALE" })).toContain("changed since");
-    expect(describeAiFailure({ status: "unavailable", message: "x", reason: "RATE_LIMITED", retryAt: null })).toContain("too large");
+    expect(describeAiFailure({ status: "unavailable", message: "x", reason: "RATE_LIMITED", retryAt: null })).toContain("busy");
+    expect(describeAiFailure({ status: "unavailable", message: "x", reason: "TOO_LARGE", retryAt: null })).toContain("too much text");
+    expect(describeAiFailure({ status: "unavailable", message: "x", reason: "INVALID_INPUT", retryAt: null })).toContain("password or key");
     expect(describeAiFailure({ status: "unavailable", message: "x", reason: "TIMEOUT", retryAt: null })).toContain("ask again");
     expect(describeAiFailure({ status: "forbidden", message: "x", code: "AI_DISABLED" })).toContain("turned off");
   });
