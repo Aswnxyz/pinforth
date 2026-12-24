@@ -537,6 +537,7 @@ The `context` object captures technical inspection details without harvesting pr
 A client may provide `clientMutationId` (UUID or client-generated string) to guard against network retries or double-clicks:
 - **Database Enforced Uniqueness:** Uniqueness is enforced at the database level across `(guestLinkId, clientMutationId)`. Simultaneous concurrent submissions with the same mutation identifier create exactly one issue; the duplicate attempt is rolled back without consuming an additional sequential issue number.
 - **Identical Repeated Requests:** If an issue with that `clientMutationId` already exists for this guest link and the submission data (`title`, `description`, `type`, `priority`, `pageUrl`) matches, the endpoint returns `200 OK` with `isDuplicate: true` and the existing issue.
+- **Widget issue response on replay:** A replay returns the same shape as a first submission — `status: "NEW"`, `assignee: null`, and the original `updatedAt` (the issue's `createdAt`) — even if the team has since assigned the issue or changed its status. The guest never sees the team's current status or assignee from a replay.
 - **Conflicting Reused Mutation ID:** If the same `clientMutationId` is submitted with different issue data, the API rejects the request with `409 CONFLICT` ("Idempotency conflict: clientMutationId was previously used with different request parameters").
 
 #### Response `201 Created`

@@ -1105,6 +1105,40 @@ describe("Milestone 2A — Guest Review and Widget Feedback API", () => {
       expect(secondRes.body.data.issue.number).toBe(firstNumber);
     });
 
+    it("returns NEW, no assignee and the original updatedAt when a changed issue is replayed", async () => {
+      const { sessionToken, orgId, member } = await createActiveWidgetSession();
+      const payload = {
+        title: "Replay After Team Changes",
+        pageUrl: "https://staging.acme.com/checkout",
+        context: { viewport: { width: 1440, height: 900 } },
+        clientMutationId: "replay-after-change-uuid",
+      };
+      const submit = () => request(app)
+        .post("/api/v1/widget/issues")
+        .set("Authorization", `Bearer ${sessionToken}`)
+        .set("Origin", "https://staging.acme.com")
+        .send(payload);
+      const first = (await submit().expect(201)).body.data.issue;
+      expect(first).toMatchObject({ status: "NEW", assignee: null });
+
+      const membership = await prisma.organizationMember.findFirstOrThrow({
+        where: { organizationId: orgId, userId: member.userId },
+      });
+      await prisma.$executeRaw`
+        UPDATE "Issue" SET status = 'READY_FOR_VERIFICATION', "assigneeId" = ${membership.id}::uuid,
+          "updatedAt" = now() + interval '1 hour'
+        WHERE id = ${first.id}::uuid`;
+      const stored = await prisma.issue.findUniqueOrThrow({ where: { id: first.id } });
+      expect(stored.status).toBe("READY_FOR_VERIFICATION");
+      expect(stored.assigneeId).toBe(membership.id);
+
+      const replay = (await submit().expect(200)).body.data.issue;
+      expect(replay.id).toBe(first.id);
+      expect(replay.status).toBe("NEW");
+      expect(replay.assignee).toBeNull();
+      expect(replay.updatedAt).toBe(first.updatedAt);
+    });
+
     it("rejects widget issue submission from disallowed origin or invalid pageUrl", async () => {
       const { sessionToken } = await createActiveWidgetSession();
 
@@ -1352,13 +1386,12 @@ describe("Milestone 2A — Guest Review and Widget Feedback API", () => {
       expect(repeatWidgetRes.status).toBe(200);
       const returnedIssue = repeatWidgetRes.body.data.issue;
 
-      // Assignee public name and ID are present, but email is NEVER exposed
-      expect(returnedIssue.assignee).toMatchObject({
-        id: memberMembership.id,
-        name: expect.any(String),
-      });
-      expect(returnedIssue.assignee).not.toHaveProperty("email");
-      expect(returnedIssue.assignee.user).toBeUndefined();
+      // A replay mirrors the first submission: no assignee (and no email) is
+      // exposed, and status/updatedAt are the original submission values.
+      expect(returnedIssue.assignee).toBeNull();
+      expect(returnedIssue.status).toBe("NEW");
+      expect(returnedIssue.updatedAt).toBe(widgetRes.body.data.issue.updatedAt);
+      expect(JSON.stringify(returnedIssue)).not.toContain(memberMembership.id);
 
       // Reporter is null or doesn't have email
       if (returnedIssue.reporter) {

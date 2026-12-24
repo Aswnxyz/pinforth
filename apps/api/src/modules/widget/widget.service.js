@@ -98,6 +98,12 @@ export function toWidgetIssueResponse(issue) {
   };
 }
 
+// A replay must look like the first submission, even if the team has since
+// changed the issue: the guest never sees the team's current status or assignee.
+function toWidgetReplayResponse(existing) {
+  return toWidgetIssueResponse({ ...existing, status: "NEW", assignee: null, updatedAt: existing.createdAt });
+}
+
 export function matchesExistingIssue(existing, input) {
   const titleMatches = existing.title === input.title;
   const descMatches = (existing.description ?? null) === (input.description ?? null);
@@ -303,7 +309,7 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
       return {
         allowedOrigin: expectedOrigin,
         isDuplicate: true,
-        issue: toWidgetIssueResponse(existing),
+        issue: toWidgetReplayResponse(existing),
       };
     }
   }
@@ -390,7 +396,7 @@ export async function createWidgetIssue(rawSessionToken, origin, input) {
         return {
           allowedOrigin: expectedOrigin,
           isDuplicate: true,
-          issue: toWidgetIssueResponse(existing),
+          issue: toWidgetReplayResponse(existing),
         };
       }
     }

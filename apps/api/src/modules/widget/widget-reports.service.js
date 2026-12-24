@@ -144,11 +144,12 @@ export async function createWidgetReply(token, origin, number, { body, clientMut
     });
     const row = await tx.issueComment.findUniqueOrThrow({
       where: { guestLinkId_clientMutationId: { guestLinkId, clientMutationId } },
-      select: { ...commentSelect, issueId: true },
+      select: { ...commentSelect, issueId: true, deletedAt: true },
     });
     if (row.authorKind !== "GUEST" || row.issueId !== issue.id || row.body !== body) {
       throw new AppError(409, "IDEMPOTENCY_KEY_REUSED", "The mutation identifier was already used with different input");
     }
+    if (row.deletedAt) throw notFound("Reply not found");
     const created = insert.count === 1;
     const event = created
       ? await enqueueGuestNotification(tx, guestLink.reviewRound, "GUEST_REPLY", row.id, issue.assigneeId)
