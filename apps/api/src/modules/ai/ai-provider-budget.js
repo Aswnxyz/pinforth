@@ -19,6 +19,8 @@ async function lockProvider(tx, provider) {
 }
 
 export async function reserveProviderBudget(tx, { provider, tokens, limits, clock, holdMs, id }) {
+  // Checked before the cooldown, so a request that can never fit isn't told to wait first.
+  if (tokens > limits.tpm) throw aiUnavailable("TOO_LARGE");
   await lockProvider(tx, provider);
   const now = await clock(tx);
   const minute = new Date(now.getTime() - minuteMs);
@@ -34,7 +36,6 @@ export async function reserveProviderBudget(tx, { provider, tokens, limits, cloc
     FROM "AiProviderUsage"
     WHERE provider = ${provider}::"AiProvider" AND ("requestedAt" > ${day} OR "tokensAt" > ${day})
   `;
-  if (tokens > limits.tpm) throw aiUnavailable("TOO_LARGE");
   if (usage.rpm >= limits.rpm || usage.rpd >= limits.rpd ||
       usage.tpm + tokens > limits.tpm || usage.tpd + tokens > limits.tpd) {
     throw aiUnavailable("RATE_LIMITED");

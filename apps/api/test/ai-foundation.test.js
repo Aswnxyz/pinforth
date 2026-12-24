@@ -211,6 +211,8 @@ describe("provider-wide Groq budget", () => {
 
   it("returns TOO_LARGE with no reservation for a single request over the TPM budget", async () => {
     const { args } = await setup();
+    // Even during a provider cooldown: waiting would never make it fit.
+    await prisma.aiProviderCooldown.create({ data: { provider: "groq", retryAt: new Date(Date.now() + 60_000) } });
     const provider = { ...model(), provider: "groq", estimateTokens: () => 9000 };
     await expect(createAiSuggestionRunner({ client: provider })(args)).rejects.toMatchObject({
       status: 503, code: "AI_UNAVAILABLE", details: { reason: "TOO_LARGE" },
