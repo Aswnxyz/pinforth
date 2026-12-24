@@ -274,7 +274,7 @@ Run the dry plan from the repository root:
 pnpm.cmd --filter @pinforth/api ai:evaluate --qwen
 ```
 
-Verify the key's organization is on the Groq Free tier and check remaining daily capacity before starting or resuming. Keep other inference workloads on the key or organization paused while evaluating. Set the PowerShell variables below to the verified remaining capacity. Configure the key locally through `.env`.
+Verify the key's organization is on the Groq Free tier and check remaining daily capacity before starting or resuming. Keep other inference workloads on the key or organization paused while evaluating. Set the PowerShell variables below to the verified remaining capacity. Set `GROQ_EVAL_API_KEY` locally in `.env`: the harness refuses to run without it or when it equals `GROQ_API_KEY`, so evaluation never spends the production key. A separate key in the same Groq organization still shares that organization's rate limits.
 
 ```powershell
 pnpm.cmd --filter @pinforth/api ai:evaluate --qwen --live --confirm-free-tier --remaining-requests $remainingRequests --remaining-tokens $remainingTokens

@@ -78,6 +78,7 @@ export function createAnthropicAiClient({ apiKey, model = defaultAiModels.anthro
           output_config: { effort, format: outputFormat(kind) },
         }, { signal });
         return normalize({
+          model: response.model,
           output: response.parsed_output,
           usage: {
             inputTokens: response.usage?.input_tokens,

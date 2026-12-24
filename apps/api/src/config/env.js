@@ -2,6 +2,7 @@ import { config } from "dotenv";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { groqAllowedModels } from "../modules/ai/ai-provider-result.js";
 
 // Load the monorepo root .env. Variables already set in the environment win.
 const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -90,6 +91,8 @@ const envSchema = z.object({
 });
 
 const parsed = envSchema
+  .refine(v => v.AI_PROVIDER !== "groq" || !v.AI_MODEL || groqAllowedModels.includes(v.AI_MODEL),
+    { path: ["AI_MODEL"], message: `AI_MODEL must be one of ${groqAllowedModels.join(", ")} when AI_PROVIDER=groq` })
   .refine(v => !v.AI_GENERATION_ENABLED || explicitNodeEnv !== undefined,
     { path: ["NODE_ENV"], message: "NODE_ENV must be explicitly set when AI_GENERATION_ENABLED=true" })
   .refine(v => ![v.STORAGE_ENDPOINT, v.STORAGE_BUCKET, v.STORAGE_ACCESS_KEY_ID, v.STORAGE_SECRET_ACCESS_KEY].some(Boolean)

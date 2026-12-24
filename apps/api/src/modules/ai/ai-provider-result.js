@@ -8,6 +8,9 @@ export const AI_SAFETY_POLICY_VERSION = 1;
 export const defaultAiModels = Object.freeze({
   groq: "openai/gpt-oss-120b", anthropic: "claude-opus-5-5", gemini: "gemini-3.6-flash",
 });
+export const groqAllowedModels = Object.freeze([
+  defaultAiModels.groq, "openai/gpt-oss-20b", "qwen/qwen3.8-27b",
+]);
 const usageFields = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"];
 const failures = new Set(["NO_CREDENTIALS", "RATE_LIMITED", "REFUSED", "TIMEOUT", "INVALID_OUTPUT", "API_ERROR"]);
 
@@ -54,8 +57,15 @@ export function validateAiOutput(kind, value, {
   return { output, safetyViolation: false };
 }
 
+function respondingModel(value) {
+  if (typeof value?.model !== "string") return null;
+  const model = value.model.trim();
+  if (!model || model.length > 255 || /[\u0000-\u001f\u007f]/.test(model) || !model.isWellFormed()) return null;
+  return model;
+}
+
 export function normalizeAiResult(provider, kind, value, options = {}) {
-  const model = options.configuredModel ?? defaultAiModels[provider] ?? null;
+  const model = respondingModel(value) ?? options.configuredModel ?? defaultAiModels[provider] ?? null;
   const usage = Object.fromEntries(usageFields.map(field => {
     const tokens = value?.usage?.[field];
     return [field, Number.isInteger(tokens) && tokens >= 0 && tokens <= 2147483647 ? tokens : null];

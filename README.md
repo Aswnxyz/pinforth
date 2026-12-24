@@ -440,7 +440,7 @@ In production, set `APP_URL` to the public dashboard HTTPS origin, configure `MA
 
 The workspace AI settings, write-up, and duplicate suggestion APIs are implemented. Production generation is frozen while BE-5 validation is deferred. The server defaults `AI_GENERATION_ENABLED` to `false`, and setting it to `true` only permits development and test usage. A workspace owner can save an AI preference, but the settings API reports `available: false` while the release gate is closed.
 
-- Groq is the default provider. Set server-side `GROQ_API_KEY`. The default model is `openai/gpt-oss-120b`. Set `AI_MODEL=openai/gpt-oss-20b` to select the smaller model. `AI_REASONING_EFFORT` defaults to `low`.
+- Groq is the default provider. Set server-side `GROQ_API_KEY`. The default model is `openai/gpt-oss-120b`. Set `AI_MODEL=openai/gpt-oss-20b` for the smaller model, or `qwen/qwen3.8-27b` for the evaluated preview alternative. Any other Groq `AI_MODEL` stops the API at startup. `AI_REASONING_EFFORT` defaults to `low`.
 
 GPT-OSS 120B at low effort is still the provisional default. The remaining input-safety defect, deferred live validation, and release conditions are documented in the [Phase 8 evaluation](docs/evaluations/phase-8-ai-evaluation.md#current-release-status).
 - Set `AI_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` to opt in to paid Anthropic usage. Leave `AI_MODEL` unset for `claude-opus-5-5`. Local Anthropic development can use the configured `ant auth login` profile.

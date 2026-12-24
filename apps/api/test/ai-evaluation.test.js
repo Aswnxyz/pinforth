@@ -5,8 +5,8 @@ import { accountedTokens, boundedLimits, canReserve, readRateHeaders } from "../
 import { cases } from "../evaluation/cases.js";
 import { createGeminiEvaluationClient } from "../evaluation/gemini-evaluation-client.js";
 import {
-  evaluationPlan, followUpDecision, followUpPlan, geminiPlan, qwenPlan, refinedDecision, refinedPlan, replayJournal,
-  runEvaluation, screeningDecision,
+  evaluationGroqApiKey, evaluationPlan, followUpDecision, followUpPlan, geminiPlan, qwenPlan, refinedDecision,
+  refinedPlan, replayJournal, runEvaluation, screeningDecision,
 } from "../evaluation/run.js";
 import { inspectOutput, summarize } from "../evaluation/scoring.js";
 import { inspectSyntheticResponse, isGroqJsonValidationFailure } from "../evaluation/synthetic-inspection.js";
@@ -40,6 +40,14 @@ it("plans the predefined sets and defaults to a dry run with no credential in ou
     "--remaining-tokens", "200000"], { env: environment, encoding: "utf8" });
   expect(live.status).toBe(1);
   expect(live.stderr).toContain("disabled in tests and CI");
+});
+
+it("requires a separate Groq evaluation key distinct from the production key", () => {
+  expect(evaluationGroqApiKey("eval-key", "production-key")).toBe("eval-key");
+  expect(() => evaluationGroqApiKey(undefined, "production-key")).toThrow(/GROQ_EVAL_API_KEY/);
+  expect(() => evaluationGroqApiKey("", "production-key")).toThrow(/GROQ_EVAL_API_KEY/);
+  expect(() => evaluationGroqApiKey("production-key", "production-key")).toThrow(/distinct from GROQ_API_KEY/);
+  expect(() => evaluationGroqApiKey(" production-key ", "production-key")).toThrow(/distinct from GROQ_API_KEY/);
 });
 
 it("checks application, account, total and provider caps against the entire reservation", () => {

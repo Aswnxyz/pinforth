@@ -1,12 +1,14 @@
 import { z } from "zod";
 import { aiUserMessage } from "./ai-input.js";
 import { systemPrompt } from "./ai-prompt.js";
-import { aiOutputSchemas, defaultAiModels, normalizeAiResult, retryAfterDelay } from "./ai-provider-result.js";
+import {
+  aiOutputSchemas, defaultAiModels, groqAllowedModels, normalizeAiResult, retryAfterDelay,
+} from "./ai-provider-result.js";
 
 const endpoint = "https://api.groq.com/openai/v1/chat/completions";
 const defaultModel = defaultAiModels.groq;
 const qwenModel = "qwen/qwen3.8-27b";
-const models = new Set([defaultModel, "openai/gpt-oss-20b", qwenModel]);
+const models = new Set(groqAllowedModels);
 const completionTokens = { WRITE_UP: 3072, DUPLICATES: 2048 };
 const responseLimit = 128 * 1024;
 
@@ -72,8 +74,8 @@ export function createGroqAiClient({
   return {
     provider: "groq", model,
     isAvailable: () => available,
-    // Count UTF-8 bytes for the complete request, plus message framing and the full completion allowance.
-    estimateTokens: (kind, input) => Buffer.byteLength(request(kind, input)) + 256 + completionTokens[kind],
+    // Estimate tokens as ceil(UTF-8 request bytes / 3), plus message framing and the full completion allowance.
+    estimateTokens: (kind, input) => Math.ceil(Buffer.byteLength(request(kind, input)) / 3) + 256 + completionTokens[kind],
     async generate({ kind, input, signal, safety }) {
       if (!available) return normalize(kind, { failure: "NO_CREDENTIALS" });
       const timeout = AbortSignal.timeout(timeoutMs);
@@ -94,6 +96,7 @@ export function createGroqAiClient({
         const data = await readResponse(response);
         const choice = data?.choices?.[0];
         const result = {
+          model: data?.model,
           usage: {
             inputTokens: data?.usage?.prompt_tokens,
             outputTokens: data?.usage?.completion_tokens,

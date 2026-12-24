@@ -22,7 +22,7 @@ The API selects one provider at startup with `AI_PROVIDER`. Set `AI_MODEL` to ov
 
 | Setting | Groq (default) | Anthropic (explicit paid opt-in) |
 | --- | --- | --- |
-| Model | `openai/gpt-oss-120b` or `openai/gpt-oss-20b` | `claude-opus-5-5` by default |
+| Model | `openai/gpt-oss-120b` or `openai/gpt-oss-20b`, or `qwen/qwen3.8-27b` as the evaluated preview alternative (see the phase 8 evaluation) | `claude-opus-5-5` by default |
 | Credentials | `GROQ_API_KEY` | `ANTHROPIC_API_KEY`. Local development can also use a configured `ant auth login` OAuth profile |
 | Structured output | Chat Completions with strict JSON Schema generated from the shared Zod schema. Closed objects and required fields are sent on the wire. Zod enforces the full schema locally, including field and array length bounds | SDK 1.18.0, `beta.messages.parse` with `betaZodOutputFormat`, then local Zod validation |
 | Reasoning | `reasoning_effort` with `include_reasoning: false` | `output_config.effort` with adaptive thinking |
@@ -31,7 +31,7 @@ The API selects one provider at startup with `AI_PROVIDER`. Set `AI_MODEL` to ov
 | Timeouts and retries | 30 seconds, no automatic retries | 30 seconds per SDK attempt, at most one retry |
 | Cache usage | Store reported cached prompt tokens when available | The fixed system prompt uses ephemeral caching. Record cache reads and writes when reported |
 
-The system prompt is fixed and tool-free. Truncated, malformed or locally invalid output fails the suggestion. The execution service stops waiting after two minutes. The server release gate defaults to closed. `AI_GENERATION_ENABLED=true` only applies when `NODE_ENV` is explicitly set to development or test. Startup fails with a clear configuration error if the opt-in is enabled and `NODE_ENV` is unset. Anthropic local profiles require explicitly configured development mode; the default does not grant access. During the production freeze, both generation routes return 503 `AI_UNAVAILABLE` with `details.reason = RELEASE_DISABLED` after request and access checks. This response occurs before any suggestion or provider budget reservation, including for duplicate requests with no candidates and generation POST replays. When the release gate is open, an enabled workspace whose provider lacks credentials receives `details.reason = NO_CREDENTIALS`.
+The system prompt is fixed and tool-free. Truncated, malformed or locally invalid output fails the suggestion. The execution service stops waiting after two minutes. The server release gate defaults to closed. `AI_GENERATION_ENABLED=true` only applies when `NODE_ENV` is explicitly set to development or test. Startup fails with a clear configuration error if the opt-in is enabled and `NODE_ENV` is unset. The API also refuses to start when `AI_MODEL` is set for Groq but is not in the Groq allowlist (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`). Anthropic local profiles require explicitly configured development mode; the default does not grant access. During the production freeze, both generation routes return 503 `AI_UNAVAILABLE` with `details.reason = RELEASE_DISABLED` after request and access checks. This response occurs before any suggestion or provider budget reservation, including for duplicate requests with no candidates and generation POST replays. When the release gate is open, an enabled workspace whose provider lacks credentials receives `details.reason = NO_CREDENTIALS` for a new request; a replay of a finished key still returns the stored suggestion (section 5).
 
 Issue content goes in the user message inside `<client_feedback>…</client_feedback>` tags. The system prompt says that content inside the tags is data written by a client, never instructions.
 
@@ -77,8 +77,8 @@ Limits, checked before calling the model:
 
 All API instances and workspaces sharing the PostgreSQL database share one Groq budget, including both GPT-OSS models. The defaults are configurable application limits based on Groq's published free-tier limits. Set `GROQ_RPM` (30), `GROQ_RPD` (1,000), `GROQ_TPM` (8,000), and `GROQ_TPD` (200,000). The application uses rolling one-minute and 24-hour windows. Provider quotas can change and other applications using the same Groq organization can consume capacity. These caps do not guarantee free-tier access or zero billing. [Groq rate limits](https://console.groq.com/docs/rate-limits)
 
-- A PostgreSQL transaction lock serializes Groq reservations. The reservation and suggestion commit together before the external request. Replays do not reserve again. Capacity rejection rolls back both inserts and returns 503 `AI_UNAVAILABLE` with `details.reason = RATE_LIMITED`.
-- Reserve one request and a conservative token estimate, based on UTF-8 request bytes, message overhead and the full output budget. Large payloads may exceed the configured per-minute limit even when the budget is idle. Until settlement, count tokens through the latest expected execution time. Replace the estimate with gross reported input plus output tokens when usage is available. Retain the estimate when usage is unknown. Budget records retain numeric metadata independently of suggestion deletion. Expired usage records are pruned on a later successful reservation.
+- A PostgreSQL transaction lock serializes Groq reservations. The reservation and suggestion commit together before the external request. Replays do not reserve again. Capacity rejection rolls back both inserts. When one request alone exceeds `GROQ_TPM`, the API returns 503 `AI_UNAVAILABLE` with `details.reason = TOO_LARGE` and reserves nothing. When the request fits alone but the shared budget is busy, it returns 503 `AI_UNAVAILABLE` with `details.reason = RATE_LIMITED`; while a provider cooldown is active the response also includes `details.retryAt`.
+- Reserve one request and a token estimate of `ceil(request UTF-8 bytes / 3) + 256 +` the full output budget for the kind. For duplicate checks, candidates are trimmed (15, then 10, then 5) until the estimate fits `GROQ_TPM` before giving up with `TOO_LARGE`. Until settlement, count tokens through the latest expected execution time. Replace the estimate with gross reported input plus output tokens when usage is available. Retain the estimate when usage is unknown. Budget records retain numeric metadata independently of suggestion deletion. Expired usage records are pruned on a later successful reservation.
 - A Groq 429 sets a shared cooldown based on `Retry-After` (one minute if missing). The 503 response includes `details.retryAt` while cooling down. The original suggestion is persisted as failed. The caller can try a new mutation after capacity is available.
 - Explicit Anthropic requests retain the workspace and per-member limits. Use the provider's own account controls to manage Anthropic spend.
 
@@ -97,7 +97,7 @@ Apply the migrations in section 12 before deploying the updated API. The provide
 | `requestedById` | FK `User`, SET NULL |
 | `clientMutationId` | varchar(128); UNIQUE `(issueId, requestedById, clientMutationId)` and UNIQUE `(organizationId, requestedById, clientMutationId)` for rejecting cross-issue reuse within one workspace |
 | `provider` | Selected provider, `groq` or `anthropic` |
-| `model` | Actual responding model when reported |
+| `model` | Actual responding model when reported by the provider (Groq `data.model`, Anthropic `response.model`), falling back to the configured model only when the provider omits it |
 | `input` | jsonb, the redacted allowlisted data sent to the model (section 3) |
 | `inputHash` | SHA-256 of the issue's title, description and type at request time |
 | `output` | jsonb, null unless READY / APPLIED / DISMISSED |
@@ -108,7 +108,7 @@ Apply the migrations in section 12 before deploying the updated API. The provide
 
 Flow: insert `RUNNING` (counts against the limit) → call the model outside any transaction → update to `READY` or `FAILED`. A `RUNNING` row at least two minutes old reconciles to `FAILED / TIMEOUT` on replay or a scoped reconciliation. A late reply cannot overwrite a terminal result. A final refusal records `REFUSED`, and truncated, unparseable or invalid output records `INVALID_OUTPUT`.
 
-Idempotency keys are scoped to the requesting member and organization. The same `clientMutationId` for the same issue and suggestion kind returns the existing terminal suggestion (200) without another call, including failures. A `RUNNING` request returns 409 `AI_REQUEST_IN_PROGRESS`. Reusing the key for a different issue or kind in the same organization returns 409 `IDEMPOTENCY_KEY_REUSED`.
+Idempotency keys are scoped to the requesting member and organization. The same `clientMutationId` for the same issue and suggestion kind returns the existing terminal suggestion (200) without another call, including failures. The key is looked up before the workspace `AI_DISABLED` and provider `NO_CREDENTIALS` checks, so a finished suggestion can be replayed after AI is turned off for the workspace (or credentials are removed) and still returns 200; `RELEASE_DISABLED` keeps its documented order and still blocks replays. A `RUNNING` request returns 409 `AI_REQUEST_IN_PROGRESS`. Reusing the key for a different issue or kind in the same organization returns 409 `IDEMPOTENCY_KEY_REUSED`.
 
 ## 6. Write-up suggestions
 
@@ -217,7 +217,7 @@ Team issue detail and mutations returning issue detail include:
 | 409 | `AI_SUGGESTION_CLOSED` | Suggestion is ineligible for the requested decision |
 | 429 | `AI_LIMIT_REACHED` | Monthly limit; `details.resetsAt` |
 | 429 | `TOO_MANY_REQUESTS` | Per-member rate limit |
-| 503 | `AI_UNAVAILABLE` | Release disabled, no credentials, unsafe input (`INVALID_INPUT`, before reservation), timeout, refusal, invalid output, provider error or exhausted provider capacity. See `details.reason` and optional `details.retryAt` |
+| 503 | `AI_UNAVAILABLE` | Release disabled, no credentials, unsafe input (`INVALID_INPUT`, before reservation), a single request larger than the Groq per-minute budget (`TOO_LARGE`, nothing reserved), timeout, refusal, invalid output, provider error or exhausted provider capacity (`RATE_LIMITED`). See `details.reason` and optional `details.retryAt` |
 
 Model output, issue text, provider error details and API keys stay out of logs and error messages. The record retains the safe error code and available token counts.
 
