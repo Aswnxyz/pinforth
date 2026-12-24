@@ -233,9 +233,7 @@ export function createAiSuggestionRunner({
         });
       }
       const recentCalls = await tx.aiSuggestion.count({ where: {
-        organizationId, requestedById: actorId,
-        // Deleted projects must not restore a member's allowance elsewhere.
-        OR: [{ projectId }, { projectId: null }],
+        organizationId, projectId, requestedById: actorId,
         createdAt: { gt: new Date(now.getTime() - MEMBER_WINDOW_MS), lte: now },
       } });
       if (recentCalls >= MEMBER_LIMIT) throw tooManyRequests("This project reached your 15-minute AI limit");
@@ -265,22 +263,24 @@ export function createAiSuggestionRunner({
     }, { isolationLevel: "ReadCommitted" });
   }
 
-  function finish(id, outcome) {
-    return prisma.$transaction(async (tx) => {
+  async function finish(id, outcome) {
+    const finished = await prisma.$transaction(async (tx) => {
       const [locked] = await tx.$queryRaw`SELECT id FROM "AiSuggestion" WHERE id = ${id}::uuid FOR UPDATE`;
       if (!locked) throw notFound("Suggestion not found");
       const row = await tx.aiSuggestion.findUniqueOrThrow({ where: { id }, select: dtoSelect });
-      if (row.status !== "RUNNING") return toSuggestion(row);
+      if (row.status !== "RUNNING") return row;
 
       const now = await clock(tx);
       const result = now.getTime() - row.createdAt.getTime() >= AI_RUNNING_TIMEOUT_MS ? timedOut : outcome;
-      const finished = await tx.aiSuggestion.update({
+      return tx.aiSuggestion.update({
         where: { id },
         data: { ...result, completedAt: now },
         select: dtoSelect,
       });
-      return toSuggestion(finished);
     }, { isolationLevel: "ReadCommitted" });
+    // The issue was deleted during the call: the outcome is kept for quota, but there is nothing to show.
+    if (finished.issueId === null) throw notFound("Suggestion not found");
+    return toSuggestion(finished);
   }
 
   return async function executeAiSuggestion({

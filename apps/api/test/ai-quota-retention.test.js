@@ -57,8 +57,15 @@ it.each(["issue", "project"])("retains monthly and member usage after deleting a
     kind: "WRITE_UP", clientMutationId: "after-deletion" };
   await expect(run(args)).rejects.toMatchObject({ code: "AI_LIMIT_REACHED" });
   await prisma.organization.update({ where: { id: site.org.id }, data: { aiMonthlyLimit: 300 } });
-  await expect(run(args)).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
-  expect(client.generate).not.toHaveBeenCalled();
+  if (deletion === "issue") {
+    await expect(run(args)).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+    expect(client.generate).not.toHaveBeenCalled();
+  } else {
+    // The member limit is per project, and a replacement project starts with its own.
+    await expect(run({ ...args, clientMutationId: "replacement-project" })).resolves.toMatchObject({ created: true });
+    expect(client.generate).toHaveBeenCalledTimes(1);
+  }
+  const earlierCalls = client.generate.mock.calls.length;
   const otherMember = await approvalActor("other@example.com", { organizationId: site.org.id, role: "MEMBER" });
   await expect(run({ ...args, actorId: otherMember.id, expectedActorId: otherMember.id }))
     .resolves.toMatchObject({ created: true });
@@ -70,5 +77,25 @@ it.each(["issue", "project"])("retains monthly and member usage after deleting a
     .resolves.toMatchObject({ created: true });
   now = new Date(now.getTime() + 15 * 60_000);
   await expect(run(args)).resolves.toMatchObject({ created: true });
-  expect(client.generate).toHaveBeenCalledTimes(3);
+  expect(client.generate).toHaveBeenCalledTimes(earlierCalls + 3);
+});
+
+it("returns NOT_FOUND and keeps the usage when the issue is deleted while the model runs", async () => {
+  const site = await approvalSite();
+  site.project = await prisma.project.create({ data: { organizationId: site.org.id, name: "Reviewed", slug: "reviewed" } });
+  const issue = await prisma.issue.create({ data: { projectId: site.project.id, title: "Report", number: 1 } });
+  await prisma.organization.update({ where: { id: site.org.id }, data: { aiEnabled: true } });
+  const client = { provider: "anthropic", isAvailable: vi.fn(async () => true), generate: vi.fn(async () => {
+    await prisma.issue.delete({ where: { id: issue.id } });
+    return { failure: null, usage: { inputTokens: 10, outputTokens: 5 }, output: { title: "Check layout", type: "BUG",
+      reproSteps: [], acceptanceCriteria: [], clarifyingQuestions: [], confidence: "LOW" } };
+  }) };
+  const run = createAiSuggestionRunner({ client });
+  await expect(run({ organizationId: site.org.id, projectId: site.project.id, issueId: issue.id, actorId: site.owner.id,
+    expectedActorId: site.owner.id, kind: "WRITE_UP", clientMutationId: "deleted-mid-call" }))
+    .rejects.toMatchObject({ code: "NOT_FOUND" });
+  const kept = await prisma.aiSuggestion.findFirst();
+  expect(kept).toMatchObject({ issueId: null, projectId: site.project.id });
+  expect(kept.status).not.toBe("RUNNING");
+  expect((await readAiSettings(site.org.id)).usedThisMonth).toBe(1);
 });

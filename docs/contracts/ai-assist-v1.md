@@ -68,7 +68,7 @@ Generation requires both the server release gate and the workspace preference to
 Limits, checked before calling the model:
 
 - Monthly: a new call when `usedThisMonth >= aiMonthlyLimit` returns 429 `AI_LIMIT_REACHED` with `details: { resetsAt }`. Enforced under a lock on the organization row so concurrent calls can't overshoot.
-- Per member per project: 20 calls in a rolling 15 minutes, 429 `TOO_MANY_REQUESTS`. Count the member's reservations in the current project plus reservations whose project was deleted (`projectId IS NULL`) in the same organization. Deleting a project therefore does not restore allowance in surviving or replacement projects. Other live projects, members and organizations remain isolated. Both quotas count reserved suggestion rows, including failed requests. A replay does not reserve another call.
+- Per member per project: 20 calls in a rolling 15 minutes, 429 `TOO_MANY_REQUESTS`. Count the member's reservations in the current project; deleting an issue keeps them counted there. A deleted project's reservations no longer count toward any project's limit (a new project starts with its own allowance anyway), but they still count toward the monthly workspace limit. Other projects, members and organizations remain isolated. Both quotas count reserved suggestion rows, including failed requests. A replay does not reserve another call.
 - `GET …/similar` (section 7.1) uses no AI and has neither limit nor switch.
 
 ### 4.1 Groq provider budget
@@ -108,7 +108,7 @@ Flow: insert `RUNNING` (counts against the limit) → call the model outside any
 
 Idempotency keys are scoped to the requesting member and organization. The same `clientMutationId` for the same issue and suggestion kind returns the existing terminal suggestion (200) without another call, including failures. A `RUNNING` request returns 409 `AI_REQUEST_IN_PROGRESS`. Reusing the key for a different issue or kind in the same organization returns 409 `IDEMPOTENCY_KEY_REUSED`.
 
-Deleting an issue or project preserves its suggestion reservations and monthly usage count, including every suggestion status. Orphaned suggestions remain usage records and are never returned through issue- or project-scoped reads or decisions.
+Deleting an issue or project preserves its suggestion reservations and monthly usage count, including every suggestion status. Orphaned suggestions remain usage records and are never returned through issue- or project-scoped reads or decisions. A generation request whose issue is deleted while the model runs stores the outcome and returns 404 `NOT_FOUND`.
 
 ## 6. Write-up suggestions
 
