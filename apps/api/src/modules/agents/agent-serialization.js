@@ -1,4 +1,7 @@
 import { issueCloseReasonSchema, issuePrioritySchema, issueStatusSchema, issueTypeSchema } from "@pinforth/shared";
+import { redactAiSecrets } from "../ai/ai-secrets.js";
+
+const redactEmail = text => text.replace(/\b[\w.%+-]+@[\w.-]+\.[a-z]{2,}\b/gi, "[redacted]");
 
 export function safeAgentUrl(value) {
   if (typeof value !== "string") return null;
@@ -6,8 +9,9 @@ export function safeAgentUrl(value) {
     const url = new URL(value);
     const path = decodeURIComponent(url.pathname);
     if (!["http:", "https:"].includes(url.protocol) ||
-        /\/(?:attachment-files|attachments|approve|approvals|guest-links)(?:\/|$)|\bpf_[a-z]+_/i.test(path) ||
+        /\/(?:attachment-files|attachments|approve|approvals|guest-links)(?:\/|$)/i.test(path) ||
         [...url.searchParams.keys()].some(key => /^(?:x-amz-signature|signature)$/i.test(key))) return null;
+    url.pathname = redactEmail(redactAiSecrets(path));
     url.username = "";
     url.password = "";
     url.search = "";
@@ -20,7 +24,7 @@ export function safeAgentUrl(value) {
 
 export function agentText(value) {
   if (typeof value !== "string") return null;
-  return value
+  return redactEmail(redactAiSecrets(value))
     .replace(/https?:\/\/[^\s<>"']+/gi, url => safeAgentUrl(url) ?? "[redacted]")
     .replace(/\b(?:pf_[a-z]+_|gsk_|sk-ant-)[\w-]+/gi, "[redacted]")
     .replace(/\b[\w.%+-]+@[\w.-]+\.[a-z]{2,}\b/gi, "[redacted]")
