@@ -5,7 +5,7 @@ import { formatEmailDate, MAIL_SEND_TIMEOUT_SECONDS, renderEmail, sendMailWithDe
 import { emailSubject, withoutCapabilities } from "../notifications/notification-handlers.js";
 
 async function reserveNotice(decision) {
-  const { id, approverId, approvalRequest: { id: requestId, project: { organizationId } } } = decision;
+  const { id, approvalRequest: { project: { organizationId } } } = decision;
   return prisma.$transaction(async (tx) => {
     const key = `approval-on-behalf-notice:${organizationId}`;
     await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
@@ -13,13 +13,10 @@ async function reserveNotice(decision) {
     if (existing) return { notice: existing, send: false };
 
     const [{ now }] = await tx.$queryRaw`SELECT clock_timestamp() AS now`;
-    const perApprover = await tx.approvalOnBehalfNotice.count({
-      where: { decision: { approvalRequestId: requestId, approverId }, attemptedAt: { not: null } },
-    });
     const recent = await tx.approvalOnBehalfNotice.count({
       where: { organizationId, attemptedAt: { gt: new Date(now.getTime() - 60 * 60 * 1000) } },
     });
-    const limited = perApprover >= 3 || recent >= 20;
+    const limited = recent >= 20;
     const notice = await tx.approvalOnBehalfNotice.create({
       data: {
         decisionId: id, organizationId, attemptedAt: limited ? null : now,

@@ -332,3 +332,13 @@ it("rotates only the requested approver, scopes authorization", async () => {
     where: { approvalRequestId: request.id, approverId: request.approvers[1].id },
   })).toBe(2);
 });
+
+it("reports APPROVAL_NOT_OPEN instead of APPROVER_REQUIRED for the old link route on a closed request", async () => {
+  const site = await approvalSite();
+  const { request } = await createMulti(site);
+  expect((await site.owner.mutate("post", `${site.approvals}/${request.id}/link`).expect(409)).body.code)
+    .toBe("APPROVER_REQUIRED");
+  await site.owner.mutate("post", `${site.approvals}/${request.id}/withdraw`).expect(200);
+  expect((await site.owner.mutate("post", `${site.approvals}/${request.id}/link`).expect(409)).body.code)
+    .toBe("APPROVAL_NOT_OPEN");
+});

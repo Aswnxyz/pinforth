@@ -433,6 +433,42 @@ describe("GET /organizations/:orgId/projects/:projectSlug/issues", () => {
     });
   });
 
+  it("filters by comma-separated status and priority lists matching the overview counts", async () => {
+    const t = await setupTeam();
+    const create = async (title, priority) =>
+      (await t.owner.as("post", t.issuesPath).send({ title, priority }).expect(201)).body.data.issue;
+    const low = await create("Open low", "LOW");
+    const high = await create("Open high", "HIGH");
+    await t.owner.as("patch", `${t.issuesPath}/${high.number}`).send({ status: "IN_PROGRESS" }).expect(200);
+    const critical = await create("Open critical", "CRITICAL");
+    await t.owner.as("patch", `${t.issuesPath}/${critical.number}`).send({ status: "IN_PROGRESS" }).expect(200);
+    const closed = await create("Closed high", "HIGH");
+    await t.owner.as("patch", `${t.issuesPath}/${closed.number}`)
+      .send({ status: "CLOSED", closeReason: "NOT_A_BUG" }).expect(200);
+
+    const open = await t.owner.as("get", `${t.issuesPath}?status=NEW,IN_PROGRESS,READY_FOR_VERIFICATION`).expect(200);
+    expect(open.body.data.issues.map(({ title }) => title)).toEqual(["Open critical", "Open high", "Open low"]);
+    expect(open.body.data.pagination.total).toBe(3);
+
+    const highPriority = await t.owner.as("get",
+      `${t.issuesPath}?status=NEW,IN_PROGRESS,READY_FOR_VERIFICATION&priority=HIGH,CRITICAL`).expect(200);
+    expect(highPriority.body.data.issues.map(({ title }) => title)).toEqual(["Open critical", "Open high"]);
+    expect(highPriority.body.data.pagination.total).toBe(2);
+
+    const single = await t.owner.as("get", `${t.issuesPath}?status=NEW`).expect(200);
+    expect(single.body.data.issues.map(({ title }) => title)).toEqual(["Open low"]);
+    expect(single.body.data.pagination.total).toBe(1);
+    const singlePriority = await t.owner.as("get", `${t.issuesPath}?priority=HIGH`).expect(200);
+    expect(singlePriority.body.data.issues.map(({ title }) => title)).toEqual(["Closed high", "Open high"]);
+
+    for (const query of ["status=NOPE", "status=NEW,NOPE", "status=NEW,NEW", "priority=HIGH,NOPE", "priority=HIGH,HIGH"]) {
+      const rejected = await t.owner.as("get", `${t.issuesPath}?${query}`);
+      expect(rejected.status).toBe(400);
+      expect(rejected.body.code).toBe("VALIDATION_ERROR");
+    }
+    expect(low.number).toBeLessThan(high.number);
+  });
+
   it("enforces tenant isolation: does not leak issues from other projects or organizations", async () => {
     const t = await setupTeam();
 

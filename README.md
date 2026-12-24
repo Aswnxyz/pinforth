@@ -605,7 +605,7 @@ Base path: `/api/v1/organizations/:orgId/projects/:projectSlug/issues`. Every ro
 - **Issue Sources:** `DASHBOARD` (dashboard submission), `WIDGET` (embedded widget submission).
 - **Guest Attribution:** Issues created via the widget have `source: WIDGET`, `reporterId: null`, and record `guestName`, `guestEmail`, `guestLinkId`, `reviewRoundId`, `pageUrl`, and `context` (element selector, viewport, and scroll information).
 - **Sequential Issue Numbering:** Atomic increment starting at 1 per project. Permanent and never reused after deletion.
-- **Listing & Status Counts:** Number-descending pagination (`page`, `limit`), filtered by `status`, `type`, `priority`, `assigneeId` (`me`, `unassigned`, or UUID), `environmentId`, and substring `search`.
+- **Listing & Status Counts:** Number-descending pagination (`page`, `limit`), filtered by `status` and `priority` (each a single value or a comma-separated list without duplicates), `type`, `assigneeId` (`me`, `unassigned`, or UUID), `environmentId`, and substring `search`.
 
 ### Release Readiness & Approvals API
 

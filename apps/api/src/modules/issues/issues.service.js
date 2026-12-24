@@ -526,10 +526,13 @@ export async function createIssue(organizationId, projectId, reporterId, input) 
 }
 
 export async function listIssues(organizationId, projectId, currentMemberId, query) {
+  const asList = (value) => (!value ? null : Array.isArray(value) ? value : [value]);
+  const statuses = asList(query.status);
+  const priorities = asList(query.priority);
   const baseWhere = {
     projectId,
     ...(query.type ? { type: query.type } : {}),
-    ...(query.priority ? { priority: query.priority } : {}),
+    ...(priorities ? { priority: { in: priorities } } : {}),
     ...(query.environmentId ? { environmentId: query.environmentId } : {}),
     ...(query.search ? { title: { contains: query.search, mode: "insensitive" } } : {}),
   };
@@ -566,11 +569,11 @@ export async function listIssues(organizationId, projectId, currentMemberId, que
 
   const listWhere = {
     ...baseWhere,
-    ...(query.status ? { status: query.status } : {}),
+    ...(statuses ? { status: { in: statuses } } : {}),
   };
 
   const { page = 1, limit = 20 } = query;
-  const totalFiltered = query.status ? counts[query.status] : counts.all;
+  const totalFiltered = statuses ? statuses.reduce((sum, status) => sum + counts[status], 0) : counts.all;
 
   const issues = await prisma.issue.findMany({
     where: listWhere,
@@ -912,9 +915,6 @@ export async function createVerification(organizationId, projectId, number, acto
       },
     });
     if (!membership) throw notFound("Organization not found");
-    if (membership.organization.qaRequiredForTests && !membership.workRoles.includes("QA")) {
-      throw new AppError(403, "QA_ROLE_REQUIRED", "This workspace only lets QA members record test results");
-    }
 
     const issue = await readIssueForUpdate(tx, projectId, number);
 
@@ -961,6 +961,10 @@ export async function createVerification(organizationId, projectId, number, acto
         issue: toIssueDetail(detail),
         created: false,
       };
+    }
+
+    if (membership.organization.qaRequiredForTests && !membership.workRoles.includes("QA")) {
+      throw new AppError(403, "QA_ROLE_REQUIRED", "This workspace only lets QA members record test results");
     }
 
     if (issue.status !== "READY_FOR_VERIFICATION") throw fixNotCurrent();

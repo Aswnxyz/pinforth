@@ -314,6 +314,27 @@ it("hashes sorted canonical public data and changes only timestamp operands acro
   expect((await renderSignoffPdf(row)).filename).toBe("signoff-website-Release-redacted.pdf");
 });
 
+it("keeps the fingerprint unchanged when the recorder is renamed but prints the current name", async () => {
+  const site = await approvalSite();
+  const { request: approval } = (await open(site)).body.data;
+  await site.owner.mutate("post", `${site.approvals}/${approval.id}/approvers/${approval.approvers[0].id}/decision-on-behalf`, {
+    decision: "APPROVED", method: "email", evidenceNote: "Confirmed by email.", clientMutationId: randomUUID(),
+  }).expect(201);
+  const fingerprintOf = (text) => text.match(/SHA-256: ([a-f0-9]{64})/)?.[1];
+  const beforeRow = await getTeamSignoff(site.project.id, approval.id);
+  const before = await pages((await renderSignoffPdf(beforeRow)).bytes);
+  const beforeText = before.join(" ");
+  expect(beforeText).toContain("Recorded by owner on behalf of");
+  const beforeFingerprint = fingerprintOf(beforeText);
+  expect(beforeFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+  await prisma.user.update({ where: { id: site.owner.id }, data: { name: "Renamed Owner" } });
+  const afterRow = await getTeamSignoff(site.project.id, approval.id);
+  const afterText = (await pages((await renderSignoffPdf(afterRow)).bytes)).join(" ");
+  expect(afterText).toContain("Recorded by Renamed Owner on behalf of");
+  expect(fingerprintOf(afterText)).toBe(beforeFingerprint);
+});
+
 it.each(["pf_mcp_", "pf_dep_"])("redacts %s tokens from PDF text, filenames and fingerprint inputs", async (prefix) => {
   const site = await approvalSite();
   const { request: approval } = (await open(site)).body.data;

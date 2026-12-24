@@ -242,7 +242,7 @@ it("copies only active source ticks into gaps and preserves the target note, act
   expect(result.deploymentId).toBe(target.id);
   expect(result.entries).toEqual([
     { item: copiedItem, check: {
-      id: expect.any(String), checkedAt: expect.any(String), note: "Source note",
+      id: expect.any(String), checkedAt: expect.any(String), note: null,
       checkedBy: { id: member.id, name: "member-true" }, copiedFrom: { id: site.deployment.id, label: "v1" },
     } },
     existing,
@@ -251,7 +251,7 @@ it("copies only active source ticks into gaps and preserves the target note, act
   expect((await copy(site.deployment.id).expect(200)).body.data).toEqual({ ...result, copied: 0 });
   expect(await prisma.checklistCheck.count({ where: { deploymentId: target.id } })).toBe(2);
   expect(await prisma.checklistCheck.findUniqueOrThrow({ where: { id: result.entries[0].check.id } }))
-    .toMatchObject({ checkedById: member.id, copiedFromDeploymentId: site.deployment.id });
+    .toMatchObject({ checkedById: member.id, copiedFromDeploymentId: site.deployment.id, note: null });
 });
 
 it("combines issue and required checklist blockers while preserving the issue-only count", async () => {

@@ -189,6 +189,16 @@ it("scopes approval evidence to its manager, purpose, project and request and ke
   await decide(site, approval, input({ evidenceIds: [evidence.id] }), approval.approvers[1]).expect(400);
 });
 
+it("refuses evidence uploads to a withdrawn approval request and stores nothing", async () => {
+  const site = await approvalSite();
+  const { request: approval } = await open(site);
+  await site.owner.mutate("post", `${site.approvals}/${approval.id}/withdraw`).expect(200);
+  const rejected = await upload(site, { purpose: "APPROVAL_EVIDENCE", approvalRequestId: approval.id }).expect(409);
+  expect(rejected.body.code).toBe("APPROVAL_NOT_OPEN");
+  expect(await prisma.attachment.count()).toBe(0);
+  expect(objects.size).toBe(0);
+});
+
 it("serializes public and on-behalf decisions on the same request", async () => {
   const site = await approvalSite();
   const { request: approval, link } = await open(site);

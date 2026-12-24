@@ -370,6 +370,7 @@ export async function changeOpenApproval({ id: projectId, organizationId }, acto
     const row = await tx.approvalRequest.findUniqueOrThrow({ where: { id }, select: detailSelect });
     if (operation === "withdraw" && row.status === "WITHDRAWN") return { request: toDetail(row) };
     if (operation === "link" && !approverId && row.approvers.length !== 1) {
+      if (row.status !== "OPEN") throw notOpen();
       throw new AppError(409, "APPROVER_REQUIRED", "Choose the approver whose link you want to replace");
     }
     const now = new Date();
@@ -454,6 +455,7 @@ const teamSignoffSelect = {
         select: {
           ...decisionSummarySelect,
           ...attributionSelect,
+          recordedById: true,
           note: true,
           requestStatusAfterDecision: true,
           _count: { select: { evidence: true } },
@@ -477,7 +479,7 @@ export async function getPublicSignoff({ id, tokenHash }) {
       where: { id, tokenHash },
       select: {
         expiresAt: true,
-        decision: { select: { ...receiptSelect, ...attributionSelect, requestStatusAfterDecision: true } },
+        decision: { select: { ...receiptSelect, ...attributionSelect, recordedById: true, requestStatusAfterDecision: true } },
         approvalRequest: {
           select: {
             ...signoffRequestSelect,

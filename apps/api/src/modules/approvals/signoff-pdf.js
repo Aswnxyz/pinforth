@@ -58,9 +58,15 @@ function approverRecord({ name, email, decision, isViewer }) {
     method,
     note: decision?.note ?? null,
   };
+  // The fingerprint uses the recorder's id and recording method instead of
+  // the printed name, so a later rename cannot change an issued fingerprint.
+  const fingerprintFields = decision?.source === "TEAM_ON_BEHALF" ? {
+    recordedById: decision.recordedById ?? null,
+    recordingMethod: decision.method ?? null,
+  } : {};
   return isViewer
-    ? { ...receipt, confirmedName: decision?.confirmedName ?? null }
-    : { ...receipt, email, evidenceCount: decision?._count.evidence ?? 0 };
+    ? { ...receipt, ...fingerprintFields, confirmedName: decision?.confirmedName ?? null }
+    : { ...receipt, ...fingerprintFields, email, evidenceCount: decision?._count.evidence ?? 0 };
 }
 
 function supportedText(value, font) {
@@ -82,8 +88,13 @@ export async function renderSignoffPdf(row, generatedAt = new Date()) {
   const decidedAt = isDecided
     ? row.approvers.find(({ decision }) => decision?.requestStatusAfterDecision === row.status)?.decision.createdAt
     : undefined;
+  const fingerprintDecisions = decisions.map((decision) => {
+    if (!("recordedById" in decision)) return decision;
+    const { method: _displayMethod, ...stable } = decision;
+    return stable;
+  });
   const fingerprint = createHash("sha256")
-    .update(JSON.stringify(canonicalize({ snapshot, decisions }))).digest("hex");
+    .update(JSON.stringify(canonicalize({ snapshot, decisions: fingerprintDecisions }))).digest("hex");
   const document = new PDFDocument({
     size: "A4",
     margins: { top: 66, right: 48, bottom: 48, left: 48 },
