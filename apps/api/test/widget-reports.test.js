@@ -131,6 +131,21 @@ it("creates one reply across concurrent retries, copies identity, and doesn't cr
   expect(await prisma.notification.count({ where: { kind: "GUEST_REPLY", subjectId: comment.id } })).toBe(1);
 });
 
+it("returns 404 and enqueues nothing when a deleted reply is replayed", async () => {
+  const { site, guest } = await setup();
+  const issue = await guest.issue(1);
+  const created = clientReplyResponseSchema.parse((await guest.reply(1, "More context").expect(201)).body.data).comment;
+  expect(await prisma.notification.count({ where: { kind: "GUEST_REPLY", subjectId: created.id } })).toBe(1);
+
+  await site.owner.as("delete", `${site.path}/issues/${issue.number}/comments/${created.id}`).expect(200);
+  expect(await prisma.issueComment.findUniqueOrThrow({ where: { id: created.id } }).then(row => row.deletedAt)).toBeInstanceOf(Date);
+
+  const replay = await guest.reply(1, "More context").expect(404);
+  expect(replay.body.code).toBe("NOT_FOUND");
+  expect(await prisma.issueComment.count()).toBe(1);
+  expect(await prisma.notification.count({ where: { kind: "GUEST_REPLY", subjectId: created.id } })).toBe(1);
+});
+
 it("rejects malformed cursors, invalid inputs and foreign origins, and advertises CORS GET", async () => {
   const { guest } = await setup();
   await guest.issue(1);

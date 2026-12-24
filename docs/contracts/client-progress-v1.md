@@ -130,7 +130,7 @@ Query: `limit` 1–100 (default 50) and `cursor` page the comments, **oldest fir
 - Queues a `GUEST_REPLY` notification in the same transaction (see notifications-v1).
 - Response is the comment in the section 5.2 shape, with `author.kind = "YOU"`.
 
-Idempotency is unique on `(guestLinkId, clientMutationId)`. The same ID with the same issue and body returns 200 and the original comment; a different issue or body returns 409 `IDEMPOTENCY_KEY_REUSED`. Concurrent duplicates create one row.
+Idempotency is unique on `(guestLinkId, clientMutationId)`. The same ID with the same issue and body returns 200 and the original comment; a different issue or body returns 409 `IDEMPOTENCY_KEY_REUSED`. Concurrent duplicates create one row. If the original reply has since been deleted by the team, a replay returns 404 `NOT_FOUND` and enqueues nothing.
 
 ## 6. Rate limits
 
@@ -207,7 +207,7 @@ Comment bodies never appear in error messages or logs.
 - A second link in the same round, and a link in another project, get 404 for each other's reports, and neither appears in the list or counts.
 - `INTERNAL` and deleted comments never appear; a description edit never leaks.
 - Every row of the section 4 table maps correctly.
-- A replayed reply returns 200 with one row; changed input returns 409; concurrent duplicates create one row.
+- A replayed reply returns 200 with one row; changed input returns 409; concurrent duplicates create one row. Replaying a reply the team deleted returns 404 `NOT_FOUND` and enqueues nothing.
 - A revoked link, an expired session and a closed round are refused for all three routes; a reply racing a revoke never lands after it.
 - The team timeline shows the reply with `guest` set. Every member role receives 403 on edit. Owners and admins can soft-delete, members receive 403 on delete, and deleted replies disappear from the widget report.
 
