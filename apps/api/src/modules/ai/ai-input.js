@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createAiEchoCheck, redactAiSecrets } from "./ai-secrets.js";
+import { createAiEchoCheck, hasAiSecretPattern, redactAiSecrets } from "./ai-secrets.js";
 
 export const aiIssueSelect = {
   id: true,
@@ -22,8 +22,8 @@ const jsonEscapes = { "<": "\\u003c", ">": "\\u003e", "&": "\\u0026" };
 // Defense in depth for the free-text fields in the allowlist. This cannot
 // reliably recognize names, addresses or secrets in novel formats.
 function redact(text, values) {
-  return redactAiSecrets(text, values)
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+  const normalized = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").normalize("NFKC");
+  return redactAiSecrets(normalized, values)
     .replace(/\b(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"'`]+/gi, REDACTED)
     .replace(/(^|[\s("'`])\/\/[a-z\d.-]+(?::\d+)?(?:[/?#][^\s<>"'`]*)?/gi, `$1${REDACTED}`)
     .replace(/((?:^|[\s("'`])\/[^\s?#<>"'`]+)[?#][^\s<>"'`]+/g, "$1")
@@ -104,7 +104,7 @@ export function prepareAiRequest(issue, candidates) {
   }));
   const matchesInputSecret = createAiEchoCheck(values);
   values.clear();
-  if (matchesInputSecret(input)) throw new Error("AI input could not be safely redacted");
+  if (hasAiSecretPattern(input) || matchesInputSecret(input)) throw new Error("AI input could not be safely redacted");
   return { input, matchesInputSecret };
 }
 

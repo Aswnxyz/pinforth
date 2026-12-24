@@ -70,6 +70,36 @@ async function setup({ enabled = true, limit = 300, issueFields = {}, slug } = {
 }
 
 const providerLimits = { rpm: 30, rpd: 1000, tpm: 8000, tpd: 200000 };
+
+it("keeps split, encoded and mixed-case secrets away from the provider", async () => {
+  const { secretFixtures } = await import("./secret-fixtures.js");
+  const { args } = await setup();
+  const provider = model();
+  let index = 0;
+  for (const secret of secretFixtures) {
+    for (const text of [secret.slice(0, 3) + "\u0001" + secret.slice(3), secret.toLowerCase(),
+      secret.replace(/[A-Za-z0-9]/g, c => String.fromCharCode(c.charCodeAt(0) + 0xfee0))]) {
+      await prisma.issue.update({ where: { id: args.issueId }, data: {
+        description: text, pageUrl: "https://example.com/" + encodeURIComponent(text),
+      } });
+      const clock = async () => new Date(Date.now() + index * 16 * 60 * 1000);
+      await createAiSuggestionRunner({ client: provider, clock })({ ...args, clientMutationId: "secret-" + index++ });
+      const input = provider.generate.mock.lastCall[0].input;
+      expect(input.description).toBe("[redacted]");
+      expect(input.pagePath).toBe("/[redacted]");
+    }
+  }
+});
+
+it("refuses a recognizable secret remaining after redaction before calling the provider", async () => {
+  const { args } = await setup({ issueFields: { description: "ghp_ABC[redacted]DEF123456789" } });
+  const provider = model();
+  await expect(createAiSuggestionRunner({ client: provider })(args)).rejects.toMatchObject({
+    code: "AI_UNAVAILABLE", details: { reason: "INVALID_INPUT" },
+  });
+  expect(provider.generate).not.toHaveBeenCalled();
+  expect(await prisma.aiSuggestion.count()).toBe(0);
+});
 const rateLimited = { status: 503, code: "AI_UNAVAILABLE", details: { reason: "RATE_LIMITED" } };
 
 function groqMock(behavior) {

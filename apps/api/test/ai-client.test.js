@@ -108,6 +108,10 @@ it("uses a local CLI OAuth profile only in the explicitly enabled client", async
     expect(await createAnthropicAiClient(options).isAvailable()).toBe(false);
     const local = createAnthropicAiClient({ ...options, allowLocalProfile: true });
     expect(await local.isAvailable()).toBe(true);
+    for (const explicit of [false, true]) {
+      const configured = createAiClient({ AI_PROVIDER: "anthropic", NODE_ENV: "development", NODE_ENV_EXPLICIT: explicit }, fetch);
+      expect(await configured.isAvailable()).toBe(explicit);
+    }
     expect(fetch).not.toHaveBeenCalled();
     await expect(local.generate({ kind: "WRITE_UP", input: {} })).resolves.toMatchObject({ output: writeUp });
     const headers = new Headers(fetch.mock.calls[0][1].headers);

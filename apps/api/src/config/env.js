@@ -7,6 +7,7 @@ import { z } from "zod";
 const currentDir = dirname(fileURLToPath(import.meta.url));
 
 config({ path: resolve(currentDir, "../../../../.env"), quiet: true });
+const explicitNodeEnv = process.env.NODE_ENV;
 
 const budgetLimit = (fallback) => z.preprocess(
   value => value === "" ? undefined : value,
@@ -89,6 +90,8 @@ const envSchema = z.object({
 });
 
 const parsed = envSchema
+  .refine(v => !v.AI_GENERATION_ENABLED || explicitNodeEnv !== undefined,
+    { path: ["NODE_ENV"], message: "NODE_ENV must be explicitly set when AI_GENERATION_ENABLED=true" })
   .refine(v => ![v.STORAGE_ENDPOINT, v.STORAGE_BUCKET, v.STORAGE_ACCESS_KEY_ID, v.STORAGE_SECRET_ACCESS_KEY].some(Boolean)
     || [v.STORAGE_ENDPOINT, v.STORAGE_BUCKET, v.STORAGE_ACCESS_KEY_ID, v.STORAGE_SECRET_ACCESS_KEY, v.ATTACHMENT_SIGNING_SECRET].every(Boolean),
     { message: "Storage requires endpoint, bucket, credentials and attachment signing secret" })
@@ -125,9 +128,9 @@ if (!parsed.success) {
   throw new Error(`Invalid environment configuration:\n${issues}`);
 }
 
-export const env = parsed.data;
+export const env = { ...parsed.data, NODE_ENV_EXPLICIT: explicitNodeEnv !== undefined };
 
 export function isAiGenerationEnabled() {
   // Production stays locked during the BE-5 deferral, even with an opt-in.
-  return env.AI_GENERATION_ENABLED === true && ["development", "test"].includes(env.NODE_ENV);
+  return env.NODE_ENV_EXPLICIT && env.AI_GENERATION_ENABLED === true && ["development", "test"].includes(env.NODE_ENV);
 }

@@ -2,10 +2,10 @@ import { createHmac, randomBytes } from "node:crypto";
 
 const redacted = "[redacted]";
 const secretPatterns = [
-  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/g,
-  /\b(?:pf_[a-z]+_|sk-ant-|gsk_|sk-(?:proj-)?|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{8,}\b/g,
-  /\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g,
-  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/gi,
+  /\b(?:pf_[a-z]+_|sk-ant-|gsk_|sk-(?:proj-)?|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[\w-]{8,}\b/gi,
+  /\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/gi,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/gi,
   /\bBearer\s+([a-z0-9._~+/-]{8,}=*)/gi,
   /\b(?:otp|passcode|(?:verification|one[ -]time|recovery) code)\s+(?:is|was)\s+(\d{4,8})\b/gi,
   /\b(?:card[ _-]?(?:number|digits))\s*[:=]\s*([\d -]{13,24})\b/gi,
