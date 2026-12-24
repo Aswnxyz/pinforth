@@ -18,13 +18,26 @@ export {
   updateIssueSchema,
 };
 
+const enumListSchema = (schema, label) => z.string().trim().min(1).transform((value, ctx) => {
+  const values = value.split(",").map((part) => part.trim());
+  const seen = new Set();
+  for (const part of values) {
+    if (!part || seen.has(part) || !schema.safeParse(part).success) {
+      ctx.addIssue({ code: "custom", message: `Invalid ${label} filter` });
+      return z.NEVER;
+    }
+    seen.add(part);
+  }
+  return values;
+});
+
 export const listIssuesQuerySchema = z
   .object({
     page: z.coerce.number().int().positive().default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
-    status: issueStatusSchema.optional(),
+    status: enumListSchema(issueStatusSchema, "status").optional(),
     type: issueTypeSchema.optional(),
-    priority: issuePrioritySchema.optional(),
+    priority: enumListSchema(issuePrioritySchema, "priority").optional(),
     assigneeId: z.union([z.string().uuid(), z.literal("me"), z.literal("unassigned")]).optional(),
     environmentId: z.string().uuid().optional(),
     search: z.string().trim().min(1).max(255).optional(),

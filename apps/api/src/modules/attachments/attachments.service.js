@@ -57,9 +57,13 @@ export async function uploadAttachment(scope, fields, file, rawBytes, direct = f
   const intent = await prisma.$transaction(async tx => {
     await authorizeAttachmentMember(tx, scope);
     await lockProject(tx, scope.projectId);
-    if (scope.approvalRequestId && !await tx.approvalRequest.findFirst({
-      where: { id: scope.approvalRequestId, projectId: scope.projectId }, select: { id: true },
-    })) throw notFound("Approval request not found");
+    if (scope.approvalRequestId) {
+      const approval = await tx.approvalRequest.findFirst({
+        where: { id: scope.approvalRequestId, projectId: scope.projectId }, select: { status: true },
+      });
+      if (!approval) throw notFound("Approval request not found");
+      if (approval.status !== "OPEN") throw error(409, "APPROVAL_NOT_OPEN", "The approval request is no longer open");
+    }
     const previous = await tx.attachment.findUnique({ where: { projectId_uploaderKey_clientUploadId: {
       projectId: scope.projectId, uploaderKey: key, clientUploadId: fields.clientUploadId,
     } } });

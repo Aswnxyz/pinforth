@@ -197,12 +197,12 @@ export function copyChecklist(project, environmentId, deploymentId, actorId, fro
         ...activeCheckFor(fromDeploymentId),
         item: { ...activeItems(project.id), checks: { none: activeCheckFor(deploymentId) } },
       },
-      select: { itemId: true, note: true },
+      select: { itemId: true },
     });
     const checkedAt = new Date();
     const { count: copied } = await tx.checklistCheck.createMany({
-      data: pending.map(({ itemId, note }) => ({
-        itemId, note, deploymentId, checkedById: actorId, checkedAt, copiedFromDeploymentId: fromDeploymentId,
+      data: pending.map(({ itemId }) => ({
+        itemId, note: null, deploymentId, checkedById: actorId, checkedAt, copiedFromDeploymentId: fromDeploymentId,
       })),
     });
     return { deploymentId, entries: serializeEntries(await readEntries(tx, project.id, deploymentId)), copied };

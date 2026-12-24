@@ -84,10 +84,12 @@ it("requires QA only while the policy is enabled and displays current work roles
   const t = await setup();
   await setWorkRoles(t, t.reviewer, ["DEVELOPER"]);
   const { fix: first } = data(await submit(t).expect(201));
-  await verify(t, first, { result: "FAIL", note: "Still broken" }).expect(201);
+  const stored = data(await verify(t, first, { result: "FAIL", note: "Still broken" }).expect(201)).verification;
 
   await setQaPolicy(t, true);
-  await error(verify(t, first, { result: "FAIL", note: "Still broken" }), 403, "QA_ROLE_REQUIRED");
+  // A replay of the result stored before the policy was enabled returns it.
+  expect(data(await verify(t, first, { result: "FAIL", note: "Still broken" }).expect(200)).verification)
+    .toMatchObject({ id: stored.id, result: "FAIL", note: "Still broken" });
   const { fix: second } = data(await submit(t, "fix-2", t.deployment.id, t.reviewer).expect(201));
   expect(second.submittedBy).toMatchObject({ id: t.reviewer.id, workRoles: ["DEVELOPER"] });
   await error(verify(t, second, { clientMutationId: "verify-2" }), 403, "QA_ROLE_REQUIRED");
@@ -112,6 +114,20 @@ it("requires QA only while the policy is enabled and displays current work roles
   });
   await removeMember(t.org.id, t.member.id, t.owner.id);
   expect((await attempts(t))[0].fix.submittedBy).toMatchObject({ id: t.reviewer.id, workRoles: [] });
+});
+
+it("replays a stored result after the QA label is removed but refuses a new one", async () => {
+  const t = await setup();
+  const { fix: first } = data(await submit(t).expect(201));
+  const { verification } = data(await verify(t, first, { result: "FAIL", note: "Still broken" }).expect(201));
+
+  await setWorkRoles(t, t.reviewer, ["DEVELOPER"]);
+  await setQaPolicy(t, true);
+  expect(data(await verify(t, first, { result: "FAIL", note: "Still broken" }).expect(200)).verification)
+    .toMatchObject({ id: verification.id, result: "FAIL", note: "Still broken" });
+
+  const { fix: second } = data(await submit(t, "fix-2").expect(201));
+  await error(verify(t, second, { clientMutationId: "verify-2" }), 403, "QA_ROLE_REQUIRED");
 });
 
 it("still allows the sole QA member to self-verify with the policy enabled", async () => {

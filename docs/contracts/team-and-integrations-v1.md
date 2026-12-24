@@ -1,6 +1,6 @@
 # Pinforth API Contract: Work Roles, CI Deployments, Workspace Overview and Reported-on Deployment (v1)
 
-**Status:** Ready for backend implementation
+**Status:** Implemented
 **Version:** 1.0.0
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/team-integrations.ts`
@@ -63,6 +63,8 @@ Fix and verification records in issue detail and attempt history add `workRoles`
 | `createdAt`, `expiresAt`, `lastUsedAt`, `revokedAt` | `expiresAt` 1–365 days after creation, default 365; `lastUsedAt` updated at most once a minute |
 
 A token is `pf_dep_` plus 32 random bytes as unpadded base64url. At most 10 active (unrevoked, unexpired) tokens per environment (409 `DEPLOY_TOKEN_LIMIT`), enforced under the environment lock.
+
+Deploy tokens belong to the environment. They stay active when their creator is demoted or leaves; managers revoke them.
 
 `Deployment` gains `createdByTokenId` (nullable FK `DeployToken`, SET NULL) and `createdByTokenName` (varchar(80), the name at the time). A deployment has a member creator or a token creator, never both.
 
