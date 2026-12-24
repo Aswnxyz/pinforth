@@ -9,7 +9,8 @@ export function createAiClient(config = env, fetch) {
   const options = { model: config.AI_MODEL || undefined, effort: config.AI_REASONING_EFFORT, fetch };
   if (config.AI_PROVIDER === "anthropic") {
     return createAnthropicAiClient({
-      ...options, apiKey: config.ANTHROPIC_API_KEY, allowLocalProfile: config.NODE_ENV === "development",
+      ...options, apiKey: config.ANTHROPIC_API_KEY,
+      allowLocalProfile: config.NODE_ENV_EXPLICIT === true && config.NODE_ENV === "development",
     });
   }
   return createGroqAiClient({ ...options, apiKey: config.GROQ_API_KEY });

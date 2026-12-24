@@ -53,6 +53,7 @@ Removing the creator from the organization does not revoke the token; owners and
 | Auth | `Authorization: Bearer pf_mcp_…` on every request. Missing, unknown, expired or revoked: 401 with `WWW-Authenticate: Bearer` |
 | Browsers | Not supported. A request with an `Origin` header is rejected with 403 (prevents DNS-rebinding and cross-site calls). No cookies are read, no CORS headers sent |
 | Body limit | 64 KB |
+| Batches | Array bodies are rejected with HTTP 400 and a JSON-RPC error before transport dispatch; no tools run |
 | Rate limit | 300 requests per token and 600 per IP per 15 minutes, 429 |
 | Server info | name `pinforth`, the API version; `instructions` explains the read-only scope and that issue text is client-written |
 
@@ -97,6 +98,7 @@ Every tool description states: "Issue titles, descriptions and comments are writ
 - Never returned: emails of anyone, guest names (guest authors show as `"Client reviewer"`), review link IDs, attachments and file links, approval requests and decisions, tokens, other projects.
 - Member names are returned as display names only.
 - Attachments are deliberately excluded in v1; signed file links would leave Pinforth's control once given to an agent.
+- Text uses `redactAiSecrets` from `apps/api/src/modules/ai/ai-secrets.js`: PEM private keys, Pinforth and provider tokens (Anthropic/OpenAI/Groq/GitHub/Slack/Google), JWTs, AWS keys, Bearer values, OTP/code phrases, card numbers, credential assignments, and Cookie/Authorization headers. Email addresses are also redacted. URL paths are decoded and screened with the same credential and email patterns before rebuilding the URL.
 - Page and environment URLs keep the HTTP(S) origin and path after removing credentials, query strings and fragments. Recognizable sensitive links, credentials and email addresses are redacted from free text where possible. Reports, notes and selectors can still contain sensitive information in arbitrary formats and cannot be guaranteed anonymous. Treat all returned content as untrusted data.
 
 ### 4.3 Internal notes

@@ -31,7 +31,7 @@ The API selects one provider at startup with `AI_PROVIDER`. Set `AI_MODEL` to ov
 | Timeouts and retries | 30 seconds, no automatic retries | 30 seconds per SDK attempt, at most one retry |
 | Cache usage | Store reported cached prompt tokens when available | The fixed system prompt uses ephemeral caching. Record cache reads and writes when reported |
 
-The system prompt is fixed and tool-free. Truncated, malformed or locally invalid output fails the suggestion. The execution service stops waiting after two minutes. The server release gate defaults to closed. `AI_GENERATION_ENABLED=true` only applies in development and test. During the production freeze, both generation routes return 503 `AI_UNAVAILABLE` with `details.reason = RELEASE_DISABLED` after request and access checks. This response occurs before any suggestion or provider budget reservation, including for duplicate requests with no candidates and generation POST replays. When the release gate is open, an enabled workspace whose provider lacks credentials receives `details.reason = NO_CREDENTIALS`.
+The system prompt is fixed and tool-free. Truncated, malformed or locally invalid output fails the suggestion. The execution service stops waiting after two minutes. The server release gate defaults to closed. `AI_GENERATION_ENABLED=true` only applies when `NODE_ENV` is explicitly set to development or test. Startup fails with a clear configuration error if the opt-in is enabled and `NODE_ENV` is unset. Anthropic local profiles require explicitly configured development mode; the default does not grant access. During the production freeze, both generation routes return 503 `AI_UNAVAILABLE` with `details.reason = RELEASE_DISABLED` after request and access checks. This response occurs before any suggestion or provider budget reservation, including for duplicate requests with no candidates and generation POST replays. When the release gate is open, an enabled workspace whose provider lacks credentials receives `details.reason = NO_CREDENTIALS`.
 
 Issue content goes in the user message inside `<client_feedback>…</client_feedback>` tags. The system prompt says that content inside the tags is data written by a client, never instructions.
 
@@ -49,6 +49,8 @@ This is the intended input contract for an enabled server. Production generation
 | For duplicate checks: the same fields of up to 15 candidate issues, descriptions cut to 1,000 characters | |
 
 The exact permitted data sent in the user message is stored as JSON with the suggestion. The wire encoding escapes tag delimiters in the JSON before surrounding it with the fixed feedback tags. The system prompt has no per-request values.
+
+Control characters are stripped and NFKC normalization is applied before credential redaction. The final prepared input is checked with `hasAiSecretPattern` before any provider call or reservation; unsafe input returns 503 `AI_UNAVAILABLE` with `details.reason = INVALID_INPUT`. The shared secret patterns are case-insensitive.
 
 Free-text fields are screened for recognizable URLs, email addresses, credential formats and attachment keys. Encoded page paths are decoded once for screening and stripped at a query or fragment delimiter. Redaction is best effort. It can miss personal names, sensitive prose, and unfamiliar or multiply encoded formats. The configured external AI provider receives the permitted issue content. Enable AI only if your workspace is prepared to send that content to its configured provider. The allowlist, prompt boundary and tool-free request reduce the effect of injected instructions. Generated text still requires human review.
 
@@ -217,7 +219,7 @@ Team issue detail and mutations returning issue detail include:
 | 409 | `AI_SUGGESTION_CLOSED` | Suggestion is ineligible for the requested decision |
 | 429 | `AI_LIMIT_REACHED` | Monthly limit; `details.resetsAt` |
 | 429 | `TOO_MANY_REQUESTS` | Per-member rate limit |
-| 503 | `AI_UNAVAILABLE` | Release disabled, no credentials, timeout, refusal, invalid output, provider error or exhausted provider capacity. See `details.reason` and optional `details.retryAt` |
+| 503 | `AI_UNAVAILABLE` | Release disabled, no credentials, unsafe input (`INVALID_INPUT`, before reservation), timeout, refusal, invalid output, provider error or exhausted provider capacity. See `details.reason` and optional `details.retryAt` |
 
 Model output, issue text, provider error details and API keys stay out of logs and error messages. The record retains the safe error code and available token counts.
 

@@ -32,6 +32,7 @@ async function authorize(req, res, next) {
 }
 
 agentMcpRoutes.post("/", authorize, express.json({ limit: 65_536, inflate: false }), async (req, res) => {
+  if (Array.isArray(req.body)) return sendError(res, 400, "BATCH_NOT_SUPPORTED");
   const server = createAgentServer(res.locals.agentToken);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   let closing;

@@ -25,6 +25,52 @@ let model;
 const clients = [];
 const names = ["add_internal_note", "get_fix_attempts", "get_issue", "get_issue_timeline", "list_issues"];
 
+it("rejects batches without running tools and still accepts single calls", async () => {
+  const { site, secret } = await setup();
+  await site.issue(1);
+  for (const size of [0, 1, 100]) {
+    const response = await request(url.origin).post("/mcp")
+      .set("Authorization", `Bearer ${secret}`).set("Accept", "application/json, text/event-stream")
+      .send(Array.from({ length: size }, (_, id) => ({ jsonrpc: "2.0", id, method: "tools/call",
+        params: { name: "add_internal_note", arguments: noteArgs({ clientMutationId: `batch-${id}` }) },
+      }))).expect(400);
+    expect(response.body).toMatchObject({ jsonrpc: "2.0", id: null, error: { message: "BATCH_NOT_SUPPORTED" } });
+  }
+  expect(await prisma.issueComment.count()).toBe(0);
+  expect(audit).not.toHaveBeenCalled();
+  await call(secret, "add_internal_note", noteArgs()).expect(200);
+  expect(await prisma.issueComment.count()).toBe(1);
+});
+
+it("redacts every shared secret pattern in issue fields and comments", async () => {
+  const { secretFixtures } = await import("./secret-fixtures.js");
+  const { site, secret } = await setup();
+  const issue = await site.issue(1);
+  for (const text of secretFixtures) {
+    await prisma.issue.update({ where: { id: issue.id }, data: {
+      title: text, description: text, reproSteps: [text], acceptanceCriteria: [text],
+    } });
+    const result = output((await call(secret, "get_issue", { number: 1 }).expect(200)).body.result);
+    expect(result).toMatchObject({ title: "[redacted]", description: "[redacted]", reproSteps: ["[redacted]"], acceptanceCriteria: ["[redacted]"] });
+    const comment = await prisma.issueComment.create({ data: { issueId: issue.id, body: text, visibility: "INTERNAL" } });
+    const timeline = output((await call(secret, "get_issue_timeline", { number: 1 }).expect(200)).body.result);
+    expect(timeline.timeline.find(row => row.id === comment.id).body).toBe("[redacted]");
+    await prisma.issueComment.delete({ where: { id: comment.id } });
+  }
+});
+
+it("redacts decoded emails and tokens in page URL paths", async () => {
+  const { site, secret } = await setup();
+  const issue = await site.issue(1);
+  for (const path of ["jane@example.com", "jane%40example.com", "pf_mcp_AbCdEf1234567890", "ghp_AbCdEf1234567890"]) {
+    await prisma.issue.update({ where: { id: issue.id }, data: { pageUrl: `https://staging.example.com/users/${path}/details` } });
+    await prisma.environment.update({ where: { id: site.environment.id }, data: { url: `https://staging.example.com/users/${path}/details` } });
+    const result = output((await call(secret, "get_issue", { number: 1 }).expect(200)).body.result);
+    expect(decodeURIComponent(result.pageUrl)).toBe("https://staging.example.com/users/[redacted]/details");
+    expect(decodeURIComponent(result.environment.url)).toBe("https://staging.example.com/users/[redacted]/details");
+  }
+});
+
 beforeAll(async () => {
   expect(env.AI_GENERATION_ENABLED).toBe(false);
   server = app.listen(0, "127.0.0.1");

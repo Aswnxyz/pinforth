@@ -242,7 +242,7 @@ export function createAiSuggestionRunner({
       try {
         prepared = prepareAiRequest(issue, candidates);
       } catch {
-        throw aiUnavailable("INVALID_OUTPUT");
+        throw aiUnavailable("INVALID_INPUT");
       }
       const { input, matchesInputSecret } = prepared;
       const { id } = await tx.aiSuggestion.create({
