@@ -135,13 +135,14 @@ describe("issue client", () => {
     await listIssues(
       ORG_ID,
       PROJECT,
-      { status: "NEW", priority: null, type: "BUG", assignee: "unassigned" },
+      { status: ["NEW", "IN_PROGRESS"], priority: ["HIGH"], type: "BUG", assignee: "unassigned" },
       2,
     );
 
     const params = new URL(calls[0].url).searchParams;
     expect(Object.fromEntries(params)).toEqual({
-      status: "NEW",
+      status: "NEW,IN_PROGRESS",
+      priority: "HIGH",
       type: "BUG",
       assigneeId: "unassigned",
       page: "2",
@@ -333,8 +334,8 @@ describe("issueListQuery", () => {
   });
 
   it("changes with every filter, so each filter set loads separately", () => {
-    expect(issueListQuery({ ...NO_FILTERS, status: "CLOSED" })).not.toBe(
-      issueListQuery({ ...NO_FILTERS, priority: "LOW" }),
+    expect(issueListQuery({ ...NO_FILTERS, status: ["CLOSED"] })).not.toBe(
+      issueListQuery({ ...NO_FILTERS, priority: ["LOW"] }),
     );
   });
 });

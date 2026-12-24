@@ -28,6 +28,9 @@ export const CLOSE_REASONS = ["RESOLVED", "WONT_FIX", "DUPLICATE", "NOT_A_BUG", 
 export const ISSUE_TYPES = ["BUG", "DESIGN", "CONTENT", "SUGGESTION"] as const;
 export const ISSUE_PRIORITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
 export const ISSUE_SOURCES = ["DASHBOARD", "WIDGET"] as const;
+/** What the workspace overview counts as open and as high priority. */
+export const OPEN_ISSUE_STATUSES = ["NEW", "IN_PROGRESS", "READY_FOR_VERIFICATION"] as const;
+export const HIGH_ISSUE_PRIORITIES = ["HIGH", "CRITICAL"] as const;
 
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 export type IssueType = (typeof ISSUE_TYPES)[number];
@@ -124,12 +127,13 @@ export interface IssuePage {
 }
 
 /**
- * List filters. `assignee` is a membership id, `"me"` for the caller, or
+ * List filters. `status` and `priority` hold one or more values in list order,
+ * or null for any. `assignee` is a membership id, `"me"` for the caller, or
  * `"unassigned"`.
  */
 export interface IssueFilters {
-  status: IssueStatus | null;
-  priority: IssuePriority | null;
+  status: IssueStatus[] | null;
+  priority: IssuePriority[] | null;
   type: IssueType | null;
   assignee: string | null;
 }
@@ -457,14 +461,22 @@ const issuePath = (orgId: string, projectSlug: string, number: number) =>
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Filters from a link such as `?status=READY_FOR_VERIFICATION&assignee=me`; anything unknown is ignored. */
+/** Values of a comma-separated list in list order; null if any is unknown or repeated. */
+function pickList<T extends string>(values: readonly T[], value: string | null): T[] | null {
+  if (value === null) return null;
+  const parts = value.split(",");
+  const known = parts.every((part) => (values as readonly string[]).includes(part));
+  return known && new Set(parts).size === parts.length ? values.filter((item) => parts.includes(item)) : null;
+}
+
+/** Filters from a link such as `?status=NEW,IN_PROGRESS&assignee=me`; anything unknown is ignored. */
 export function filtersFromSearch(search: Pick<URLSearchParams, "get">): IssueFilters {
   const pick = <T extends string>(values: readonly T[], value: string | null) =>
     value !== null && (values as readonly string[]).includes(value) ? (value as T) : null;
   const assignee = search.get("assignee");
   return {
-    status: pick(ISSUE_STATUSES, search.get("status")),
-    priority: pick(ISSUE_PRIORITIES, search.get("priority")),
+    status: pickList(ISSUE_STATUSES, search.get("status")),
+    priority: pickList(ISSUE_PRIORITIES, search.get("priority")),
     type: pick(ISSUE_TYPES, search.get("type")),
     assignee: assignee === "me" || assignee === "unassigned" || (assignee !== null && UUID.test(assignee)) ? assignee : null,
   };
@@ -477,8 +489,8 @@ export function filtersFromSearch(search: Pick<URLSearchParams, "get">): IssueFi
 export function issueListQuery(filters: IssueFilters, page = 1): string {
   const params = new URLSearchParams();
 
-  if (filters.status) params.set("status", filters.status);
-  if (filters.priority) params.set("priority", filters.priority);
+  if (filters.status) params.set("status", filters.status.join(","));
+  if (filters.priority) params.set("priority", filters.priority.join(","));
   if (filters.type) params.set("type", filters.type);
   if (filters.assignee) params.set("assigneeId", filters.assignee);
   if (page > 1) params.set("page", String(page));

@@ -1,8 +1,9 @@
 import { workspaceOverviewSchema, type OverviewCounts, type WorkspaceOverview } from "@pinforth/shared";
 import { apiFetch } from "@/lib/auth/api";
+import { HIGH_ISSUE_PRIORITIES, OPEN_ISSUE_STATUSES } from "@/lib/issues/api";
 import type { LoadState } from "@/lib/issues/issue-loading";
 
-/** The workspace overview: docs/contracts/team-and-integrations-v1.md §5. */
+/** The workspace overview: docs/contracts/team-and-integrations-v1.md §4. */
 
 export type { OverviewCounts, WorkspaceOverview };
 
@@ -22,20 +23,20 @@ export async function loadWorkspaceOverview(orgId: string): Promise<LoadState<Wo
 
 export type OverviewMetric = keyof OverviewCounts;
 
-/**
- * Where each number leads. The issue list takes one status and one priority,
- * so "open" and "high priority" open the project's full list.
- */
+/** Where each number leads: a list holding exactly the issues it counts. */
 export function overviewHref(orgSlug: string, projectSlug: string, metric: OverviewMetric): string {
   const project = `/w/${encodeURIComponent(orgSlug)}/projects/${encodeURIComponent(projectSlug)}`;
+  const open = `status=${OPEN_ISSUE_STATUSES.join(",")}`;
   switch (metric) {
     case "awaitingApproval":
       return `${project}/release`;
     case "waitingForTest":
       return `${project}/issues?status=READY_FOR_VERIFICATION`;
     case "assignedToMe":
-      return `${project}/issues?assignee=me`;
-    default:
-      return `${project}/issues`;
+      return `${project}/issues?assignee=me&${open}`;
+    case "highPriorityOpen":
+      return `${project}/issues?${open}&priority=${HIGH_ISSUE_PRIORITIES.join(",")}`;
+    case "open":
+      return `${project}/issues?${open}`;
   }
 }

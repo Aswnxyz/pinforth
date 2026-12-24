@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Deployment, LatestDeployment } from "@/lib/deployments/api";
 import { formatDeploymentTime, newestDeployment } from "@/lib/deployments/deployment-values";
 import { DeployTokens } from "./deploy-tokens";
@@ -34,7 +34,10 @@ export function EnvironmentDeployments({
   onLogin: () => void;
 }) {
   const id = useId();
-  const [open, setOpen] = useState(false);
+  const anchorId = `deployments-${environment.id}`;
+  // "Reported on" links from an issue land here with the history to open. Mounted
+  // only after the project loads in the browser, so the hash can be read here.
+  const [open, setOpen] = useState(() => window.location.hash === `#${anchorId}`);
   const [tokensOpen, setTokensOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   // Recorded here since the project was read, so the line updates without a reload.
@@ -42,6 +45,11 @@ export function EnvironmentDeployments({
   const [notice, setNotice] = useState<string | null>(null);
   const [historyToken, setHistoryToken] = useState(0);
   const shown = newestDeployment<LatestDeployment>(latest, recorded);
+  const anchor = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (window.location.hash === `#${anchorId}`) anchor.current?.scrollIntoView({ block: "start" });
+  }, [anchorId]);
 
   function handleRecorded(deployment: Deployment, message: string) {
     setRecorded((current) => newestDeployment(current, deployment));
@@ -51,8 +59,7 @@ export function EnvironmentDeployments({
   }
 
   return (
-    // "Reported on" links from an issue land here.
-    <div id={`deployments-${environment.id}`} className="scroll-mt-20 space-y-1">
+    <div ref={anchor} id={anchorId} className="scroll-mt-20 space-y-1">
       <p className="text-sm text-muted-foreground">
         {shown ? (
           <>
