@@ -70,7 +70,7 @@ Generation requires both the server release gate and the workspace preference to
 Limits, checked before calling the model:
 
 - Monthly: a new call when `usedThisMonth >= aiMonthlyLimit` returns 429 `AI_LIMIT_REACHED` with `details: { resetsAt }`. Enforced under a lock on the organization row so concurrent calls can't overshoot.
-- Per member per project: 20 calls in a rolling 15 minutes, 429 `TOO_MANY_REQUESTS`. Both quotas count reserved suggestion rows, including failed requests. A replay does not reserve another call.
+- Per member per project: 20 calls in a rolling 15 minutes, 429 `TOO_MANY_REQUESTS`. Count the member's reservations in the current project; deleting an issue keeps them counted there. A deleted project's reservations no longer count toward any project's limit (a new project starts with its own allowance anyway), but they still count toward the monthly workspace limit. Other projects, members and organizations remain isolated. Both quotas count reserved suggestion rows, including failed requests. A replay does not reserve another call.
 - `GET …/similar` (section 7.1) uses no AI and has neither limit nor switch.
 
 ### 4.1 Groq provider budget
@@ -91,7 +91,7 @@ Apply the migrations in section 12 before deploying the updated API. The provide
 | Column | Notes |
 | --- | --- |
 | `id` | UUID |
-| `organizationId`, `projectId`, `issueId` | FKs; issue cascade |
+| `organizationId`, `projectId`, `issueId` | Organization FK cascades; nullable issue and project SET NULL; counts survive deletion |
 | `kind` | `WRITE_UP` or `DUPLICATES` |
 | `status` | `RUNNING`, `READY`, `FAILED`, `APPLIED`, `DISMISSED` |
 | `requestedById` | FK `User`, SET NULL |
@@ -109,6 +109,8 @@ Apply the migrations in section 12 before deploying the updated API. The provide
 Flow: insert `RUNNING` (counts against the limit) → call the model outside any transaction → update to `READY` or `FAILED`. A `RUNNING` row at least two minutes old reconciles to `FAILED / TIMEOUT` on replay or a scoped reconciliation. A late reply cannot overwrite a terminal result. A final refusal records `REFUSED`, and truncated, unparseable or invalid output records `INVALID_OUTPUT`.
 
 Idempotency keys are scoped to the requesting member and organization. The same `clientMutationId` for the same issue and suggestion kind returns the existing terminal suggestion (200) without another call, including failures. The key is looked up before the workspace `AI_DISABLED` and provider `NO_CREDENTIALS` checks, so a finished suggestion can be replayed after AI is turned off for the workspace (or credentials are removed) and still returns 200; `RELEASE_DISABLED` keeps its documented order and still blocks replays. A `RUNNING` request returns 409 `AI_REQUEST_IN_PROGRESS`. Reusing the key for a different issue or kind in the same organization returns 409 `IDEMPOTENCY_KEY_REUSED`.
+
+Deleting an issue or project preserves its suggestion reservations and monthly usage count, including every suggestion status. Orphaned suggestions remain usage records and are never returned through issue- or project-scoped reads or decisions. A generation request whose issue is deleted while the model runs stores the outcome and returns 404 `NOT_FOUND`.
 
 ## 6. Write-up suggestions
 
@@ -251,6 +253,8 @@ Render all AI output and client text as plain text.
 ## 12. Rollout
 
 Run `pnpm --filter @pinforth/api exec prisma migrate deploy` before starting the updated API and regenerate Prisma through the build. After the AI foundation and budget migrations, Prisma applies the write-up and duplicate migrations, the two MCP migrations in author-kind then agent-access order, and `20261212120000_ai_suggestion_safety_policy`. The duplicate migration requires permission to install `pg_trgm` if it is absent. The policy migration adds a nullable version column and preserves historical records. The server release gate adds no migration. Set `NODE_ENV=production` on production API instances.
+
+Pre-launch BE-6 uses `20261224000000_ai_quota_retention`. Apply it with the normal migration deploy before starting the updated API and regenerate Prisma. Its up migration and `down.sql` are guarded for replay. Rollback restores NOT NULL and cascading issue/project foreign keys only when no orphaned rows exist; otherwise it fails atomically without deleting usage. Restore valid references before attempting rollback; never discard usage to make rollback succeed.
 
 ## 13. Follow-up fixes
 
