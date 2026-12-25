@@ -11,6 +11,7 @@ const dev = process.argv.includes("--dev");
 
 // Same variable the web app uses, so both talk to the same API.
 const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
+const { version } = JSON.parse(readFileSync(resolve(pkg, "package.json"), "utf8"));
 const BUDGET_BYTES = 30 * 1024;
 
 const options = {
@@ -22,7 +23,7 @@ const options = {
   minify: !dev,
   sourcemap: dev ? "inline" : false,
   legalComments: "none",
-  define: { __PINFORTH_API__: JSON.stringify(apiUrl) },
+  define: { __PINFORTH_API__: JSON.stringify(apiUrl), __PINFORTH_WIDGET_VERSION__: JSON.stringify(version) },
   logLevel: "info",
 };
 

@@ -100,14 +100,14 @@ export function imageField({
   return h(
     "div",
     { className: "image-field" },
-    h("p", { className: "label" }, "Screenshots (optional)"),
+    h("p", { className: "label" }, "Photos (optional)"),
     list,
     items.some((item) => item.status === "failed") ? h("p", { className: "note" }, "Images that couldn’t be added won’t be sent.") : null,
     kept < MAX_IMAGES
       ? h(
           "div",
           { className: "row" },
-          h("button", { type: "button", className: "btn", disabled, onClick: () => input.click() }, "Add image"),
+          h("button", { type: "button", className: "btn", disabled, onClick: () => input.click() }, "Add photo"),
         )
       : h("p", { className: "note" }, "That’s the most images for one report (3)."),
     h("p", { className: "note" }, "JPEG, PNG or WebP up to 10 MB. You can also paste a screenshot."),

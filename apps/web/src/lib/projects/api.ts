@@ -1,3 +1,4 @@
+import { environmentWidgetStatusSchema, type EnvironmentWidgetStatus } from "@pinforth/shared";
 import { apiFetch, type ApiResult } from "@/lib/auth/api";
 import { isLatestDeployment, type LatestDeployment } from "@/lib/deployments/api";
 
@@ -36,6 +37,11 @@ export interface Environment {
    * detail read carries it; environment create/edit responses leave it out.
    */
   latestDeployment?: LatestDeployment | null;
+  /**
+   * When the widget script last loaded on this site (client-experience-v1 D6).
+   * Undefined when the API doesn't send it; null until it has been seen.
+   */
+  widget?: EnvironmentWidgetStatus;
 }
 
 /** The detail read carries the project's environments. */
@@ -110,7 +116,8 @@ function isEnvironment(value: unknown): value is Environment {
     isString(value.updatedAt) &&
     (value.latestDeployment === undefined ||
       value.latestDeployment === null ||
-      isLatestDeployment(value.latestDeployment))
+      isLatestDeployment(value.latestDeployment)) &&
+    (value.widget === undefined || environmentWidgetStatusSchema.safeParse(value.widget).success)
   );
 }
 

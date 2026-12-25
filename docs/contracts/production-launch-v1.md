@@ -178,7 +178,7 @@ Run on production, with a test workspace that is deleted afterwards.
 - Add a client on the Clients page, opening the review from the invite form; open the invite on a phone; report a problem in one box with a photo from the phone; close the browser, reopen the staging site the next day and confirm the Feedback button is still there; reply as the client; see the report, photo and report timing in the dashboard.
 - Open a one-off review link as a second guest and submit a report (the fallback path).
 - Move the client's issue through fix, test and verify; the client sees the progress in the widget on a laptop, signed in from the same invite link.
-- Remove the client; their devices lose the Feedback button on the next page load.
+- Remove the client; on their next visit (the widget checks at most every 15 minutes) their devices lose the Feedback button.
 - Send an approval request to two approvers; both receive links; one approves, one requests changes; record a decision on someone's behalf with evidence; download both sign-off PDFs.
 - Create a coding-agent token and list issues through `/mcp`; revoke it and confirm 401.
 - Confirm AI generation reports unavailable (D1).

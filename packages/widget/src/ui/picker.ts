@@ -31,7 +31,7 @@ export function startPicker({
   const banner = h(
     "div",
     { className: "banner", popover: "manual", role: "status" },
-    h("span", {}, "Click the part of the page with the problem · Esc to cancel"),
+    h("span", {}, "Tap or click the part of the page with the problem · Esc to cancel"),
     cancel,
   );
   layer.append(highlight, banner);

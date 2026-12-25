@@ -1,5 +1,7 @@
 import { exchangeHandoff } from "./api";
 import { readHandoffCode, scrubHandoff } from "./handoff";
+import { sendSeen } from "./seen";
+import { checkReviewerSession } from "./session-check";
 import { loadSession, saveSession, sessionMatchesOrigin } from "./session";
 import { mountWidget } from "./widget";
 
@@ -9,8 +11,9 @@ import { mountWidget } from "./widget";
  *   <script src="https://app.pinforth.com/widget/v1.js"></script>
  *
  * It stays invisible to ordinary visitors. It only appears for a reviewer who
- * arrived through a Pinforth review link (`#pf_handoff=…`), or who already
- * has a review session in this tab.
+ * arrived through a Pinforth review or invite link (`#pf_handoff=…`), or who
+ * already has a session: this tab's one-off review, or an invited client's
+ * device session.
  */
 
 declare global {
@@ -34,6 +37,7 @@ function boot() {
   window.__pinforthWidget = true;
 
   const apiBase = apiBaseFrom(document.currentScript);
+  sendSeen(apiBase, __PINFORTH_WIDGET_VERSION__);
 
   // Read and remove the code first, before the website's router sees it.
   const code = readHandoffCode(window.location.hash);
@@ -43,7 +47,12 @@ function boot() {
   const existing = stored && sessionMatchesOrigin(stored, window.location.origin) ? stored : null;
 
   if (!code) {
-    if (existing) whenBodyReady(() => mountWidget({ apiBase, session: existing, view: { kind: "collapsed" } }));
+    if (existing) {
+      whenBodyReady(() => {
+        const widget = mountWidget({ apiBase, session: existing, view: { kind: "collapsed" } });
+        void checkReviewerSession(apiBase, existing, () => widget.destroy());
+      });
+    }
     return;
   }
 

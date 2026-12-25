@@ -21,6 +21,7 @@ import {
 const CODE = "pf_hc_SLPz_bJ4aVAT7LorHzROy0zCfVWW6XHX";
 
 const session: WidgetSession = {
+  kind: "GUEST",
   token: "pf_ws_7e930182417df8a95628103759247190",
   expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
   projectName: "Portal",
@@ -133,9 +134,7 @@ describe("widget API client", () => {
   });
 
   const input: WidgetIssueInput = {
-    title: "Overlap",
-    type: "BUG",
-    priority: "HIGH",
+    description: "The checkout button overlaps the footer",
     pageUrl: "https://staging.acme.com/checkout",
     context: { viewport: { width: 390, height: 844 } },
     clientMutationId: "8b2f9a7e-6f0c-4d5e-9a1b-2c3d4e5f6a7b",
@@ -170,7 +169,7 @@ describe("widget API client", () => {
   it("maps validation errors to fields", async () => {
     stubFetch(() =>
       jsonResponse(
-        { success: false, message: "Request validation failed", details: [{ path: "title", message: "Title is required" }] },
+        { success: false, message: "Request validation failed", details: [{ path: "description", message: "Description is required" }] },
         400,
       ),
     );
@@ -178,7 +177,7 @@ describe("widget API client", () => {
       status: "rejected",
       message: "Request validation failed",
       code: null,
-      fields: { title: "Title is required" },
+      fields: { description: "Description is required" },
     });
   });
 });

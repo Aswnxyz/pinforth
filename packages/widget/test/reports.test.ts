@@ -5,6 +5,7 @@ import type { WidgetSession } from "../src/session";
 /** Pins docs/contracts/client-progress-v1.md from the widget's side. */
 
 const session: WidgetSession = {
+  kind: "GUEST",
   token: "pf_ws_7e930182417df8a95628103759247190",
   expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
   projectName: "Portal",
@@ -193,7 +194,7 @@ describe("your reports", () => {
     expect(panelText()).toContain("unexpected response");
     button("Try again").click();
     await flush();
-    expect(panelText()).toContain("You haven’t sent any reports in this review yet.");
+    expect(panelText()).toContain("You haven’t sent any reports yet.");
   });
 
   it("ends the review when the round is closed or the session stops working", async () => {

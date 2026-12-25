@@ -192,6 +192,8 @@ Rate limits: the existing per-IP and per-session widget limits apply per reviewe
 **FE-3. Widget session and launcher** (`packages/widget`)
 - **Storage:** reviewer sessions in `localStorage` for that site; guest-link sessions stay in `sessionStorage`.
 - **On load:** the Feedback button shows whenever a stored session exists; a 401 clears it and hides the button.
+- **Session check:** on page load, at most every 15 minutes per device, a reviewer session calls `GET /widget/reports?limit=1`, so a removed client loses the button on their next visit and `lastSeenAt` reflects visits. Only a 401 ends the session.
+- **Local expiry:** the stored expiry is the first 30 days; since the server extends it on use, the widget only treats a session as expired past the 90-day cap and otherwise relies on the 401.
 - **Install check:** sends `POST /widget/seen` with its version at most once every 6 hours per browser (timestamp in `localStorage`), for every visitor, signed in or not. Failures are ignored.
 - **Menu:** "Sign out on this device".
 
