@@ -1,12 +1,15 @@
 import { z } from "zod";
 
-/** docs/contracts/client-experience-v1.md. New exports only; existing schemas change with the backend tasks. */
+/**
+ * docs/contracts/client-experience-v1.md. New exports only; existing schemas change with the backend tasks.
+ * Sections are marked 12a (before the pilot) or 12b-A/B/C (built only if the pilot asks for them).
+ */
 
 const noNullCharacter = (value: string) => !value.includes("\0");
 const text = (max: number) => z.string().trim().max(max).refine(noNullCharacter, "Invalid character");
 const datetime = z.iso.datetime();
 
-// Tokens ------------------------------------------------------------------------
+// Tokens (12a) ------------------------------------------------------------------
 
 export const REVIEWER_LINK_PREFIX = "pf_rl_";
 export const REVIEWER_HANDOFF_PREFIX = "pf_rh_";
@@ -17,7 +20,7 @@ export const REVIEWER_SESSION_MAX_DAYS = 90;
 const reviewerLinkTokenSchema = z.string().trim().regex(new RegExp(`^${REVIEWER_LINK_PREFIX}[A-Za-z0-9_-]{32}$`), "Invalid link");
 const reviewerEmailSchema = z.string().trim().toLowerCase().email("Invalid email address").max(320);
 
-// Team: reviewers ---------------------------------------------------------------
+// Team: reviewers (12a) ---------------------------------------------------------
 
 export const reviewerStatusSchema = z.enum(["INVITED", "ACTIVE", "REMOVED"]);
 export type ReviewerStatus = z.infer<typeof reviewerStatusSchema>;
@@ -39,6 +42,7 @@ export const reviewerSummarySchema = z.strictObject({
   invitedAt: datetime,
   lastSeenAt: datetime.nullable(),
   activeDevices: z.number().int().min(0),
+  /** Always true until 12b-C. */
   emailUpdates: z.boolean(),
 });
 export type ReviewerSummary = z.infer<typeof reviewerSummarySchema>;
@@ -61,7 +65,7 @@ export const reviewerInviteResultSchema = z.strictObject({
 });
 export type ReviewerInviteResult = z.infer<typeof reviewerInviteResultSchema>;
 
-// Client sign-in ----------------------------------------------------------------
+// Client sign-in (12a; target and unsubscribe are 12b-C) ------------------------
 
 export const reviewerOpenSchema = z.strictObject({ token: reviewerLinkTokenSchema });
 export type ReviewerOpenInput = z.infer<typeof reviewerOpenSchema>;
@@ -73,7 +77,7 @@ export const reviewerLandingSchema = z.strictObject({
   project: z.strictObject({ name: z.string() }),
   /** Environments with an ACTIVE review round. */
   environments: z.array(reviewEnvironmentSchema),
-  /** Set for an email link about one report. */
+  /** Set for a 12b-C email link about one report; null in 12a. */
   target: z.strictObject({ environmentId: z.uuid(), path: z.string().startsWith("/").max(2048) }).nullable(),
 });
 export type ReviewerLanding = z.infer<typeof reviewerLandingSchema>;
@@ -94,7 +98,7 @@ export type ReviewerLinkRequestInput = z.infer<typeof reviewerLinkRequestSchema>
 export const reviewerUnsubscribeSchema = z.strictObject({ token: z.string().trim().min(1).max(512) });
 export type ReviewerUnsubscribeInput = z.infer<typeof reviewerUnsubscribeSchema>;
 
-// Widget: install check ---------------------------------------------------------
+// Widget: install check (12a) ---------------------------------------------------
 
 export const WIDGET_SEEN_INTERVAL_HOURS = 6;
 
@@ -110,7 +114,7 @@ export const environmentWidgetStatusSchema = z.strictObject({
 }).nullable();
 export type EnvironmentWidgetStatus = z.infer<typeof environmentWidgetStatusSchema>;
 
-// Widget: pin, timing and logs --------------------------------------------------
+// Widget: timing (12a), pin (12b-A) and logs (12b-B) ----------------------------
 
 /** Milliseconds from tapping Feedback to sending; team-only. */
 export const widgetComposeMsSchema = z.number().int().min(0).max(3_600_000);
@@ -149,7 +153,7 @@ export type WidgetLogEntry = z.infer<typeof widgetLogEntrySchema>;
 
 export const widgetLogsSchema = z.array(widgetLogEntrySchema).max(WIDGET_LOG_LIMIT);
 
-// Widget: fix confirmation and preferences --------------------------------------
+// Widget: fix confirmation and preferences (12b-C) ------------------------------
 
 export const clientFixResultSchema = z.enum(["WORKS", "STILL_BROKEN"]);
 export type ClientFixResult = z.infer<typeof clientFixResultSchema>;

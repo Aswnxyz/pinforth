@@ -3,7 +3,7 @@
 **Status:** Planned
 **Date:** 2026-12-24
 **Starts after:** the [pre-launch cleanup](pre-launch-cleanup-v1.md) is merged and its re-review (§6) is clean.
-**Runs alongside:** [client-experience-v1](client-experience-v1.md) (phase 12). The pilot (§9) and inviting users broadly wait for it.
+**Runs alongside:** [client-experience-v1](client-experience-v1.md) phase 12a. The pilot (§9) and inviting users broadly wait for it. Phase 12b is decided by the pilot.
 **Extends:** the rollout sections of [attachments-v1](attachments-v1.md), [notifications-v1](notifications-v1.md#11-rollout), [release-signoff-v1](release-signoff-v1.md#10-rollout), [agent-access-v1](agent-access-v1.md#9-rollout), [ai-assist-v1](ai-assist-v1.md#12-rollout) and [team-and-integrations-v1](team-and-integrations-v1.md#9-rollout).
 
 Puts Pinforth into production for real users. The application is feature-complete. This phase adds hosting, a deploy pipeline, the runtime pieces production needs (graceful shutdown, readiness, logs, error tracking, security headers) and a launch checklist.
@@ -93,7 +93,7 @@ The whole Render setup (service, cron jobs, database, environment groups) is dec
 
 **FE-1. Production build and widget delivery**
 - `NEXT_PUBLIC_API_URL` is required for production builds of the web app and the widget; the build fails without it instead of falling back to `http://localhost:4000` (`apps/web/src/lib/auth/api.ts:28`).
-- `/widget/v1.js` and the capture chunk `/widget/v1-capture.js` ([client-experience-v1](client-experience-v1.md) FE-5) are served with `Cache-Control: public, max-age=300, stale-while-revalidate=86400`, so a widget update reaches client sites within minutes.
+- `/widget/v1.js`, and any later widget chunk such as the phase 12b capture chunk `/widget/v1-capture.js`, are served with `Cache-Control: public, max-age=300, stale-while-revalidate=86400`, so a widget update reaches client sites within minutes.
 - The embed snippet in project settings shows the production script and API addresses.
 - **Tests:** the build config rejects a missing API URL in production; the header is present on `/widget/v1.js`.
 
@@ -110,7 +110,8 @@ The whole Render setup (service, cron jobs, database, environment groups) is dec
 
 **FE-4. Privacy policy and terms**
 - `/privacy` and `/terms` as static pages, linked from sign-up, the footer and the review page.
-- They state that client feedback, screenshots (including the automatic page capture) and attachments are stored by Pinforth and its storage provider, that reports include recent console errors and failed request addresses from the reviewed site, that emails are sent through an email provider, and that AI features are off.
+- They state that client feedback, screenshots and attachments are stored by Pinforth and its storage provider, that emails are sent through an email provider, and that AI features are off.
+- If phase 12b part A or B ships, the policy is updated first to cover the automatic page capture or the console errors and request addresses.
 - The wording is supplied or approved by the product owner before launch.
 
 ---
@@ -174,9 +175,10 @@ Run on production, with a test workspace that is deleted afterwards.
 - Invite a member by email; accept; change their role and work labels.
 - Create a project and an environment; record a deployment by hand and with a CI deploy token.
 - Load the staging site once and confirm the Clients page shows the widget as active.
-- Add a client on the Clients page, opening the review from the invite form; open the invite on a phone; report a problem with the automatic screenshot and pin; close the browser, reopen the staging site the next day and confirm the Feedback button is still there; reply as the client; see the report, pin and console errors in the dashboard.
+- Add a client on the Clients page, opening the review from the invite form; open the invite on a phone; report a problem in one box with a photo from the phone; close the browser, reopen the staging site the next day and confirm the Feedback button is still there; reply as the client; see the report, photo and report timing in the dashboard.
 - Open a one-off review link as a second guest and submit a report (the fallback path).
-- Move the client's issue through fix, test and verify; the client receives the "ready to check" email, opens it on a laptop and answers "Still broken"; the team sees the response and notification; the client unsubscribes from the email link.
+- Move the client's issue through fix, test and verify; the client sees the progress in the widget on a laptop, signed in from the same invite link.
+- Remove the client; their devices lose the Feedback button on the next page load.
 - Send an approval request to two approvers; both receive links; one approves, one requests changes; record a decision on someone's behalf with evidence; download both sign-off PDFs.
 - Create a coding-agent token and list issues through `/mcp`; revoke it and confirm 401.
 - Confirm AI generation reports unavailable (D1).
@@ -200,11 +202,19 @@ The phase 12 design is reasoning until real clients use it. The pilot checks it 
 | Time to report | Median under 60 seconds | `context.composeMs` on pilot reports |
 | Reports developers can act on | Under 25% need a follow-up question | Reports where the team posted a public comment before the issue first left `NEW` |
 | Widget reliability | Active on every pilot environment; no report lost | Environment widget status; drafts kept on failure; Sentry |
-| The fix loop | 50% of "ready to check" emails answered within 3 days | Email send time against `ClientFixResponse.createdAt` |
+| No lost reports during sign-in | Every invited client who opens the invite reaches the site with the Feedback button | Reviewer status reaches `ACTIVE`; support questions |
+
+**Signals for phase 12b** (no target; they decide which [12b parts](client-experience-v1.md#4-phase-12b-decided-by-the-pilot) get built)
+
+| Part | Signal |
+|---|---|
+| A. Automatic screenshot | Share of reports with at least one image; survey answers about adding a photo |
+| B. Console and network details | The follow-up rate above; developers' debrief |
+| C. Fix confirmation and emails | Clients asking whether bugs were fixed; the team chasing confirmations; survey answers about knowing what happened to their reports |
 
 **Also**
-- A three-question survey for each client at the end: how easy it was, what got in the way, and whether they'd use it again.
-- A short debrief with each agency.
+- A short survey for each client at the end: how easy it was, what got in the way, whether adding a photo was easy, whether they knew what happened to their reports, and whether they'd use it again.
+- A short debrief with each agency, ending with a decision on each phase 12b part.
 
 **Exit:** every target met and no open blocker means users can be invited broadly. A missed target is fixed, then that part of the pilot runs for one more week.
 
@@ -218,7 +228,7 @@ The phase 12 design is reasoning until real clients use it. The pilot checks it 
 | 2 | BE-6 | | Needs BE-1 and BE-3 |
 | 3 | BE-7 | FE-4 | FE-4 needs the approved wording |
 | 4 | Launch steps (§7) and smoke test (§8) | | |
-| 5 | Pilot (§9) | | Needs client-experience-v1 merged |
+| 5 | Pilot (§9) | | Needs client-experience-v1 phase 12a merged |
 | After launch | BE-8 (§6) | | Each step approved separately |
 
 ---
