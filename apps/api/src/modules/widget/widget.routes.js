@@ -1,11 +1,15 @@
 import { Router, json } from "express";
 import {
   clientReportQuerySchema, clientReportsQuerySchema, createClientReplySchema,
-  createWidgetIssueSchema, uploadFieldsSchema, widgetExchangeSchema,
+  createWidgetIssueSchema, uploadFieldsSchema, widgetExchangeSchema, widgetSeenSchema,
 } from "@pinforth/shared";
+import { consumeApiAllowance } from "../../lib/api-rate-limit.js";
+import { prisma } from "../../lib/prisma.js";
 import { notFound, unauthorized } from "../../lib/errors.js";
 import { clientIp, limiter } from "../auth/rate-limit.js";
-import { authenticateWidgetSession, createWidgetIssue, exchangeWidgetHandoff } from "./widget.service.js";
+import {
+  authenticateWidgetSession, createWidgetIssue, exchangeWidgetHandoff, recordWidgetSeen, reviewPaused, signOutWidgetSession,
+} from "./widget.service.js";
 import { createWidgetReply, getWidgetReport, listWidgetReports } from "./widget-reports.service.js";
 import { z } from "zod";
 import { readMultipart, processFile } from "../attachments/files.js";
@@ -68,13 +72,20 @@ function getBearerToken(req) {
 const reportWindow = 15 * 60 * 1000;
 const reportIpLimit = limiter({ windowMs: reportWindow, limit: 300, keyGenerator: clientIp });
 const replyIpLimit = limiter({ windowMs: reportWindow, limit: 60, keyGenerator: clientIp });
-const reportGuestKey = req => req.widgetSession.guestLinkId;
+// A client moves between hidden links as rounds change, so their own id is the key.
+const reportGuestKey = req => req.widgetSession.reviewerId ? `reviewer:${req.widgetSession.reviewerId}` : req.widgetSession.guestLinkId;
 const reportLinkLimit = limiter({ windowMs: reportWindow, limit: 150, keyGenerator: reportGuestKey });
 const replyLinkLimit = limiter({ windowMs: reportWindow, limit: 20, keyGenerator: reportGuestKey });
 const reportNumber = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().min(1).max(2147483647));
 
 async function requireWidgetSession(req, _res, next) {
   req.widgetSession = await authenticateWidgetSession(getBearerToken(req), req.get("origin"));
+  next();
+}
+
+// Reading works while a client's reviews are paused; adding to a report doesn't.
+function requireOpenReview(req, _res, next) {
+  if (req.widgetSession.reviewPaused) return next(reviewPaused());
   next();
 }
 
@@ -110,7 +121,7 @@ router.post("/sessions/exchange", widgetExchangeLimiter, async (req, res) => {
   res.status(200).json({ success: true, data });
 });
 
-router.post("/uploads", uploadIpLimiter, requireWidgetSession, uploadIdentityLimiter, uploadGuestSessionLimiter, uploadCapacity(async (req, res) => {
+router.post("/uploads", uploadIpLimiter, requireWidgetSession, requireOpenReview, uploadIdentityLimiter, uploadGuestSessionLimiter, uploadCapacity(async (req, res) => {
   const input = await readMultipart(req, true);
   z.object({ clientUploadId: z.string() }).strict().parse(input.fields);
   const fields = uploadFieldsSchema.parse({ ...input.fields, purpose: "ISSUE" });
@@ -150,6 +161,23 @@ router.post("/issues", widgetIssueLimiter, async (req, res) => {
     success: true,
     data: { issue: result.issue },
   });
+});
+
+// Install check: always 204, so it never tells a site anything; over the limit it just doesn't write.
+router.post("/seen", async (req, res) => {
+  const input = widgetSeenSchema.safeParse(req.body ?? {});
+  try {
+    await consumeApiAllowance(prisma, `widget-seen:${clientIp(req)}`, 120, 3600);
+    if (input.success) await recordWidgetSeen(req.get("origin"), input.data.version);
+  } catch {
+    // Over the limit, or a write that failed: the widget ignores the answer either way.
+  }
+  res.status(204).end();
+});
+
+router.delete("/sessions/current", async (req, res) => {
+  await signOutWidgetSession(getBearerToken(req));
+  res.status(204).end();
 });
 
 router.use((_req, _res, next) => {

@@ -35,6 +35,8 @@ const latestDeploymentSelect = {
 
 const environmentDetailSelect = {
   ...environmentSelect,
+  widgetLastSeenAt: true,
+  widgetVersion: true,
   deployments: {
     select: latestDeploymentSelect,
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -62,7 +64,8 @@ const toEnvironment = (environment) => ({
   updatedAt: environment.updatedAt.toISOString(),
 });
 
-// Project detail environments also carry their newest recorded deployment.
+// Project detail environments also carry their newest recorded deployment and
+// when the widget was last seen there (client-experience-v1 D6).
 const toEnvironmentDetail = (environment) => {
   const latest = environment.deployments[0];
 
@@ -74,6 +77,9 @@ const toEnvironmentDetail = (environment) => {
           label: latest.label,
           createdAt: latest.createdAt.toISOString(),
         }
+      : null,
+    widget: environment.widgetLastSeenAt
+      ? { lastSeenAt: environment.widgetLastSeenAt.toISOString(), version: environment.widgetVersion }
       : null,
   };
 };

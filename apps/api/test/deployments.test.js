@@ -754,7 +754,7 @@ describe("project detail latestDeployment", () => {
       slug: t.project.slug,
     });
     expect(Object.keys(staging).sort()).toEqual(
-      ["createdAt", "id", "latestDeployment", "name", "slug", "updatedAt", "url"].sort()
+      ["createdAt", "id", "latestDeployment", "name", "slug", "updatedAt", "url", "widget"].sort()
     );
     expect(Object.keys(staging.latestDeployment).sort()).toEqual(
       ["createdAt", "id", "label"].sort()

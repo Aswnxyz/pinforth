@@ -64,8 +64,10 @@ export async function listReviewRounds(projectId, query = {}) {
       _count: {
         select: {
           issues: true,
+          // Invited clients' hidden links (reviewerId) are not one-off links.
           guestLinks: {
             where: {
+              reviewerId: null,
               revokedAt: null,
               expiresAt: { gt: new Date() },
             },
@@ -163,7 +165,7 @@ export async function listEnvironmentGuestLinks(projectId, environmentId) {
   const now = new Date();
 
   const links = await prisma.guestAccessLink.findMany({
-    where: { reviewRound: { environmentId: environment.id, projectId } },
+    where: { reviewerId: null, reviewRound: { environmentId: environment.id, projectId } },
     select: {
       id: true,
       reviewRoundId: true,
@@ -201,11 +203,13 @@ export async function revokeGuestLink(projectId, roundId, linkId) {
     where: {
       id: linkId,
       reviewRoundId: roundId,
+      reviewerId: null,
       reviewRound: { projectId },
     },
     select: { id: true },
   });
 
+  // Clients are removed from the Clients page, not revoked as one-off links.
   if (!link) {
     throw notFound("Guest link not found");
   }
