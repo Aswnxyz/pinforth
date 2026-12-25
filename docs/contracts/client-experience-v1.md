@@ -82,22 +82,20 @@ All migrations are additive and guarded. Two columns and one link purpose are cr
 | `issueId` | Optional FK `Issue`, SET NULL. Used by part C |
 | `expiresAt`, `revokedAt`, `createdAt` | Resending the invite revokes the previous `INVITE` link. Removing the reviewer revokes all |
 
-**`ReviewerHandoffCode`**: `reviewerId`, `environmentId` (FKs, cascade), `codeHash` (SHA-256 of `pf_rh_…`, unique; single use, 10 minutes, like guest handoff codes), `expiresAt`, `usedAt`.
+**Sessions reuse the guest review machinery.** Rather than separate tables, a client uses a hidden guest link per review round, so the existing session, origin, upload and idempotency checks apply unchanged:
 
-**`ReviewerSession`**
-
-| Field | Rules |
+| Change | Rules |
 |---|---|
-| `reviewerId`, `environmentId` | FKs, cascade |
-| `tokenHash` | SHA-256 of `pf_rs_…`. Unique |
-| `expiresAt` | 30 days from sign-in, extended to `min(now + 30 days, absoluteExpiresAt)` when `lastUsedAt` is over a day old |
-| `absoluteExpiresAt` | 90 days from sign-in |
-| `lastUsedAt`, `revokedAt`, `userAgent` (512), `ipAddress` (45), `createdAt` | |
+| `GuestAccessLink.reviewerId` | FK `ProjectReviewer`, cascade; unique with `reviewRoundId`. Created on the first handoff into a round. Its token is random and never shown, so it can only be reached through a reviewer handoff. Excluded from one-off link lists, counts and revocation |
+| Handoff codes | `GuestHandoffCode` rows on the hidden link, with the `pf_rh_` prefix. Single use, 10 minutes |
+| `GuestSession.reviewerId` | FK, cascade. Set on a client's device session; its token has the `pf_rs_` prefix |
+| `GuestSession.expiresAt` | 30 days from sign-in, extended to `min(now + 30 days, absoluteExpiresAt)` when `lastUsedAt` is over a day old |
+| `GuestSession.absoluteExpiresAt`, `lastUsedAt` | 90 days from sign-in; last extension |
+| Round changes | When the session's round is no longer active, the session moves to the hidden link of the environment's newest active round. With none, reads work and sending returns `REVIEW_PAUSED` |
 
 **Changes to existing tables**
-- `Issue.reviewerId`: FK `ProjectReviewer`, SET NULL, unique with `clientMutationId`. A reviewer's report also fills the existing `guestName`, `guestEmail` (snapshots), `source = WIDGET` and `reviewRoundId` (D4); `guestLinkId` stays null.
+- `Issue.reviewerId`: FK `ProjectReviewer`, SET NULL, unique with `clientMutationId` (the replay key for clients). A reviewer's report also fills the existing `guestName`, `guestEmail` (snapshots), `source = WIDGET`, `reviewRoundId` (D4) and `guestLinkId` (the hidden link).
 - `IssueComment.reviewerId`: FK, SET NULL, unique with `clientMutationId`. Reviewer replies use `authorKind = GUEST` with the same snapshots.
-- `Attachment.reviewerSessionId`: FK, SET NULL, alongside `guestSessionId`.
 - `Environment.widgetLastSeenAt` (nullable) and `widgetVersion` (max 20): updated by the install check, at most once every 5 minutes per environment.
 
 ### 3.2 Team API

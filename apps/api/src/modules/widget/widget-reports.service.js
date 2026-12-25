@@ -6,17 +6,24 @@ import { enqueueGuestNotification } from "../notifications/notification-events.j
 import { dispatchNotificationAfterCommit } from "../notifications/notifications.service.js";
 import { authenticateWidgetSession } from "./widget.service.js";
 
-const reportScope = (session) => ({
-  guestLinkId: session.guestLinkId,
-  projectId: session.guestLink.reviewRound.projectId,
-  reviewRoundId: session.guestLink.reviewRoundId,
-  source: "WIDGET",
-});
+// An invited client sees all of their own reports in the project, across rounds
+// (client-experience-v1 §3.4); a one-off guest sees their link's reports.
+const reportScope = (session) => session.reviewerId
+  ? { reviewerId: session.reviewerId, projectId: session.guestLink.reviewRound.projectId, source: "WIDGET" }
+  : {
+    guestLinkId: session.guestLinkId,
+    projectId: session.guestLink.reviewRound.projectId,
+    reviewRoundId: session.guestLink.reviewRoundId,
+    source: "WIDGET",
+  };
 
 const publicComments = { visibility: "PUBLIC", deletedAt: null };
 const visibleComments = (session) => ({
   ...publicComments,
-  OR: [{ authorKind: "MEMBER" }, { authorKind: "GUEST", guestLinkId: session.guestLinkId }],
+  OR: [
+    { authorKind: "MEMBER" },
+    session.reviewerId ? { authorKind: "GUEST", reviewerId: session.reviewerId } : { authorKind: "GUEST", guestLinkId: session.guestLinkId },
+  ],
 });
 const reportSelect = (session) => ({
   id: true, number: true, title: true, pageUrl: true, status: true, closeReason: true, createdAt: true,
@@ -133,17 +140,21 @@ export async function createWidgetReply(token, origin, number, { body, clientMut
     });
     if (!issue) throw notFound("Report not found");
     const { guestLinkId, guestLink } = session;
+    const reviewerId = session.reviewerId ?? null;
     // ON CONFLICT DO NOTHING waits for a concurrent insert. Under READ
     // COMMITTED the next statement sees the winning row after it commits.
     const insert = await tx.issueComment.createMany({
       data: {
-        issueId: issue.id, authorKind: "GUEST", visibility: "PUBLIC", guestLinkId, clientMutationId, body,
-        guestName: guestLink.reviewerName, guestEmail: guestLink.reviewerEmail,
+        issueId: issue.id, authorKind: "GUEST", visibility: "PUBLIC", guestLinkId, reviewerId, clientMutationId, body,
+        guestName: session.reviewer?.name ?? guestLink.reviewerName, guestEmail: session.reviewer?.email ?? guestLink.reviewerEmail,
       },
       skipDuplicates: true,
     });
+    // A client's replay may come after they moved to a newer round, so their key is their own.
     const row = await tx.issueComment.findUniqueOrThrow({
-      where: { guestLinkId_clientMutationId: { guestLinkId, clientMutationId } },
+      where: reviewerId
+        ? { reviewerId_clientMutationId: { reviewerId, clientMutationId } }
+        : { guestLinkId_clientMutationId: { guestLinkId, clientMutationId } },
       select: { ...commentSelect, issueId: true, deletedAt: true },
     });
     if (row.authorKind !== "GUEST" || row.issueId !== issue.id || row.body !== body) {

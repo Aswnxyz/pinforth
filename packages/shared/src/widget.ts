@@ -1,6 +1,7 @@
 import { attachmentIdsSchema } from "./attachments.js";
 import { z } from "zod";
 import { issuePrioritySchema, issueTypeSchema } from "./issues.js";
+import { widgetComposeMsSchema } from "./client-reviewers.js";
 
 export const widgetExchangeSchema = z
   .object({
@@ -61,6 +62,8 @@ export const widgetIssueContextSchema = z
     scroll: widgetScrollContextSchema.optional(),
     browser: widgetBrowserContextSchema.optional(),
     timestamp: z.string().datetime().optional(),
+    /** Milliseconds from tapping Feedback to sending (client-experience-v1 D9). */
+    composeMs: widgetComposeMsSchema.optional(),
   })
   .strict();
 
@@ -69,11 +72,13 @@ export type WidgetIssueContext = z.infer<typeof widgetIssueContextSchema>;
 export const createWidgetIssueSchema = z
   .object({
     attachmentIds: attachmentIdsSchema.refine(ids => ids.length <= 3, "At most three images").optional(),
+    // Optional since client-experience-v1: without it the API derives the title from the description.
     title: z
       .string()
       .trim()
       .min(1, "Title is required")
-      .max(255, "Title must be at most 255 characters"),
+      .max(255, "Title must be at most 255 characters")
+      .optional(),
     description: z
       .string()
       .trim()
@@ -87,6 +92,10 @@ export const createWidgetIssueSchema = z
     context: widgetIssueContextSchema,
     clientMutationId: z.string().trim().max(128).optional(),
   })
-  .strict();
+  .strict()
+  .refine((input) => input.title !== undefined || Boolean(input.description), {
+    path: ["description"],
+    message: "Describe the problem",
+  });
 
 export type CreateWidgetIssueInput = z.infer<typeof createWidgetIssueSchema>;

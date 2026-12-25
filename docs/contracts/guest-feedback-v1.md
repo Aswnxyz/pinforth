@@ -385,6 +385,8 @@ Endpoints called directly by the Pinforth Feedback SDK embedded inside the stagi
 
 Exchanges the one-time handoff code for an authorized widget session token.
 
+Invited clients ([client-experience-v1](client-experience-v1.md) §3.3) reach this endpoint with a `pf_rh_` code from the reviewer handoff. Their response adds `kind: "REVIEWER"`, a `pf_rs_` token that lasts 30 days (extended on use, at most 90), and `reviewRound: null`. One-off guest links return `kind: "GUEST"` and the 4-hour `pf_ws_` session described here.
+
 - **Method / Path:** `POST /api/v1/widget/sessions/exchange`
 - **Auth:** Handoff code capability.
 - **CORS & Origin:** Restricted to the configured staging `Environment.url` origin.
@@ -501,8 +503,8 @@ Origin: https://staging.example.com
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `title` | string | Yes | 1 to 255 characters. Trimmed. |
-| `description` | string | No | Max 10,000 characters. Null if empty. |
+| `title` | string | No | 1 to 255 characters. Trimmed. Without it, the title is the first line of `description`, cut at a word boundary to 120 characters (or "Feedback on {page path}"). |
+| `description` | string | When there's no `title` | Max 10,000 characters. Null if empty. |
 | `type` | enum | No | `BUG` (default), `DESIGN`, `CONTENT`, `SUGGESTION`. |
 | `priority` | enum | No | `LOW`, `MEDIUM` (default), `HIGH`, `CRITICAL`. |
 | `pageUrl` | string | Yes | Valid URL. Host/origin must match the staging environment origin. |
@@ -529,6 +531,7 @@ The `context` object captures technical inspection details without harvesting pr
   > [!NOTE]
   > **Frontend Integration Follow-up (for Sachin):** The existing dashboard UI (`apps/web/src/components/issues/issue-context.tsx`) currently assumes `context.browser` is a single string. It will be updated by Sachin in the frontend integration milestone to format the structured `browser` object (e.g. `${platform} · ${language}`).
 - `timestamp` (string, optional): ISO datetime string.
+- `composeMs` (integer, optional): 0 to 3,600,000 milliseconds from tapping Feedback to sending. Team-only ([client-experience-v1](client-experience-v1.md) D9).
 
 > [!CAUTION]
 > **Data Privacy Guarantee:** The widget must NEVER collect `value` attributes from `<input>`, `<textarea>`, `<select>`, `<password>`, cookies, session storage, or raw full-page HTML. Internal organization member email addresses are never disclosed in widget API responses.

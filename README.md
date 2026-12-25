@@ -39,6 +39,13 @@ The key focus is not just reporting bugs, but ensuring that reported issues are 
 - Single-use handoff codes (`#pf_handoff=...`) exchanged via Pinforth web for short-lived (4-hour) widget session tokens.
 - Safe for modern browser privacy defaults (no third-party cookies required).
 
+### Inviting Clients
+- Owners and admins invite a client once per project by email; Pinforth emails a link that works on every device.
+- Each device stays signed in for 30 days (extended on use, at most 90). Removing a client or signing out their devices ends access at once.
+- Inviting to a website with no open review opens a "Client review" round. Clients never see rounds; when none is open, sending is paused and reading still works.
+- A report needs only "What's wrong?": the title comes from its first line. The widget reports when it is installed on each website.
+- One-off guest links stay available for people who shouldn't be added as clients. See [client-experience-v1](docs/contracts/client-experience-v1.md).
+
 ### Embeddable Feedback Widget (`@pinforth/widget`)
 - Lightweight, zero-dependency browser script bundled as an IIFE (under 30 KB budget).
 - Interactive element selection with automated CSS selector capture (`@medv/finder`).
