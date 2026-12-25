@@ -3,6 +3,8 @@
 import { useId, useSyncExternalStore } from "react";
 import { CopyButton } from "@/components/ui/copy-button";
 import { API_BASE_URL } from "@/lib/auth/api";
+import type { Environment } from "@/lib/projects/api";
+import { widgetNeedsAttention, widgetStatusLine } from "@/lib/reviewers/reviewer-values";
 import { widgetCspSources, widgetSnippet } from "@/lib/widget/install";
 
 const noSubscribe = () => () => {};
@@ -42,7 +44,7 @@ function CopyLine({ id, text, item }: { id: string; text: string; item: string }
  * every environment: it only switches on for a reviewer arriving through a
  * review link, on the address set as that environment's URL.
  */
-export function WidgetInstallCard() {
+export function WidgetInstallCard({ environments = [] }: { environments?: readonly Environment[] }) {
   const webOrigin = useWebOrigin();
   const id = useId();
   if (!webOrigin) return null;
@@ -51,16 +53,19 @@ export function WidgetInstallCard() {
   const csp = widgetCspSources(webOrigin, API_BASE_URL);
 
   return (
-    <section className="space-y-4 rounded-xl border border-border bg-surface-raised p-5 shadow-xs">
+    // The Clients page links here when the widget hasn't been detected.
+    <section id="widget-install" className="scroll-mt-20 space-y-4 rounded-xl border border-border bg-surface-raised p-5 shadow-xs">
       <div>
         <h2 className="text-lg font-semibold tracking-tight text-foreground">
           Install the feedback widget
         </h2>
         <p className="mt-1 text-sm leading-6 text-muted-foreground">
           Add this once to the website, inside <code className="font-mono">&lt;head&gt;</code>.
-          Visitors never see it — only reviewers who open a review link get the Feedback button.
+          Visitors never see it — only invited clients and reviewers get the Feedback button.
         </p>
       </div>
+
+      <WidgetStatusList environments={environments} />
 
       <CopyLine id={`${id}-snippet`} text={snippet} item="the install snippet" />
 
@@ -74,7 +79,7 @@ export function WidgetInstallCard() {
           It works on the address set as the environment’s URL — the review link only opens there.
         </li>
         <li>
-          To check it works, invite yourself as a reviewer and open the link in a private window.
+          To check it works, load the website once: its status above changes to “Widget active”.
         </li>
       </ul>
 
@@ -91,5 +96,26 @@ export function WidgetInstallCard() {
         </div>
       </details>
     </section>
+  );
+}
+
+/** Whether the script has loaded on each site (client-experience-v1 D6). Hidden when the API doesn't say. */
+function WidgetStatusList({ environments }: { environments: readonly Environment[] }) {
+  const rows = environments.flatMap((environment) => {
+    const line = widgetStatusLine(environment.widget);
+    return line ? [{ environment, line }] : [];
+  });
+  if (rows.length === 0) return null;
+  return (
+    <ul className="space-y-1 text-sm">
+      {rows.map(({ environment, line }) => (
+        <li key={environment.id}>
+          <span className="font-medium text-foreground">{environment.name}</span>{" "}
+          <span className={widgetNeedsAttention(environment.widget) ? "text-status-qa-pending-foreground" : "text-muted-foreground"}>
+            {line}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }

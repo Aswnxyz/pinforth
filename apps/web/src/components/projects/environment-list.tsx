@@ -38,7 +38,7 @@ export function EnvironmentList({
   environments: readonly EnvironmentListItem[];
   /** Receives the clicked row; absent renders a read-only list. */
   onEdit?: (environment: EnvironmentListItem) => void;
-  /** Offers "Invite reviewer" on each row when present. */
+  /** Offers "Share one-off link" on each row when present; clients are invited from the Clients page. */
   onInvite?: (environment: EnvironmentListItem) => void;
   /** Content shown under a row, such as its open invite flow. */
   panel?: (environment: EnvironmentListItem) => ReactNode;
@@ -109,10 +109,10 @@ export function EnvironmentList({
                   <button
                     type="button"
                     onClick={() => onInvite(environment)}
-                    aria-label={`Invite a reviewer to the ${environment.name} environment at ${environment.url}`}
+                    aria-label={`Share a one-off review link for the ${environment.name} environment at ${environment.url}`}
                     className={rowButtonClass}
                   >
-                    Invite reviewer
+                    Share one-off link
                   </button>
                 ) : null}
                 {onEdit ? (

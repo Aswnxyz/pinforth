@@ -1,4 +1,13 @@
-import { releaseImage, submitIssue, uploadImage, type ExchangeOutcome, type FieldName, type IssueContext } from "./api";
+import {
+  COMPOSE_MS_MAX,
+  releaseImage,
+  signOutSession,
+  submitIssue,
+  uploadImage,
+  type ExchangeOutcome,
+  type FieldName,
+  type IssueContext,
+} from "./api";
 import { captureContext, describeElement, reportablePageUrl } from "./capture";
 import { clearSession, sessionExpired, type WidgetSession } from "./session";
 import { h, raise } from "./ui/dom";
@@ -32,6 +41,8 @@ const NO_REPLY: ReplyState = { draft: "", pending: false, message: null, sent: f
 const CLOSED_MESSAGE = "The team has closed this review. Thanks for your feedback.";
 
 const ENDED_MESSAGE = "Open your review link again to keep sending feedback.";
+const REVIEWER_ENDED_MESSAGE = "You’re no longer signed in to this review. Open your invite email again, or ask the team for a new invite.";
+const PAUSED_MESSAGE = "The team has paused reviews on this site. Your message is saved here.";
 
 const newId = () =>
   typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -71,7 +82,10 @@ export function mountWidget({
   let draft: Draft = { ...EMPTY_DRAFT };
   let picked: { element: Element; label: string } | null = null;
   let context: IssueContext | null = null;
-  let mutation: { key: string; id: string } | null = null;
+  // `composeMs` is fixed with the id, so a retry sends the same report.
+  let mutation: { key: string; id: string; composeMs: number } | null = null;
+  // When Feedback was tapped for the report being written.
+  let composeStart: number | null = null;
   let picker: Picker | null = null;
   let images: ImageItem[] = [];
   let replyMutation: { key: string; id: string } | null = null;
@@ -160,8 +174,36 @@ export function mountWidget({
     images = [];
   }
 
+  const hasDraft = () => Boolean(draft.description.trim() || picked || images.length > 0);
+
+  function forgetDraft() {
+    draft = { ...EMPTY_DRAFT };
+    picked = null;
+    context = null;
+    mutation = null;
+    composeStart = null;
+    clearImages();
+  }
+
+  /** An invited client's session that stops working: forget it and get out of the way. */
+  function endReviewerSession() {
+    if (session) clearSession(session.kind);
+    session = null;
+    picker?.stop();
+    picker = null;
+    // Only explain when they were doing something; otherwise the button just goes.
+    if (view.kind === "collapsed" || view.kind === "picking") {
+      clearImages();
+      host.remove();
+      return;
+    }
+    clearImages();
+    setView({ kind: "ended", title: "You’re signed out of this review", message: REVIEWER_ENDED_MESSAGE });
+  }
+
   function endSession(kind: "ended" | "closed", message: string) {
-    clearSession();
+    if (kind === "ended" && session?.kind === "REVIEWER") return endReviewerSession();
+    if (session) clearSession(session.kind);
     session = null;
     clearImages();
     setView({
@@ -179,6 +221,7 @@ export function mountWidget({
   function close() {
     picker?.stop();
     picker = null;
+    if (!hasDraft()) composeStart = null;
     setView({ kind: "collapsed" });
     queueMicrotask(() => shadow.querySelector<HTMLElement>(".launcher")?.focus());
   }
@@ -186,11 +229,24 @@ export function mountWidget({
   function open() {
     if (!session) return;
     if (sessionExpired(session)) {
-      clearSession();
+      if (session.kind === "REVIEWER") return endReviewerSession();
+      clearSession(session.kind);
       setView({ kind: "ended", title: "Your review session has ended", message: ENDED_MESSAGE });
       return;
     }
+    composeStart ??= Date.now();
     setView(view.kind === "form" ? view : { kind: "home" });
+  }
+
+  async function signOut() {
+    if (!session) return;
+    const { token } = session;
+    clearSession(session.kind);
+    session = null;
+    picker?.stop();
+    clearImages();
+    host.remove();
+    await signOutSession(apiBase, token);
   }
 
   function openForm() {
@@ -198,6 +254,7 @@ export function mountWidget({
   }
 
   function pick() {
+    composeStart ??= Date.now();
     setView({ kind: "picking" });
     picker = startPicker({
       layer: root,
@@ -210,12 +267,13 @@ export function mountWidget({
       },
       onCancel: () => {
         picker = null;
-        setView(picked || draft.title ? { kind: "form", pending: false, message: null, fields: {}, retry: false } : { kind: "home" });
+        setView(picked || draft.description.trim() ? { kind: "form", pending: false, message: null, fields: {}, retry: false } : { kind: "home" });
       },
     });
   }
 
   function reportWithoutElement() {
+    composeStart ??= Date.now();
     picked = null;
     context = captureContext(null);
     openForm();
@@ -230,36 +288,31 @@ export function mountWidget({
       return;
     }
 
-    const description = draft.description.trim();
     const attachmentIds = images.flatMap((item) => (item.status === "ready" && item.id ? [item.id] : [])).sort();
     const payload = {
-      title: draft.title.trim(),
-      ...(description ? { description } : {}),
-      type: draft.type,
-      priority: draft.priority,
+      description: draft.description.trim(),
       pageUrl: reportablePageUrl(window.location.href),
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
     };
     // The API treats a repeated id with identical fields as the same report,
     // so a retry after an unknown outcome reuses it; an edited report doesn't.
     const key = JSON.stringify(payload);
-    if (!mutation || mutation.key !== key) mutation = { key, id: newId() };
+    if (!mutation || mutation.key !== key) {
+      const elapsed = composeStart === null ? 0 : Math.round(Date.now() - composeStart);
+      mutation = { key, id: newId(), composeMs: Math.min(Math.max(elapsed, 0), COMPOSE_MS_MAX) };
+    }
 
     setView({ ...view, pending: true, message: null, fields: {} });
     const outcome = await submitIssue(apiBase, session.token, {
       ...payload,
-      context: context ?? captureContext(null),
+      context: { ...(context ?? captureContext(null)), composeMs: mutation.composeMs },
       clientMutationId: mutation.id,
     });
 
     switch (outcome.status) {
       case "created":
       case "duplicate":
-        draft = { ...EMPTY_DRAFT };
-        picked = null;
-        context = null;
-        mutation = null;
-        clearImages();
+        forgetDraft();
         setView({ kind: "sent", number: outcome.number });
         return;
       case "ended":
@@ -276,6 +329,11 @@ export function mountWidget({
         });
         return;
       case "conflict":
+        // Nothing was created while paused, so the same id is safe to send again later.
+        if (outcome.code === "REVIEW_PAUSED") {
+          setView({ kind: "form", pending: false, message: PAUSED_MESSAGE, fields: {}, retry: true });
+          return;
+        }
         mutation = null;
         setView({ kind: "form", pending: false, message: outcome.message, fields: {}, retry: false });
         return;
@@ -399,8 +457,9 @@ export function mountWidget({
 
   function subtitle(): string | null {
     if (!session) return null;
+    const where = session.roundName ?? `${session.projectName} · ${session.environment.name}`;
     const who = session.reviewer.name ?? session.reviewer.email;
-    return who ? `${session.roundName} · reviewing as ${who}` : session.roundName;
+    return who ? `${where} · reviewing as ${who}` : where;
   }
 
   function panelBody(): Node[] {
@@ -420,18 +479,25 @@ export function mountWidget({
       }
 
       case "home": {
-        const expires = session ? new Date(session.expiresAt) : null;
+        const reviewer = session?.kind === "REVIEWER";
+        const expires = session && !reviewer ? new Date(session.expiresAt) : null;
         return [
           header("Send feedback", subtitle(), close, titleId),
           h(
             "div",
             { className: "stack" },
-            h("button", { type: "button", className: "btn primary", onClick: pick }, "Report an issue"),
-            h("button", { type: "button", className: "link", onClick: reportWithoutElement }, "Report without selecting an element"),
+            h("button", { type: "button", className: "btn primary", onClick: pick }, "Tap the problem"),
+            h("button", { type: "button", className: "link", onClick: reportWithoutElement }, "Report the whole page"),
             h("button", { type: "button", className: "link", onClick: () => void openReports() }, "Your reports"),
           ),
           ...(expires
             ? [h("p", { className: "note" }, `Your review session ends at ${expires.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`)]
+            : []),
+          ...(reviewer
+            ? [
+                h("p", { className: "note" }, "You stay signed in on this device."),
+                h("button", { type: "button", className: "link gap-top", onClick: () => void signOut() }, "Sign out on this device"),
+              ]
             : []),
         ];
       }
@@ -449,11 +515,7 @@ export function mountWidget({
             onRepick: pick,
             onSubmit: () => void send(),
             onCancel: () => {
-              draft = { ...EMPTY_DRAFT };
-              picked = null;
-              context = null;
-              mutation = null;
-              clearImages();
+              forgetDraft();
               setView({ kind: "home" });
             },
           });

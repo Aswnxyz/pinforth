@@ -1,4 +1,4 @@
-import type { WidgetSession } from "./session";
+import { TOKEN_PREFIX, type SessionKind, type WidgetSession } from "./session";
 
 /**
  * The widget's API client. Mirrors `packages/shared/src/widget.ts` and
@@ -7,10 +7,8 @@ import type { WidgetSession } from "./session";
  * No cookies are ever sent: the session is a bearer token.
  */
 
-export const ISSUE_TYPES = ["BUG", "DESIGN", "CONTENT", "SUGGESTION"] as const;
-export const ISSUE_PRIORITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
-export type IssueType = (typeof ISSUE_TYPES)[number];
-export type IssuePriority = (typeof ISSUE_PRIORITIES)[number];
+/** Milliseconds from tapping Feedback to Send, as the API accepts (`widgetComposeMsSchema`). */
+export const COMPOSE_MS_MAX = 3_600_000;
 
 export interface IssueContext {
   selector?: string;
@@ -26,13 +24,12 @@ export interface IssueContext {
   scroll?: { x: number; y: number };
   browser?: { userAgent?: string; language?: string; platform?: string };
   timestamp?: string;
+  composeMs?: number;
 }
 
+/** One box: the API derives the title, and the team sets type and priority. */
 export interface WidgetIssueInput {
-  title: string;
-  description?: string;
-  type: IssueType;
-  priority: IssuePriority;
+  description: string;
   pageUrl: string;
   context: IssueContext;
   clientMutationId: string;
@@ -40,7 +37,7 @@ export interface WidgetIssueInput {
   attachmentIds?: string[];
 }
 
-export type FieldName = "title" | "description" | "type" | "priority";
+export type FieldName = "description";
 
 export type ExchangeOutcome =
   | { status: "success"; session: WidgetSession }
@@ -56,7 +53,8 @@ export type SubmitOutcome =
   | { status: "rejected"; message: string; code: string | null; fields?: Partial<Record<FieldName, string>> }
   | { status: "ended"; message: string }
   | { status: "closed"; message: string }
-  | { status: "conflict"; message: string }
+  /** REVIEW_PAUSED (no open review on this site) or a reused id for different text. */
+  | { status: "conflict"; message: string; code: string | null }
   | { status: "rate-limited"; message: string }
   /** Unknown outcome: retrying with the same `clientMutationId` is safe. */
   | { status: "unavailable"; message: string };
@@ -113,16 +111,20 @@ export async function exchangeHandoff(apiBase: string, handoffCode: string): Pro
 function readSession(data: unknown): WidgetSession | null {
   if (!isRecord(data)) return null;
   const { sessionToken, expiresAt, project, environment, reviewRound, reviewer } = data;
+  // Responses from before invited reviewers have no kind: they are guest sessions.
+  const kind: SessionKind | null = data.kind === undefined || data.kind === "GUEST" ? "GUEST" : data.kind === "REVIEWER" ? "REVIEWER" : null;
+  const round = isRecord(reviewRound) && typeof reviewRound.name === "string" ? reviewRound.name : null;
   if (
+    !kind ||
     typeof sessionToken !== "string" ||
+    !sessionToken.startsWith(TOKEN_PREFIX[kind]) ||
     typeof expiresAt !== "string" ||
     !isRecord(project) ||
     typeof project.name !== "string" ||
     !isRecord(environment) ||
     typeof environment.name !== "string" ||
     typeof environment.url !== "string" ||
-    !isRecord(reviewRound) ||
-    typeof reviewRound.name !== "string" ||
+    (kind === "GUEST" && round === null) ||
     !isRecord(reviewer)
   ) {
     return null;
@@ -130,16 +132,17 @@ function readSession(data: unknown): WidgetSession | null {
 
   const text = (value: unknown) => (typeof value === "string" ? value : null);
   return {
+    kind,
     token: sessionToken,
     expiresAt,
     projectName: project.name,
     environment: { name: environment.name, url: environment.url },
-    roundName: reviewRound.name,
+    roundName: kind === "GUEST" ? round : null,
     reviewer: { name: text(reviewer.name), email: text(reviewer.email) },
   };
 }
 
-const FIELDS: readonly FieldName[] = ["title", "description", "type", "priority"];
+const FIELDS: readonly FieldName[] = ["description"];
 
 function fieldErrors(details: unknown): Partial<Record<FieldName, string>> | undefined {
   if (!Array.isArray(details)) return undefined;
@@ -170,7 +173,13 @@ export async function submitIssue(
     return { status: "ended", message: messageOf(res, "Your review session has ended.") };
   }
   if (res.status === 403) return { status: "closed", message: messageOf(res, "This review has ended.") };
-  if (res.status === 409) return { status: "conflict", message: messageOf(res, "This report changed while sending.") };
+  if (res.status === 409) {
+    return {
+      status: "conflict",
+      message: messageOf(res, "This report changed while sending."),
+      code: typeof res.body?.code === "string" ? res.body.code : null,
+    };
+  }
   if (res.status === 429) {
     return { status: "rate-limited", message: "Too many reports in a short time. Please wait a few minutes." };
   }
@@ -286,4 +295,18 @@ export async function releaseImage(apiBase: string, token: string, clientUploadI
     return { status: "unavailable", message: "This image is still finishing. Try removing it again in a moment." };
   }
   return { status: "unavailable", message: "This image couldn’t be removed. Try again." };
+}
+
+/** Signs this device out. Failures are ignored: the session is forgotten locally either way. */
+export async function signOutSession(apiBase: string, token: string): Promise<void> {
+  try {
+    await fetch(`${apiBase}/api/v1/widget/sessions/current`, {
+      method: "DELETE",
+      credentials: "omit",
+      keepalive: true,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    // Nothing more to do.
+  }
 }

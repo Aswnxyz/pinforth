@@ -73,7 +73,7 @@ export function reportList({
       : [spinner("Loading your reports…")];
   }
   if (list.reports.length === 0) {
-    return [h("p", { className: "sub" }, "You haven’t sent any reports in this review yet."), h("div", { className: "gap-top" }, back)];
+    return [h("p", { className: "sub" }, "You haven’t sent any reports yet."), h("div", { className: "gap-top" }, back)];
   }
 
   const items = list.reports.map((report, index) =>

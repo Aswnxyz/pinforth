@@ -7,6 +7,7 @@ import { mountWidget, type WidgetController } from "../src/widget";
 /** Guest screenshots: docs/contracts/attachments-v1.md, widget uploads. */
 
 const session: WidgetSession = {
+  kind: "GUEST",
   token: "pf_ws_7e930182417df8a95628103759247190",
   expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
   projectName: "Portal",
@@ -101,11 +102,11 @@ describe("screenshots in the report form", () => {
     input.dispatchEvent(new Event("change"));
   }
 
-  function fillTitle(value: string) {
-    const title = shadow().querySelector<HTMLInputElement>("input[name='title']")!;
-    title.value = value;
-    title.dispatchEvent(new Event("input"));
-    return title;
+  function fillDescription(value: string) {
+    const box = shadow().querySelector<HTMLTextAreaElement>("textarea[name='description']")!;
+    box.value = value;
+    box.dispatchEvent(new Event("input"));
+    return box;
   }
 
   /** Routes uploads and reports; uploads wait for `release` when given. */
@@ -121,16 +122,16 @@ describe("screenshots in the report form", () => {
 
   function openForm() {
     widget = mountWidget({ apiBase: "http://api.test", session, view: { kind: "home" } });
-    button("Report without selecting an element")!.click();
+    button("Report the whole page")!.click();
   }
 
   it("uploads on add, holds Send until done, keeps focus, and sends the image ids", async () => {
     let release: (response: Response) => void = () => {};
     const reports = api(() => new Promise<Response>((resolve) => { release = resolve; }));
     openForm();
-    const title = fillTitle("Checkout overlaps");
+    const box = fillDescription("Checkout overlaps");
     choose(png());
-    title.focus();
+    box.focus();
 
     expect(shadow().querySelector(".images")?.textContent).toContain("Uploading…");
     expect(submit().disabled).toBe(true);
@@ -139,12 +140,12 @@ describe("screenshots in the report form", () => {
     release(uploaded());
     await flush();
     expect(shadow().querySelector(".images")?.textContent).toContain("Ready");
-    expect(shadow().activeElement).toBe(title);
+    expect(shadow().activeElement).toBe(box);
     expect(submit().disabled).toBe(false);
 
     shadow().querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     await flush();
-    expect(reports[0]).toMatchObject({ title: "Checkout overlaps", attachmentIds: [IMAGE_ID] });
+    expect(reports[0]).toMatchObject({ description: "Checkout overlaps", attachmentIds: [IMAGE_ID] });
     expect(shadow().querySelector(".panel")?.textContent).toContain("Sent as #21.");
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
   });
@@ -152,7 +153,7 @@ describe("screenshots in the report form", () => {
   it("still sends the report when an image can't be added", async () => {
     const reports = api(() => json({ success: false, code: "INVALID_FILE", message: "x" }, 400));
     openForm();
-    fillTitle("Logo is blurry");
+    fillDescription("Logo is blurry");
     choose(png(), new File([new Uint8Array(1)], "notes.txt", { type: "text/plain" }));
     await flush();
 
@@ -188,7 +189,7 @@ describe("screenshots in the report form", () => {
     const text = shadow().querySelector(".image-field")?.textContent ?? "";
     expect(text).toContain("You can add up to three images.");
     expect(text).toContain("That’s the most images for one report (3).");
-    expect(button("Add image")).toBeUndefined();
+    expect(button("Add photo")).toBeUndefined();
   });
 
   /** Answers uploads in order, records releases, and lets a release be refused. */
@@ -217,13 +218,13 @@ describe("screenshots in the report form", () => {
     openForm();
     choose(png("a.png"), png("b.png"), png("c.png"));
     await flush();
-    expect(button("Add image")).toBeUndefined();
+    expect(button("Add photo")).toBeUndefined();
 
     button("Remove b.png")!.click();
     await flush();
     expect(released).toEqual([uploadIds()[1]]);
     expect(shadow().querySelector(".images")?.textContent).not.toContain("b.png");
-    expect(button("Add image")).toBeDefined();
+    expect(button("Add photo")).toBeDefined();
 
     choose(png("d.png"));
     await flush();
@@ -234,7 +235,7 @@ describe("screenshots in the report form", () => {
   it("W01: an image the server couldn't release keeps its place and is not sent", async () => {
     const { reports } = routes({ uploads: [() => uploaded()], releaseStatus: 503 });
     openForm();
-    fillTitle("Logo");
+    fillDescription("Logo");
     choose(png("a.png"));
     await flush();
     button("Remove a.png")!.click();
@@ -250,7 +251,7 @@ describe("screenshots in the report form", () => {
     openForm();
     choose(png("a.png"), png("b.png"), png("c.png"));
     await flush();
-    expect(button("Add image")).toBeUndefined();
+    expect(button("Add photo")).toBeUndefined();
     choose(png("d.png"));
     await flush();
     expect(shadow().querySelector(".image-field")?.textContent).toContain("You can add up to three images.");
@@ -280,7 +281,7 @@ describe("screenshots in the report form", () => {
         return json({ success: true, data: { issue: { number: 23 } } }, 201);
       }));
       openForm();
-      fillTitle("Stalled");
+      fillDescription("Stalled");
       choose(png("slow.png"));
       expect(submit().disabled).toBe(true);
 
@@ -296,7 +297,7 @@ describe("screenshots in the report form", () => {
 
       shadow().querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
       await vi.advanceTimersByTimeAsync(0);
-      expect(reports[0]).toMatchObject({ title: "Stalled" });
+      expect(reports[0]).toMatchObject({ description: "Stalled" });
       expect(reports[0]).not.toHaveProperty("attachmentIds");
     } finally {
       vi.useRealTimers();

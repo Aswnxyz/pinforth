@@ -1,26 +1,28 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FormAlert } from "@/components/ui/form-alert";
 import {
   exchangeGuestInvitation,
   readInvitationToken,
   type GuestExchangeOutcome,
   type GuestHandoff,
 } from "@/lib/guest/api";
+import { readReviewerInvite } from "@/lib/reviewers/api";
+import { Message, primaryButton, Working } from "./review-messages";
+import { ReviewerInvite } from "./reviewer-invite";
 
 type PageState =
   | { kind: "reading" }
   | { kind: "missing" }
+  /** A client's invite link (`#invite=`), handled by `ReviewerInvite`. */
+  | { kind: "invite"; token: string }
   | { kind: "exchanging" }
   | { kind: "opening"; handoff: GuestHandoff }
   | { kind: "failed"; outcome: Exclude<GuestExchangeOutcome, { status: "success" }> };
 
-const primaryButton =
-  "inline-flex h-11 w-full items-center justify-center rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground shadow-xs transition-colors hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:w-auto";
-
 /**
- * The landing page of a guest review link: `/review#token=pf_gr_…`.
+ * The landing page of a guest review link (`/review#token=pf_gr_…`) and of a
+ * client's invite link (`/review#invite=pf_rl_…`).
  *
  * The secret only ever lives in the fragment, which browsers never send to a
  * server. It is removed from the address bar before anything else happens,
@@ -35,13 +37,15 @@ export function ReviewContent() {
   const inFlight = useRef<{ attempt: number; request: Promise<GuestExchangeOutcome> } | null>(null);
 
   useEffect(() => {
+    const invite = readReviewerInvite(window.location.hash);
     const found = readInvitationToken(window.location.hash);
     // Off the address bar and out of history before any request is made.
     if (window.location.hash) {
       window.history.replaceState(window.history.state, "", window.location.pathname);
     }
     Promise.resolve().then(() => {
-      if (found) setToken((current) => current ?? found);
+      if (invite) setPage((current) => (current.kind === "reading" ? { kind: "invite", token: invite } : current));
+      else if (found) setToken((current) => current ?? found);
       else setPage((current) => (current.kind === "reading" ? { kind: "missing" } : current));
     });
   }, []);
@@ -75,6 +79,9 @@ export function ReviewContent() {
   }, [token, attempt]);
 
   switch (page.kind) {
+    case "invite":
+      return <ReviewerInvite token={page.token} />;
+
     case "reading":
     case "exchanging":
       return <Working title="Checking your review link…" />;
@@ -145,31 +152,4 @@ function Failure({
         </div>
       );
   }
-}
-
-function Working({ title, body }: { title: string; body?: string }) {
-  return (
-    <div role="status" className="flex items-start gap-3">
-      <span
-        aria-hidden="true"
-        className="mt-1.5 size-4 shrink-0 animate-spin rounded-full border-2 border-accent border-t-transparent"
-      />
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-foreground">{title}</h1>
-        {body ? <p className="mt-1.5 text-sm leading-6 text-muted-foreground">{body}</p> : null}
-      </div>
-    </div>
-  );
-}
-
-function Message({ title, body, detail }: { title: string; body?: string; detail?: string }) {
-  return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-foreground">{title}</h1>
-        {body ? <p className="mt-1.5 text-sm leading-6 text-muted-foreground">{body}</p> : null}
-      </div>
-      {detail ? <FormAlert>{detail}</FormAlert> : null}
-    </div>
-  );
 }

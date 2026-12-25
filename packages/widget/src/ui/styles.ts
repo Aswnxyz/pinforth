@@ -47,7 +47,7 @@ export const CSS = `
 [popover] { inset: auto; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; color: inherit; }
 
 .dock {
-  position: fixed; right: 16px; bottom: 16px; z-index: 2147483646;
+  position: fixed; right: calc(16px + env(safe-area-inset-right)); bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 2147483646;
   display: flex; flex-direction: column; align-items: flex-end; gap: 12px;
   max-width: calc(100vw - 32px);
 }
@@ -66,6 +66,7 @@ export const CSS = `
   width: min(380px, calc(100vw - 32px)); max-height: min(640px, calc(100vh - 92px)); overflow: auto;
   background: var(--pf-surface); border: 1px solid var(--pf-border); border-radius: 12px;
   box-shadow: 0 12px 40px rgb(0 0 0 / 0.22); padding: 16px;
+  overscroll-behavior: contain;
 }
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .title { margin: 0; font-size: 15px; font-weight: 600; }
@@ -112,7 +113,6 @@ input, textarea, select {
 }
 textarea { resize: vertical; min-height: 88px; }
 input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--pf-danger); }
-.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .err { margin: 4px 0 0; color: var(--pf-danger); font-size: 12px; }
 .alert {
   margin: 0; padding: 8px 10px; border: 1px solid var(--pf-danger); border-radius: 6px;
@@ -176,7 +176,21 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 }
 @keyframes pf-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2s; } .highlight { transition: none; } }
-@media (max-width: 480px) { .grid { grid-template-columns: 1fr; } }
+/* Phones: the panel is a bottom sheet, the launcher sits above typical bottom
+   navigation, and touch targets are at least 44px. 16px text stops iOS zooming in. */
+@media (max-width: 639px) {
+  .dock { right: calc(12px + env(safe-area-inset-right)); bottom: calc(72px + env(safe-area-inset-bottom)); max-width: calc(100vw - 24px); }
+  .panel {
+    position: fixed; left: 0; right: 0; bottom: 0; width: 100%; max-height: 85vh; max-height: 85dvh;
+    border-bottom: 0; border-radius: 16px 16px 0 0;
+    padding: 16px calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+  }
+  .panel ~ .launcher { display: none; }
+  .icon-btn { width: 44px; height: 44px; }
+  .link { display: inline-flex; align-items: center; min-height: 44px; }
+  input, textarea, select { min-height: 44px; font-size: 16px; }
+  .banner { top: calc(12px + env(safe-area-inset-top)); }
+}
 `;
 
 /**

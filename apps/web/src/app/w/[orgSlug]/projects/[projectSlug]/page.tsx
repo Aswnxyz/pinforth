@@ -928,6 +928,21 @@ function ProjectDetailSection({
           </Link>
 
           <Link
+            href={`/w/${organization.slug}/projects/${project.slug}/clients`}
+            className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-raised p-5 shadow-xs transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            <span className="min-w-0">
+              <span className="block text-base font-semibold text-foreground">Clients</span>
+              <span className="mt-0.5 block text-sm leading-6 text-muted-foreground">
+                Invite clients to review the website and report problems from any device.
+              </span>
+            </span>
+            <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 shrink-0 fill-current text-muted-foreground">
+              <path d="M6.22 12.78a.75.75 0 0 0 1.06 0l4.25-4.25a.75.75 0 0 0 0-1.06L7.28 3.22a.75.75 0 0 0-1.06 1.06L9.19 8l-2.97 2.97a.75.75 0 0 0 0 1.06Z" />
+            </svg>
+          </Link>
+
+          <Link
             href={`/w/${organization.slug}/projects/${project.slug}/release`}
             className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-raised p-5 shadow-xs transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
@@ -1138,7 +1153,7 @@ function ProjectDetailSection({
         ) : null}
       </section>
 
-      {project.environments.length > 0 ? <WidgetInstallCard /> : null}
+      {project.environments.length > 0 ? <WidgetInstallCard environments={project.environments} /> : null}
 
       <AgentTokensSection orgId={organization.id} projectSlug={project.slug} canManage={canManageProjects(organization.role)} />
     </div>
