@@ -56,6 +56,8 @@ describe("handoff", () => {
     expect(readHandoffCode(`#pf_handoff=${CODE}`)).toBe(CODE);
     expect(readHandoffCode(`#tab=2&pf_handoff=${CODE}`)).toBe(CODE);
     expect(readHandoffCode("#pf_handoff=pf_gr_notACodeButAnInvite1234")).toBeNull();
+    // An invited client's code (client-experience-v1 §3.3).
+    expect(readHandoffCode("#pf_handoff=pf_rh_SLPz_bJ4aVAT7LorHzROy0zCfVWW6XHX")).toBe("pf_rh_SLPz_bJ4aVAT7LorHzROy0zCfVWW6XHX");
     expect(readHandoffCode("#/checkout")).toBeNull();
     expect(readHandoffCode("")).toBeNull();
   });
