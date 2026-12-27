@@ -15,3 +15,4 @@ export * from "./client-progress.js";
 export * from "./notifications.js";
 export * from "./release-signoff.js";
 export * from "./team-integrations.js";
+export * from "./client-reviewers.js";
