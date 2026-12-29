@@ -21,7 +21,7 @@ export function PendingFixSummary({
   onWithdraw,
 }: {
   fix: PendingFix;
-  access: "allowed" | "self" | "own-fix";
+  access: "allowed" | "self" | "own-fix" | "qa-only";
   canWithdraw: boolean;
   locked: boolean;
   onTest: () => void;
@@ -41,6 +41,8 @@ export function PendingFixSummary({
 
       {access === "own-fix" ? (
         <p className="text-sm text-muted-foreground">You submitted this fix, so someone else needs to test it.</p>
+      ) : access === "qa-only" ? (
+        <p className="text-sm text-muted-foreground">Only QA members can record test results in this workspace.</p>
       ) : (
         <button type="button" onClick={onTest} disabled={locked} className={primaryButton}>
           Test this fix

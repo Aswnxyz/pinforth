@@ -1308,7 +1308,7 @@ describe("LeaveOrganization", () => {
 
     expect(html).toContain("Acme Studio");
     expect(html).toContain("Leave organization");
-    expect(html).toContain("no invitation");
+    expect(html).toContain("invite you again");
   });
 
   it("asks for confirmation before leaving", () => {

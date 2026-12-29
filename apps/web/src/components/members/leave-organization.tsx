@@ -70,8 +70,8 @@ export function LeaveOrganization({
         <>
           <p className="mt-1.5 text-sm leading-6 text-muted-foreground">
             Leaving {organizationName} immediately removes your access to its
-            projects and member management. There is no invitation flow yet, so
-            rejoining needs another member to add you.
+            projects and member management. To rejoin, an owner or admin needs
+            to invite you again.
           </p>
 
           <button
@@ -91,8 +91,8 @@ export function LeaveOrganization({
             <p className="text-sm leading-6 text-foreground">
               You are about to leave <strong>{organizationName}</strong>. This
               immediately removes your access to its projects and member
-              management, and there is no invitation flow yet — rejoining needs
-              another member to add you.
+              management. To rejoin, an owner or admin needs to invite you
+              again.
             </p>
 
             {soleOwner ? (

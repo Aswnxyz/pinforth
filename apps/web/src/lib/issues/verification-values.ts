@@ -78,15 +78,27 @@ export const canWithdraw = isMine;
 
 /**
  * `own-fix`: someone else has to test it. `self`: the only member, so it is
- * recorded as self-verified. With the members unknown, the API decides.
+ * recorded as self-verified. `qa-only`: the workspace only lets QA members
+ * record results and you aren't one. With the members unknown, the API decides.
  */
 export function testAccess(
   fix: Pick<PendingFix, "submittedBy">,
   meId: string | null,
   memberCount: number | null,
-): "allowed" | "self" | "own-fix" {
-  if (!isMine(fix, meId) || memberCount === null) return "allowed";
-  return memberCount === 1 ? "self" : "own-fix";
+  qaOnlyBlocksMe = false,
+): "allowed" | "self" | "own-fix" | "qa-only" {
+  if (isMine(fix, meId) && memberCount !== null) return memberCount === 1 ? "self" : "own-fix";
+  return qaOnlyBlocksMe ? "qa-only" : "allowed";
+}
+
+/** Whether the QA-only setting stops you testing fixes. False when the members are unknown. */
+export function qaOnlyBlocks(
+  qaRequiredForTests: boolean | undefined,
+  members: readonly { isYou: boolean; workRoles?: readonly string[] }[] | null,
+): boolean {
+  if (!qaRequiredForTests || !members) return false;
+  const me = members.find((member) => member.isYou);
+  return me !== undefined && !(me.workRoles ?? []).includes("QA");
 }
 
 interface Ordered {
