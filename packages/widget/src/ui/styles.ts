@@ -47,9 +47,14 @@ export const CSS = `
 [popover] { inset: auto; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; color: inherit; }
 
 .dock {
-  position: fixed; right: 16px; bottom: 16px; z-index: 2147483646;
+  --pf-left: max(12px, env(safe-area-inset-left, 0px));
+  --pf-right: max(12px, env(safe-area-inset-right, 0px));
+  --pf-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  --pf-width: calc(100vw - var(--pf-left) - var(--pf-right));
+  --pf-panel-height: calc(100vh - var(--pf-obscured, 0px) - var(--pf-bottom) - max(12px, env(safe-area-inset-top, 0px)) - 56px);
+  position: fixed; right: var(--pf-right); bottom: calc(var(--pf-bottom) + var(--pf-obscured, 0px)); z-index: 2147483646;
   display: flex; flex-direction: column; align-items: flex-end; gap: 12px;
-  max-width: calc(100vw - 32px);
+  max-width: var(--pf-width);
 }
 
 .launcher {
@@ -63,7 +68,8 @@ export const CSS = `
 .launcher svg { width: 16px; height: 16px; fill: currentColor; }
 
 .panel {
-  width: min(380px, calc(100vw - 32px)); max-height: min(640px, calc(100vh - 92px)); overflow: auto;
+  width: min(380px, var(--pf-width)); max-height: min(640px, max(0px, var(--pf-panel-height)));
+  overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
   background: var(--pf-surface); border: 1px solid var(--pf-border); border-radius: 12px;
   box-shadow: 0 12px 40px rgb(0 0 0 / 0.22); padding: 16px;
 }
@@ -71,10 +77,11 @@ export const CSS = `
 .title { margin: 0; font-size: 15px; font-weight: 600; }
 .sub { margin: 2px 0 0; color: var(--pf-muted); font-size: 13px; overflow-wrap: anywhere; }
 .note { margin: 12px 0 0; color: var(--pf-muted); font-size: 12px; }
-.stack > * + * { margin-top: 12px; }
+.stack { display: grid; gap: 8px; }
+.stack .link { text-align: left; justify-self: start; }
 
 .icon-btn {
-  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
+  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px;
   border: 0; border-radius: 6px; background: transparent; color: var(--pf-muted); cursor: pointer;
 }
 .icon-btn:hover { background: var(--pf-surface-muted); color: var(--pf-foreground); }
@@ -94,7 +101,7 @@ export const CSS = `
 .gap-top { margin-top: 12px; }
 
 .link {
-  padding: 0; border: 0; background: none; color: var(--pf-accent); cursor: pointer;
+  min-height: 44px; padding: 0 4px; border: 0; background: none; color: var(--pf-accent); cursor: pointer;
   font: 500 13px/1.4 inherit; font-family: inherit; text-decoration: underline; text-underline-offset: 3px;
 }
 
@@ -120,11 +127,20 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 }
 .ok { color: var(--pf-success); font-weight: 600; }
 .label { margin: 0 0 4px; font-size: 13px; font-weight: 500; }
+.screenshot-pref { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 4px 0; cursor: pointer; }
+.screenshot-pref input[type="checkbox"] { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--pf-accent); }
+.screenshot-capture { display: grid; gap: 6px; margin-top: 8px; }
+.screenshot-capture .note { margin: 0; }
+.image-actions { flex-wrap: wrap; }
 .image-field .note { margin-top: 6px; }
 .image-field .row { margin-top: 8px; }
 .images { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.images li { display: flex; gap: 10px; align-items: center; padding: 6px; border: 1px solid var(--pf-border); border-radius: 6px; }
-.images img { flex: none; width: 56px; height: 42px; object-fit: cover; border-radius: 4px; background: var(--pf-surface-muted); }
+.images li { padding: 6px; border: 1px solid var(--pf-border); border-radius: 6px; }
+.images li { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+.images img, .images canvas { display: block; width: 100%; max-height: 40vh; object-fit: contain; border-radius: 4px; background: var(--pf-surface-muted); }
+.image-preview summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.image-preview .image-thumb { width: 64px; height: 48px; }
+.image-preview[open] .image-thumb { visibility: hidden; }
 .image-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .image-meta .sub, .image-meta .err { margin: 0; font-size: 12px; }
 .image-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -161,13 +177,14 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .banner {
-  position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 2147483647;
-  display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 24px); padding: 8px 8px 8px 14px;
+  position: fixed; top: max(12px, env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 2147483647;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px;
+  width: max-content; max-width: calc(100vw - 2 * max(12px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))); padding: 8px 8px 8px 14px;
   border-radius: 999px; background: var(--pf-foreground); color: var(--pf-surface); font-size: 13px;
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.2);
 }
 .banner button {
-  border: 0; border-radius: 999px; padding: 6px 12px; background: var(--pf-surface); color: var(--pf-foreground);
+  min-height: 44px; border: 0; border-radius: 999px; padding: 6px 12px; background: var(--pf-surface); color: var(--pf-foreground);
   font: 600 13px/1 inherit; font-family: inherit; cursor: pointer;
 }
 .spin {
@@ -176,7 +193,13 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 }
 @keyframes pf-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2s; } .highlight { transition: none; } }
-@media (max-width: 480px) { .grid { grid-template-columns: 1fr; } }
+@media (max-width: 480px) {
+  .panel { width: var(--pf-width); padding: 12px; }
+  .grid { grid-template-columns: 1fr; }
+  .banner { border-radius: 16px; }
+  .banner span { flex-basis: 100%; }
+  input, textarea, select { font-size: 16px; }
+}
 `;
 
 /**
@@ -184,18 +207,20 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
  * website's `style-src` CSP; a `<style>` tag is the fallback for browsers
  * without `adoptedStyleSheets`.
  */
-export function applyStyles(root: ShadowRoot): void {
+export function applyStyles(root: ShadowRoot, nonce?: string): boolean {
   try {
     if ("adoptedStyleSheets" in root && typeof CSSStyleSheet === "function") {
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(CSS);
       root.adoptedStyleSheets = [sheet];
-      return;
+      return true;
     }
   } catch {
     // Fall through to the style tag.
   }
   const style = document.createElement("style");
+  if (nonce) style.nonce = nonce;
   style.textContent = CSS;
   root.append(style);
+  return Boolean(style.sheet);
 }

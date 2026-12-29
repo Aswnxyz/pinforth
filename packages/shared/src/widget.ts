@@ -1,5 +1,11 @@
 import { attachmentIdsSchema } from "./attachments.js";
 import { z } from "zod";
+import {
+  isWidgetStructuralSelector, sanitizeWidgetPageUrl, widgetElementTag,
+  WIDGET_PAGE_URL_LIMIT, WIDGET_SELECTOR_LIMIT,
+} from "./widget-privacy.js";
+
+export { sanitizeWidgetPageUrl } from "./widget-privacy.js";
 import { issuePrioritySchema, issueTypeSchema } from "./issues.js";
 
 export const widgetExchangeSchema = z
@@ -55,14 +61,24 @@ export const widgetBrowserContextSchema = z
 
 export const widgetIssueContextSchema = z
   .object({
-    selector: z.string().trim().max(1000).optional(),
+    selector: z.string().trim().max(WIDGET_SELECTOR_LIMIT).optional(),
     element: widgetElementContextSchema.optional(),
     viewport: widgetViewportContextSchema,
     scroll: widgetScrollContextSchema.optional(),
     browser: widgetBrowserContextSchema.optional(),
     timestamp: z.string().datetime().optional(),
   })
-  .strict();
+  .strict()
+  .transform(({ selector, element, ...page }) => {
+    // Accept legacy widget payloads, discarding locators containing page data.
+    if (!element || !selector || !isWidgetStructuralSelector(selector)) return page;
+    const { tagName, boundingBox } = element;
+    return {
+      ...page,
+      selector,
+      element: { tagName: widgetElementTag(tagName), ...(boundingBox ? { boundingBox } : {}) },
+    };
+  });
 
 export type WidgetIssueContext = z.infer<typeof widgetIssueContextSchema>;
 
@@ -83,7 +99,13 @@ export const createWidgetIssueSchema = z
       .optional(),
     type: issueTypeSchema.default("BUG"),
     priority: issuePrioritySchema.default("MEDIUM"),
-    pageUrl: z.string().url("Invalid page URL").max(2048, "Page URL must be at most 2,048 characters"),
+    pageUrl: z.string().max(WIDGET_PAGE_URL_LIMIT, "Page URL must be at most 2,048 characters")
+      .transform((href, ctx) => {
+        const url = sanitizeWidgetPageUrl(href);
+        if (url) return url;
+        ctx.addIssue({ code: "custom", message: "Invalid page URL" });
+        return z.NEVER;
+      }),
     context: widgetIssueContextSchema,
     clientMutationId: z.string().trim().max(128).optional(),
   })

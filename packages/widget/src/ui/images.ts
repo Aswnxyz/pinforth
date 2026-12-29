@@ -1,3 +1,4 @@
+import type { ScreenshotWarning } from "../screenshot-loader";
 import { h } from "./dom";
 
 /** Guest images (contract attachments-v1): JPEG, PNG or WebP, up to 10 MB, three per report. */
@@ -10,9 +11,13 @@ export interface ImageItem {
   file: File;
   /** A local object URL: the API never returns links to guests. */
   preview: string;
+  canvas?: HTMLCanvasElement;
   /** Kept for every resend of this image, so it is stored once. */
   clientUploadId: string;
-  status: "uploading" | "ready" | "removing" | "failed";
+  automatic?: boolean;
+  /** Reviewer-facing limitations of an automatic selected-area screenshot. */
+  warnings?: readonly ScreenshotWarning[];
+  status: "local" | "uploading" | "ready" | "removing" | "failed";
   id: string | null;
   error: string | null;
   retryable: boolean;
@@ -24,7 +29,7 @@ export interface ImageItem {
 
 /** Whether an image takes one of the three places, here or on the server. */
 export const holdsSlot = (item: ImageItem) =>
-  item.status !== "failed" || item.retryable || item.held;
+  Boolean(item.automatic) || item.status !== "failed" || item.retryable || item.held;
 
 /** Refuses what the API certainly would, before spending an upload on it. */
 export function checkImage(file: { name: string; size: number }): string | null {
@@ -47,12 +52,14 @@ export function imageField({
   onFiles,
   onRemove,
   onRetry,
+  onRetake,
 }: {
   items: readonly ImageItem[];
   disabled: boolean;
   onFiles: (files: File[]) => void;
   onRemove: (key: string) => void;
   onRetry: (key: string) => void;
+  onRetake: () => void;
 }) {
   const input = h("input", { type: "file", accept: IMAGE_ACCEPT, multiple: true, hidden: true });
   input.addEventListener("change", () => {
@@ -70,23 +77,47 @@ export function imageField({
           h(
             "li",
             {},
-            h("img", { src: item.preview, alt: "" }),
+            item.canvas
+              ? h("details", { className: "image-preview", open: true },
+                  h("summary", { className: "link" }, "Screenshot preview"), item.canvas)
+              : item.preview
+              ? h("details", { className: "image-preview" },
+                  h("summary", { className: "link" },
+                    h("img", { className: "image-thumb", src: item.preview, alt: "" }),
+                    "Preview", h("span", { className: "sr" }, " " + item.file.name)),
+                  h("img", { src: item.preview, alt: item.file.name }),
+                )
+              : h("span"),
+            item.automatic
+              ? h("p", { className: "note" }, "Captured from the visible page. Check it for private information before sending, and attach a manual screenshot if you need to show more or hide something.")
+              : null,
+            item.warnings?.length
+              ? h(
+                  "div",
+                  { className: "screenshot-warnings" },
+                  ...item.warnings.map((warning) =>
+                    h("p", { className: "note", "data-warning": warning.code }, warning.message)),
+                )
+              : null,
             h(
               "div",
               { className: "image-meta" },
-              h("span", { className: "image-name" }, item.file.name),
+              h("span", { className: "image-name", title: item.file.name }, item.file.name),
               h(
                 "span",
                 { className: item.status === "failed" ? "err" : "sub" },
                 item.status === "uploading" ? "Uploading…" : item.status === "removing" ? "Removing…"
+                  : item.status === "local" ? "Uploads when you send the report"
                   : item.status === "ready" ? "Ready" : item.error ?? "Not added",
               ),
               h(
                 "span",
                 { className: "image-actions" },
-                item.status === "failed" && item.retryable
+                item.status === "failed" && item.retryable && !item.automatic
                   ? h("button", { type: "button", className: "link", disabled, onClick: () => onRetry(item.key) }, "Retry", h("span", { className: "sr" }, ` ${item.file.name}`))
                   : null,
+                item.automatic && item.status !== "uploading" && item.status !== "removing"
+                  ? h("button", { type: "button", className: "link", disabled, onClick: onRetake }, "Retake") : null,
                 item.status !== "uploading" && item.status !== "removing"
                   ? h("button", { type: "button", className: "link", disabled, onClick: () => onRemove(item.key) }, "Remove", h("span", { className: "sr" }, ` ${item.file.name}`))
                   : null,
@@ -102,7 +133,7 @@ export function imageField({
     { className: "image-field" },
     h("p", { className: "label" }, "Screenshots (optional)"),
     list,
-    items.some((item) => item.status === "failed") ? h("p", { className: "note" }, "Images that couldn’t be added won’t be sent.") : null,
+    items.some((item) => item.status === "failed" && !item.automatic) ? h("p", { className: "note" }, "Images that couldn’t be added won’t be sent.") : null,
     kept < MAX_IMAGES
       ? h(
           "div",
@@ -110,7 +141,7 @@ export function imageField({
           h("button", { type: "button", className: "btn", disabled, onClick: () => input.click() }, "Add image"),
         )
       : h("p", { className: "note" }, "That’s the most images for one report (3)."),
-    h("p", { className: "note" }, "JPEG, PNG or WebP up to 10 MB. You can also paste a screenshot."),
+    h("p", { className: "note" }, "JPEG, PNG or WebP up to 10 MB. You can also paste a screenshot. Check images for private information before adding them."),
     input,
   );
 }

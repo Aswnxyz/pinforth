@@ -463,13 +463,9 @@ Origin: https://staging.example.com
   "priority": "HIGH",
   "pageUrl": "https://staging.example.com/checkout",
   "context": {
-    "selector": "main > form#checkout-form button[type='submit']",
+    "selector": ":root > :nth-child(2) > :nth-child(1)",
     "element": {
-      "tagName": "BUTTON",
-      "id": "submit-btn",
-      "classList": ["btn-primary", "sticky-bottom"],
-      "textContent": "Place Order",
-      "xpath": "/html/body/main/form/button",
+      "tagName": "button",
       "boundingBox": {
         "top": 720,
         "left": 20,
@@ -505,20 +501,16 @@ Origin: https://staging.example.com
 | `description` | string | No | Max 10,000 characters. Null if empty. |
 | `type` | enum | No | `BUG` (default), `DESIGN`, `CONTENT`, `SUGGESTION`. |
 | `priority` | enum | No | `LOW`, `MEDIUM` (default), `HIGH`, `CRITICAL`. |
-| `pageUrl` | string | Yes | Valid URL. Host/origin must match the staging environment origin. |
+| `pageUrl` | string | Yes | HTTP(S) URL. The API removes query, fragment, and userinfo before validating the environment origin and storing the address. |
 | `context` | object | Yes | Structured visual/technical context (detailed below). |
 | `clientMutationId` | string | No | UUID or client idempotency identifier. Protects against double-clicks. |
 
 #### Structured Context Schema
 
 The `context` object captures technical inspection details without harvesting private DOM contents:
-- `selector` (string, max 1,000 chars): CSS selector path.
+- `selector` (string, max 1,000 chars): a structural CSS path consisting of `:root` and `:nth-child(n)` segments.
 - `element` (object, optional):
-  - `tagName` (string, max 50 chars, e.g. `"BUTTON"`).
-  - `id` (string, max 100 chars, optional).
-  - `classList` (array of strings, max 25 items, max 100 chars each).
-  - `textContent` (string, max 200 chars, optional): short label snippet.
-  - `xpath` (string, max 500 chars, optional).
+  - `tagName` (string, max 50 chars): a recognized element tag or `"element"` for other names.
   - `boundingBox` (object: `top`, `left`, `width`, `height` numbers).
 - `viewport` (object): `width` (number), `height` (number), `devicePixelRatio` (number, optional).
 - `scroll` (object): `x` (number), `y` (number).
@@ -531,7 +523,7 @@ The `context` object captures technical inspection details without harvesting pr
 - `timestamp` (string, optional): ISO datetime string.
 
 > [!CAUTION]
-> **Data Privacy Guarantee:** The widget must NEVER collect `value` attributes from `<input>`, `<textarea>`, `<select>`, `<password>`, cookies, session storage, or raw full-page HTML. Internal organization member email addresses are never disclosed in widget API responses.
+> **Capture privacy:** The structured context contains no host DOM text, HTML, form values, or attribute values. A selected-area screenshot is an optional image attachment of actual visible browser pixels that can contain visible public text; it is taken only after an explicit reviewer capture click and browser tab-capture consent, remains local until Send, and is never created from a DOM reconstruction. The browser initially grants a tab capture stream; Pinforth validates it, requests native Region Capture cropping to the selected element, extracts only one cropped frame, and stops every track immediately. Capture fails closed when detectable private, form, editable or text-security content could intersect the selection. Whole `data-pinforth-private` subtrees are protected through composed content, including DOM descendants, open shadow roots, slotted nodes, `display: contents` wrappers, positioned/fixed descendants of off-crop ancestors, and generated pseudo-elements on protected elements. Validation runs before prompting, after permission resolves, before cropping, before extraction attempts, and after extraction before accepting the image; layout or relevant protected-content changes discard the frame, and an exhausted safety scan budget refuses capture. Closed shadow roots cannot be inspected by page script, so only their visible rendered result is captured; reviewers check the preview before sending. Pinforth never reads, configures or resets host-page Capture Handle settings. Whole-page reporting remains available. The API accepts bounded legacy locators and element fields for compatibility and strips them on write. Internal organization member email addresses are excluded from widget API responses. Without a valid structural locator it drops the element context. See [widget security and privacy](../../packages/widget/README.md#widget-security-and-privacy).
 
 #### Idempotency & Conflict Policy
 A client may provide `clientMutationId` (UUID or client-generated string) to guard against network retries or double-clicks:

@@ -1,6 +1,6 @@
 # Pinforth API Contract: Client Experience (v1)
 
-**Status:** Planned
+**Status:** Deferred design proposal
 **Date:** 2026-12-25
 **Base Path:** `/api/v1`
 **Shared schemas:** `packages/shared/src/client-reviewers.ts`
@@ -8,8 +8,8 @@
 
 This contract has two phases:
 
-- **Phase 12a** ships before launch, alongside [production-launch-v1](production-launch-v1.md). The pilot (production-launch-v1 §9) waits for it.
-- **Phase 12b** has three independent parts. Each is built only if the pilot shows it is needed (§4).
+- **Phase 12a** is deferred. Phase 11 and its pilot use the existing round-scoped guest link and widget session flow. See [production-launch-v1](production-launch-v1.md) and the [guest feedback contract](guest-feedback-v1.md).
+- **Selected-area screenshots (former Phase 12b part A)** are included in the Phase 11 widget. Phase 12b parts B and C remain proposals informed by the pilot.
 
 `P` = `/api/v1/organizations/:orgId/projects/:projectSlug`.
 
@@ -24,7 +24,7 @@ Pinforth exists so clients can test the sites built for them and report problems
 3. A report is **one box**: tap the problem (or "Whole page"), say what's wrong, optionally add a photo, send.
 4. The team can **see that the widget is working** on each site, and a client never lands on a closed review by accident.
 
-**Phase 12b, if the pilot asks for it:** an automatic screenshot with the spot marked (A), console errors and failed requests attached for the team (B), and fix confirmation with client emails (C).
+**Phase 11 widget:** an offered selected-area screenshot of the picked element's visible pixels, with the selection marked (A). **Phase 12b candidates:** console errors and failed requests attached for the team (B), and fix confirmation with client emails (C).
 
 Clients never install anything, create an account or set a password. The agency adds the widget script to the staging site once, as today.
 
@@ -46,14 +46,14 @@ Clients never install anything, create an account or set a password. The agency 
 | D10 | 12a | **One-off review links stay** (`GuestAccessLink`, unchanged) as the fallback for people who shouldn't be added as reviewers | No existing flow breaks |
 | D11 | 12a | **Websites only.** Native iOS and Android apps are out of scope | Confirmed by the product owner |
 | D12 | 12b | **Each 12b part needs a pilot signal** (§4) and its own go-ahead | Build what clients and developers actually need, not what we assume |
-| D13 | 12b-A | **The screenshot is drawn from the page content**, not a screen capture, in a chunk loaded only when Feedback is tapped. The tapped spot is drawn into the image. Password, payment-card and one-time-code fields are masked. The client can remove or retake it; attaching by hand stays, and a report never depends on it | Browsers can't silently capture the screen; drawn screenshots can be imperfect |
+| D13 | 11 | **Selected-area screenshots** capture the selected element's actual visible browser pixels after a deliberate pick and explicit capture click. Protected content blocks capture. The reviewer can disable screenshot offers, remove or retake the image, and still report with or without manual attachments. | Optional evidence keeps issue reporting quick |
 | D14 | 12b-B | **Console errors and failed requests** (last 20, last 10 minutes): messages, file positions, method, origin and path, status. No bodies, no query strings, secrets redacted on both sides. Shown to the team and to coding agents (redacted), never to AI suggestions or the client | Fewer follow-up questions for developers |
 | D15 | 12b-C | **Fix confirmation** is asked when an issue becomes `VERIFIED`. "Works now" or "Still broken" (with an optional note) **never changes the status automatically**; the team is notified and decides. "Fixes ready to check" and "the team replied" emails are batched, with one-click unsubscribe | Keeps the verification lifecycle and the QA-only rule intact |
 | D16 | — | Sign-in from the widget for anyone visiting the site, a client portal, screen recording, a browser extension and native-app SDKs are **out of scope** (backup ideas in §6) | Keep to what removes the most friction |
 
 ---
 
-## 3. Phase 12a
+## 3. Deferred Phase 12a design
 
 ### 3.1 Data model
 
@@ -218,7 +218,7 @@ Rate limits: the existing per-IP and per-session widget limits apply per reviewe
 | 3 | BE-4 | |
 
 - `/widget/v1.js` is updated in place and handles both session kinds, so sites need no change.
-- **Done when:** a client invited by email can, on a phone, open the invite, report a problem in one box, and come back the next day without a link. The team sees the widget as active on the environment. All tasks are merged with CI green and an independent review is clean. Then the pilot starts.
+- **Done when:** a client invited by email can, on a phone, open the invite, report a problem in one box, and come back the next day without a link. The team sees the widget as active on the environment. All tasks are merged with CI green and an independent review is clean. This describes completion of the deferred proposal. The Phase 11 pilot can start independently.
 
 ---
 
@@ -228,20 +228,17 @@ After the pilot debrief, each part below is either approved, changed or dropped.
 
 | Part | Build it if |
 |---|---|
-| **A. Automatic screenshot** | Fewer than half of pilot reports include an image, or clients say adding a photo was a hassle |
 | **B. Console and network details** | 25% or more of reports needed a follow-up question, or developers say they lacked technical detail |
 | **C. Fix confirmation and client emails** | Clients ask (in any channel) whether their bugs were fixed, the team has to chase confirmations, or clients say they didn't know what happened to their reports |
 
-### 4.1 Part A: automatic screenshot (D13)
+### 4.1 Selected-area screenshots in Phase 11 (D13)
 
-- **API:** `context.pin` (optional `{ x, y }`, the tapped point in viewport CSS pixels). The screenshot is uploaded through the existing upload endpoint and counts toward the three images.
-- **BE-5:** accept and store `pin`. **Tests:** a pin is stored; out-of-range values are a 400.
-- **FE-6. Capture chunk** (`/widget/v1-capture.js`, loaded on the first tap of Feedback):
-  - draws the visible viewport only; masked fields show as blocks; the marker is drawn at the pin; cross-origin images become placeholders;
-  - the form shows a thumbnail with Remove and Retake; if capture fails, it says so and "Add photo" still works;
-  - the main widget stays within its 30 KB gzipped budget and the chunk within 60 KB, both checked by the widget build.
-- **FE-7:** issue detail shows the pin on the screenshot.
-- **Before it ships:** the privacy policy mentions the automatic page capture.
+- Load a separate integrity-checked capture script on the first eligible element selection. Keep the core within 30 KB gzipped and the capture script within 12 KB gzipped.
+- Capture one browser-visible frame only after the reviewer picks an element and explicitly clicks **Capture selected area**. The browser initially grants a tab capture stream; Pinforth requests browser Region Capture (`CropTarget.fromElement` + `track.cropTo`) for the selected element, validates that source before cropping and extracting, rejects other tabs, monitors, windows, applications, audio and additional tracks, extracts only one successfully cropped frame, and stops every track immediately. Pinforth never reads, configures or resets host-page Capture Handle settings and does not rely on Capture Handle inspection; wrong-tab capture is rejected by native Region Capture crop failure. Keep the PNG local until Send.
+- Fail closed when detectable private, form, editable or text-security content could intersect the selection. Protection covers whole `data-pinforth-private` subtrees through composed content: DOM children, open shadow roots, slotted nodes, `display: contents` wrappers, positioned/fixed descendants of off-crop ancestors, and generated pseudo-elements on protected elements. Revalidate before prompting, after permission resolves and the widget is hidden, before cropping, before each frame extraction attempt, and after extraction/stream stop before accepting the image. Discard the frame if layout or relevant protected content changes, and refuse capture if the safety scan exceeds its node/time budget. Never fall back to DOM reconstruction or placeholders. Closed shadow roots cannot be inspected by page script; capture only their visible pixels and rely on the preview before Send. Notify the reviewer for unsupported browsers, insecure contexts, denied permission, wrong sources, non-visible selections, changed pages and partial viewport crops.
+- Show a preview and support removal, retaking and disabling. Capture failure leaves issue submission and manual attachments available. Whole-page reporting never captures.
+- Use the existing attachments API and issue attachment IDs. The selection outline is part of the captured image. The existing issue context and dashboard need no screenshot-specific fields.
+- See [widget installation and privacy](../../packages/widget/README.md).
 
 ### 4.2 Part B: console and network details (D14)
 

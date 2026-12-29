@@ -1,4 +1,4 @@
-import { clientProgressFor, clientProgressStates } from "@pinforth/shared";
+import { clientProgressFor, clientProgressStates, sanitizeWidgetPageUrl } from "@pinforth/shared";
 import { AppError, badRequest, notFound } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { decodeDeploymentCursor, encodeCursor } from "../deployments/deployments.service.js";
@@ -35,7 +35,7 @@ const commentSelect = {
 const toReport = (row) => ({
   number: row.number,
   title: row.title,
-  pageUrl: row.pageUrl,
+  pageUrl: sanitizeWidgetPageUrl(row.pageUrl),
   progress: clientProgressFor(row.status, row.closeReason),
   createdAt: row.createdAt.toISOString(),
   publicCommentCount: row._count.comments,

@@ -16,6 +16,18 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
+        source: "/widget/v1.js",
+        headers: [{ key: "Cache-Control", value: "public, max-age=300, stale-while-revalidate=86400" }],
+      },
+      {
+        source: "/widget/releases/:file(v1(?:-capture)?-sha256-[a-f0-9]{64}\\.js)",
+        headers: [
+          { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+          { key: "Access-Control-Allow-Origin", value: "*" },
+          { key: "Cross-Origin-Resource-Policy", value: "cross-origin" },
+        ],
+      },
+      {
         // Guest review links carry a secret in the fragment.
         source: "/review",
         headers: [

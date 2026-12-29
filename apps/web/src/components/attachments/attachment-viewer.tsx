@@ -68,7 +68,10 @@ export function AttachmentViewer({
     <dialog
       ref={dialog}
       aria-label={details.originalFilename}
-      onClose={onClose}
+      onClose={(event) => {
+        // Effect replay can reopen the dialog before the queued close event arrives.
+        if (!event.currentTarget.open) onClose();
+      }}
       onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}
       className="m-auto w-[min(64rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] rounded-xl border border-border bg-surface-raised p-0 text-foreground shadow-lg backdrop:bg-black/60"
     >

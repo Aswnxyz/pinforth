@@ -156,6 +156,7 @@ async function call(url: string, token: string, init: { method: string; body?: u
     const res = await fetch(url, {
       method: init.method,
       credentials: "omit",
+      referrerPolicy: "no-referrer",
       headers: {
         Authorization: `Bearer ${token}`,
         ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalizePickTarget } from "../src/capture";
 import { mountWidget, type WidgetController } from "../src/widget";
+import type { ScreenshotRenderer } from "../src/screenshot-loader";
 import type { WidgetSession } from "../src/session";
 
 const session: WidgetSession = {
@@ -91,19 +93,89 @@ describe("widget", () => {
 
     expect(siteClick).not.toHaveBeenCalled();
     expect(shadow().querySelector(".banner")).toBeNull();
-    expect(shadow().querySelector(".picked")?.textContent).toContain("button · “Add to cart”");
+    expect(shadow().querySelector(".picked")?.textContent).toContain("button");
 
     fillTitle("Button does nothing");
     shadow().querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     await flush();
 
     const context = (bodies[0] as { context: { selector: string; element: { tagName: string } } }).context;
-    expect(context.selector).toBe("#buy");
-    expect(context.element.tagName).toBe("BUTTON");
+    expect(document.querySelector(context.selector)).toBe(buy);
+    expect(context.element.tagName).toBe("button");
 
     // Picking is over: the site works normally again.
     buy.click();
     expect(siteClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a capture whose viewport changed while permission was granted, like a tab-sharing banner", async () => {
+    document.body.insertAdjacentHTML("beforeend", `<button id="banner">Add to cart</button>`);
+    const buy = document.getElementById("banner")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(buy);
+
+    const preview = document.createElement("canvas");
+    preview.width = 4;
+    preview.height = 4;
+    // Like Edge: granting the current-tab capture shows a tab-sharing banner
+    // that shrinks the page viewport and changes the reported pixel ratio
+    // while the renderer holds the granted stream. The element never moves.
+    const renderer: ScreenshotRenderer = async () => {
+      vi.stubGlobal("innerHeight", 600);
+      vi.stubGlobal("devicePixelRatio", 2);
+      return {
+        blob: new Blob([new Uint8Array(64)], { type: "image/png" }),
+        preview, warnings: [], partial: false,
+      };
+    };
+    widget = mountWidget({
+      apiBase: "http://api.test", session, view: { kind: "home" },
+      loadScreenshot: () => Promise.resolve(renderer),
+    });
+
+    button("Report an issue").click();
+    buy.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    await flush();
+
+    button("Capture selected area").click();
+    await flush();
+    await flush();
+
+    expect(shadow().querySelector(".image-preview canvas")).toBe(preview);
+    expect(shadow().querySelector(".panel")?.textContent).not.toContain("The page changed after you picked this element");
+    expect(shadow().querySelector(".picked")?.textContent).toContain("button");
+  });
+
+  it("keeps private elements out of selection and offers whole-page reporting", () => {
+    document.body.innerHTML = '<section data-pinforth-private><button>Private data</button></section>';
+    const privateButton = document.querySelector("button")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(privateButton);
+    widget = mountWidget({ apiBase: "http://api.test", session, view: { kind: "home" } });
+
+    button("Report an issue").click();
+    privateButton.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(shadow().querySelector(".banner")?.textContent).toContain("Choose another element");
+    button("Whole page").click();
+    expect(shadow().querySelector("form")).not.toBeNull();
+    expect(shadow().querySelector(".picked")?.textContent).toContain("no element selected");
+  });
+
+  it("normalizes decorative descendants inside controls while keeping standalone graphics selectable", () => {
+    document.body.innerHTML = [
+      '<button id="cta"><svg id="icon"><path id="icon-path"></path></svg><span id="label">Buy</span></button>',
+      '<a id="docs" href="#"><span id="link-text">Docs</span></a>',
+      '<img id="photo" alt="">',
+      '<svg id="graphic"><circle id="dot"></circle></svg>',
+      '<form><button id="private-button"><svg id="private-icon"><path id="private-path"></path></svg></button></form>',
+    ].join("");
+    const button = document.getElementById("cta")!;
+    expect(normalizePickTarget(document.getElementById("icon-path")!)).toBe(button);
+    expect(normalizePickTarget(document.getElementById("icon")!)).toBe(button);
+    expect(normalizePickTarget(document.getElementById("label")!)).toBe(button);
+    expect(normalizePickTarget(button)).toBe(button);
+    expect(normalizePickTarget(document.getElementById("link-text")!)).toBe(document.getElementById("docs"));
+    expect(normalizePickTarget(document.getElementById("photo")!)).toBe(document.getElementById("photo"));
+    expect(normalizePickTarget(document.getElementById("dot")!)).toBe(document.getElementById("graphic"));
+    expect(normalizePickTarget(document.getElementById("private-path")!)).toBeNull();
   });
 
   it("cancels picking with Escape", () => {
@@ -127,8 +199,13 @@ describe("widget", () => {
     await flush();
 
     expect(shadow().querySelector(".alert")).not.toBeNull();
+    button("Feedback").click();
+    window.history.replaceState(null, "", "/different-route");
+    button("Feedback").click();
+    expect(shadow().querySelector<HTMLInputElement>("input[name=title]")?.value).toBe("First");
     button("Try again").click();
     await flush();
+    expect(bodies[1]).toEqual(bodies[0]);
 
     fillTitle("First, edited");
     button("Try again").click();

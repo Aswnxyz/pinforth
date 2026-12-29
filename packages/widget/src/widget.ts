@@ -1,6 +1,7 @@
 import { releaseImage, submitIssue, uploadImage, type ExchangeOutcome, type FieldName, type IssueContext } from "./api";
-import { captureContext, describeElement, reportablePageUrl } from "./capture";
-import { clearSession, sessionExpired, type WidgetSession } from "./session";
+import { captureContext, describeElement, isReportableElement, reportablePageUrl } from "./capture";
+import { clearSession, screenshotEnabled, sessionExpired, storeScreenshotPreference, type WidgetSession } from "./session";
+import { SCREENSHOT_NOTICES, type ScreenshotRenderer } from "./screenshot-loader";
 import { h, raise } from "./ui/dom";
 import { checkImage, holdsSlot, imageField, MAX_IMAGES, namePasted, type ImageItem } from "./ui/images";
 import { getReport, hasNewReply, listReports, markSeen, sendReply, type ReportDetail, type ReportList } from "./reports";
@@ -33,6 +34,56 @@ const CLOSED_MESSAGE = "The team has closed this review. Thanks for your feedbac
 
 const ENDED_MESSAGE = "Open your review link again to keep sending feedback.";
 
+type SelectionRect = { top: number; left: number; width: number; height: number };
+
+type ReportAnchor = {
+  pageUrl: string;
+  context: IssueContext;
+  selection?: { element: Element; href: string; rect: SelectionRect; point: { x: number; y: number } };
+};
+
+const KNOWN_SCREENSHOT_NOTICES = new Set<string>(Object.values(SCREENSHOT_NOTICES));
+
+function screenshotNoticeFor(error: unknown) {
+  return error instanceof Error && KNOWN_SCREENSHOT_NOTICES.has(error.message)
+    ? error.message
+    : SCREENSHOT_NOTICES.failed;
+}
+
+function selectionResolves(anchor: ReportAnchor) {
+  const { selection, context } = anchor;
+  return Boolean(selection && selection.href === window.location.href && context.selector &&
+    isReportableElement(selection.element) && document.querySelector(context.selector) === selection.element);
+}
+
+const sameBox = (a: SelectionRect, b: SelectionRect) =>
+  Math.abs(a.top - b.top) <= 0.5 && Math.abs(a.left - b.left) <= 0.5 &&
+  Math.abs(a.width - b.width) <= 0.5 && Math.abs(a.height - b.height) <= 0.5;
+
+/**
+ * Browser chrome changes while a current-tab capture is granted — Edge's
+ * tab-sharing banner resizes the viewport, and scroll positions can be
+ * clamped — without moving the page. The selection is stale only when the
+ * element genuinely moved: its on-screen position and its document position
+ * both changed. Viewport size, zoom factor and scroll alone are harmless for
+ * an element-anchored capture.
+ */
+function sameCaptureState(anchor: ReportAnchor, element: Element) {
+  if (!selectionResolves(anchor)) return false;
+  const pickedRect = anchor.selection?.rect;
+  const pickedDocumentBox = anchor.context.element?.boundingBox;
+  if (!pickedRect || !pickedDocumentBox) return false;
+  const bounds = element.getBoundingClientRect();
+  const rect = { top: bounds.top, left: bounds.left, width: bounds.width, height: bounds.height };
+  const documentBox = {
+    top: rect.top + window.scrollY,
+    left: rect.left + window.scrollX,
+    width: rect.width,
+    height: rect.height,
+  };
+  return sameBox(pickedRect, rect) || sameBox(pickedDocumentBox, documentBox);
+}
+
 const newId = () =>
   typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
@@ -47,33 +98,55 @@ export interface WidgetController {
 /** Mounts the widget in its own shadow root and runs it. */
 export function mountWidget({
   apiBase,
+  styleNonce,
+  loadScreenshot,
   session: initialSession,
   view: initialView,
 }: {
   apiBase: string;
+  styleNonce?: string;
+  loadScreenshot?: () => Promise<ScreenshotRenderer>;
   session: WidgetSession | null;
   view: View;
-}): WidgetController {
+}): WidgetController | null {
   const host = document.createElement("div");
   host.setAttribute("data-pinforth-widget", "");
   const shadow = host.attachShadow({ mode: "open" });
-  applyStyles(shadow);
 
   const root = h("div", { className: "root" });
   const dock = h("div", { className: "dock", popover: "manual" });
   root.append(dock);
   shadow.append(root);
   document.body.append(host);
+  if (!applyStyles(shadow, styleNonce)) {
+    host.remove();
+    return null;
+  }
   raise(dock);
+
+  const viewport = window.visualViewport;
+  function positionDock() {
+    if (!viewport) return;
+    const obscured = viewport.scale === 1 ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0;
+    dock.style.setProperty("--pf-obscured", obscured + "px");
+  }
 
   let session = initialSession;
   let view: View = initialView;
   let draft: Draft = { ...EMPTY_DRAFT };
-  let picked: { element: Element; label: string } | null = null;
-  let context: IssueContext | null = null;
+  let picked: string | null = null;
+  let anchor: ReportAnchor | null = null;
+  let collapsedForm: Extract<View, { kind: "form" }> | null = null;
   let mutation: { key: string; id: string } | null = null;
   let picker: Picker | null = null;
   let images: ImageItem[] = [];
+  let automatic = loadScreenshot ? screenshotEnabled() : false;
+  let captureRenderer: ScreenshotRenderer | null = null;
+  let captureLoading = false;
+  let captureLoadFailed = false;
+  let captureJob: AbortController | null = null;
+  let screenshotNotice: string | null = null;
+  let alive = true;
   let replyMutation: { key: string; id: string } | null = null;
   // Each read gets a number, so an answer for a screen already left is ignored.
   let readSeq = 0;
@@ -82,18 +155,172 @@ export function mountWidget({
   let submitButton: HTMLButtonElement | null = null;
   const titleId = "pf-panel-title";
 
-  const isOwn = (element: Element) => element === host || host.contains(element);
+  const isOwn = (element: Element) => element === host || element.getRootNode() === shadow;
 
-  const uploading = () => images.some((item) => item.status === "uploading");
+  const updatingImages = () => images.some((item) => item.status === "uploading" || item.status === "removing");
+
+  function screenshotPreference() {
+    return h(
+      "label", { className: "screenshot-pref" },
+      h("input", {
+        type: "checkbox", checked: automatic, disabled: view.kind === "form" && view.pending,
+        onChange: (event) => {
+          automatic = (event.currentTarget as HTMLInputElement).checked;
+          storeScreenshotPreference(automatic);
+          if (!automatic) {
+            stopCapture();
+            screenshotNotice = null;
+            const existing = images.find((item) => item.automatic);
+            if (existing) void removeImage(existing.key);
+          } else {
+            prepareCapture();
+          }
+          refreshImages();
+        },
+      }),
+      "Offer a screenshot for the selected element",
+    );
+  }
+
+  function stopCapture() {
+    captureJob?.abort();
+    captureJob = null;
+  }
+
+  /** Load the integrity-pinned capture script before the reviewer asks to capture. */
+  function prepareCapture() {
+    if (!loadScreenshot || !automatic || captureRenderer || captureLoading || captureLoadFailed) return;
+    captureLoading = true;
+    refreshImages();
+    void loadScreenshot().then((renderer) => {
+      captureLoading = false;
+      if (!alive) return;
+      captureRenderer = renderer;
+      if (view.kind === "form" && anchor?.selection && !sameCaptureState(anchor, anchor.selection.element)) {
+        return invalidateSelection();
+      }
+      refreshImages();
+    }).catch(() => {
+      captureLoading = false;
+      if (!alive) return;
+      captureLoadFailed = true;
+      if (view.kind === "form" && anchor?.selection) {
+        screenshotNotice = SCREENSHOT_NOTICES.loadFailed;
+        refreshImages();
+      }
+    });
+  }
+
+  function invalidateSelection() {
+    stopCapture();
+    picked = null;
+    anchor = null;
+    screenshotNotice = "The page changed after you picked this element. Pick it again or send a whole-page report.";
+    openForm();
+    const existing = images.find((item) => item.automatic);
+    if (existing) {
+      patchImage(existing.key, { canvas: undefined, warnings: undefined });
+      void removeImage(existing.key);
+    }
+  }
+
+  /** Called straight from the capture button's click, preserving user activation. */
+  function captureSelectedArea() {
+    if (!captureRenderer || !automatic || !loadScreenshot || !session || sessionExpired(session)) return;
+    if (view.kind !== "form" || view.pending || captureJob) return;
+    const selection = anchor;
+    const selected = selection?.selection;
+    if (!selection || !selected) return;
+    if (!sameCaptureState(selection, selected.element)) return invalidateSelection();
+    if (images.some((item) => item.automatic) || images.filter(holdsSlot).length >= MAX_IMAGES) {
+      screenshotNotice = "Remove an existing image to make room for a screenshot.";
+      refreshImages();
+      return;
+    }
+    screenshotNotice = null;
+    void captureSelection(selection, selected.element, selected.point, captureRenderer);
+  }
+
+  async function captureSelection(
+    selection: ReportAnchor,
+    element: Element,
+    point: { x: number; y: number },
+    renderImage: ScreenshotRenderer,
+  ) {
+    if (!automatic || !session || sessionExpired(session)) return;
+    const job = new AbortController();
+    const activeSession = session;
+    captureJob = job;
+    refreshImages();
+    const timer = window.setTimeout(() => {
+      if (captureJob === job) {
+        if (!sameCaptureState(selection, element)) return invalidateSelection();
+        stopCapture();
+        screenshotNotice = "The screenshot took too long. You can still send the report or attach an image.";
+        refreshImages();
+      }
+    }, 120000);
+
+    const stillReporting = () => !job.signal.aborted && session === activeSession && !sessionExpired(activeSession) &&
+      view.kind === "form" && !view.pending && anchor === selection;
+    try {
+      // Call the renderer before any await so getDisplayMedia runs inside the click gesture.
+      const captureContextAtRender = captureContext(element);
+      const resultPromise = renderImage(element, point, job.signal);
+      const { blob, preview, warnings } = await resultPromise;
+      if (!stillReporting()) return;
+      if (!sameCaptureState(selection, element)) return invalidateSelection();
+      if (images.filter(holdsSlot).length >= MAX_IMAGES) {
+        screenshotNotice = "Remove an existing image to make room for a screenshot.";
+        return;
+      }
+      const file = new File([blob], "Selected-area screenshot.png", { type: "image/png" });
+      if (checkImage(file)) throw new Error("Screenshot file is invalid");
+      screenshotNotice = null;
+      selection.context = captureContextAtRender;
+      images = [...images, {
+        key: newId(), file, preview: "", canvas: preview, warnings: warnings ? [...warnings] : [],
+        clientUploadId: newId(), status: "local", automatic: true, id: null, error: null, retryable: false, sent: false, held: false,
+      }];
+    } catch (error) {
+      if (!stillReporting()) return;
+      if (!sameCaptureState(selection, element)) return invalidateSelection();
+      screenshotNotice = screenshotNoticeFor(error);
+    } finally {
+      window.clearTimeout(timer);
+      if (captureJob === job) captureJob = null;
+      if (view.kind === "form") refreshImages();
+    }
+  }
 
   function refreshImages() {
     const pending = view.kind === "form" && view.pending;
+    const automaticImage = images.find((item) => item.automatic);
+    const canCapture = Boolean(loadScreenshot && picked && automatic && view.kind === "form" && !automaticImage);
+    const captureControls: Node[] = [];
+    if (captureJob) {
+      captureControls.push(h("p", { className: "note", role: "status" }, "Waiting for screenshot… ",
+        h("button", { className: "link", type: "button", onClick: () => { stopCapture(); refreshImages(); } }, "Cancel screenshot"),
+      ));
+    } else if (canCapture && captureRenderer) {
+      captureControls.push(h("div", { className: "screenshot-capture" },
+        h("button", { type: "button", className: "btn", disabled: pending, onClick: captureSelectedArea }, "Capture selected area"),
+        h("p", { className: "note" }, "Your browser will ask you to share this tab. Only the selected element's visible area is captured."),
+      ));
+    } else if (canCapture && captureLoading) {
+      captureControls.push(h("p", { className: "note", role: "status" }, "Preparing screenshot…"));
+    }
     imageBox?.replaceChildren(
-      imageField({ items: images, disabled: pending, onFiles: addImages, onRemove: (key) => void removeImage(key), onRetry: retryImage }),
+      ...(screenshotNotice ? [h("p", { className: "note", role: "status" }, screenshotNotice)] : []),
+      ...captureControls,
+      imageField({
+        items: images, disabled: pending, onFiles: addImages,
+        onRemove: (key) => void removeImage(key), onRetry: retryImage, onRetake: pick,
+      }),
     );
     if (submitButton && view.kind === "form" && !pending) {
-      submitButton.disabled = uploading();
-      submitButton.textContent = uploading() ? "Waiting for images…" : view.retry ? "Try again" : "Send";
+      submitButton.disabled = Boolean(captureJob) || updatingImages();
+      submitButton.textContent = captureJob ? "Waiting for screenshot…" : updatingImages() ? "Waiting for images…" : view.retry ? "Try again" : "Send";
     }
   }
 
@@ -106,7 +333,7 @@ export function mountWidget({
     for (const file of files) {
       const problem = checkImage(file) ?? (images.filter(holdsSlot).length >= MAX_IMAGES ? "You can add up to three images." : null);
       const item: ImageItem = {
-        key: newId(), file, preview: URL.createObjectURL(file), clientUploadId: newId(),
+        key: newId(), file, preview: problem ? "" : URL.createObjectURL(file), clientUploadId: newId(),
         status: problem ? "failed" : "uploading", id: null, error: problem, retryable: false, sent: false, held: false,
       };
       images = [...images, item];
@@ -136,7 +363,7 @@ export function mountWidget({
 
   function dropImage(key: string) {
     const item = images.find((row) => row.key === key);
-    if (item) URL.revokeObjectURL(item.preview);
+    if (item?.preview) URL.revokeObjectURL(item.preview);
     images = images.filter((row) => row.key !== key);
     refreshImages();
   }
@@ -156,7 +383,9 @@ export function mountWidget({
 
   /** Forgets every image; held uploads that are never sent expire on their own. */
   function clearImages() {
-    for (const item of images) URL.revokeObjectURL(item.preview);
+    stopCapture();
+    screenshotNotice = null;
+    for (const item of images) if (item.preview) URL.revokeObjectURL(item.preview);
     images = [];
   }
 
@@ -172,11 +401,14 @@ export function mountWidget({
   }
 
   function setView(next: View) {
+    if (next.kind !== "form") stopCapture();
     view = next;
     render();
   }
 
   function close() {
+    if (view.kind === "form" && view.pending) return;
+    collapsedForm = view.kind === "form" ? view : null;
     picker?.stop();
     picker = null;
     setView({ kind: "collapsed" });
@@ -190,7 +422,8 @@ export function mountWidget({
       setView({ kind: "ended", title: "Your review session has ended", message: ENDED_MESSAGE });
       return;
     }
-    setView(view.kind === "form" ? view : { kind: "home" });
+    setView(collapsedForm ?? { kind: "home" });
+    collapsedForm = null;
   }
 
   function openForm() {
@@ -198,36 +431,80 @@ export function mountWidget({
   }
 
   function pick() {
+    const previous = view;
     setView({ kind: "picking" });
     picker = startPicker({
       layer: root,
       isOwn,
-      onPick: (element) => {
+      onPick: (element, point) => {
         picker = null;
-        picked = { element, label: describeElement(element) };
-        context = captureContext(element);
+        picked = describeElement(element);
+        const href = window.location.href;
+        const bounds = element.getBoundingClientRect();
+        const selection: ReportAnchor = {
+          pageUrl: reportablePageUrl(href), context: captureContext(element),
+          selection: {
+            element, href, point,
+            rect: { top: bounds.top, left: bounds.left, width: bounds.width, height: bounds.height },
+          },
+        };
+        anchor = selection;
+        if (!selectionResolves(selection)) return invalidateSelection();
+        screenshotNotice = null;
         openForm();
+        prepareCapture();
+        const existing = images.find((item) => item.automatic);
+        if (!existing) return;
+        const current = view;
+        void removeImage(existing.key).then(() => {
+          if (view === current && !images.some((item) => item.automatic)) refreshImages();
+        });
+      },
+      onPage: () => {
+        picker = null;
+        reportWithoutElement();
       },
       onCancel: () => {
         picker = null;
-        setView(picked || draft.title ? { kind: "form", pending: false, message: null, fields: {}, retry: false } : { kind: "home" });
+        setView(previous);
       },
     });
   }
 
   function reportWithoutElement() {
+    screenshotNotice = null;
+    stopCapture();
+    const existing = images.find((item) => item.automatic);
+    if (existing) void removeImage(existing.key);
     picked = null;
-    context = captureContext(null);
+    anchor = { pageUrl: reportablePageUrl(window.location.href), context: captureContext(null) };
     openForm();
   }
 
   async function send() {
-    if (!session || view.kind !== "form" || view.pending || uploading()) return;
+    if (!session || view.kind !== "form" || view.pending || captureJob || updatingImages()) return;
+    if (!mutation && anchor?.selection && !selectionResolves(anchor)) return invalidateSelection();
 
     const fields = validateDraft(draft);
     if (Object.keys(fields).length > 0) {
       setView({ ...view, fields, message: null });
       return;
+    }
+
+    setView({ ...view, pending: true, message: null, fields: {} });
+    const submission = view;
+    const screenshot = images.find((item) => item.automatic &&
+      (item.status === "local" || (item.status === "failed" && !item.held)));
+    if (screenshot) {
+      await uploadOne(screenshot.key);
+      if (view !== submission || !session) return;
+      if (!images.some((item) => item.key === screenshot.key && item.status === "ready")) {
+        setView({
+          kind: "form", pending: false, retry: true, fields: {},
+          message: "The screenshot couldn’t be uploaded. Try again or remove it and send the report.",
+        });
+        return;
+      }
     }
 
     const description = draft.description.trim();
@@ -237,18 +514,18 @@ export function mountWidget({
       ...(description ? { description } : {}),
       type: draft.type,
       priority: draft.priority,
-      pageUrl: reportablePageUrl(window.location.href),
+      pageUrl: anchor?.pageUrl ?? reportablePageUrl(window.location.href),
+      context: anchor?.context ?? captureContext(null),
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
     };
     // The API treats a repeated id with identical fields as the same report,
     // so a retry after an unknown outcome reuses it; an edited report doesn't.
     const key = JSON.stringify(payload);
+    if (mutation?.key !== key && anchor?.selection && !selectionResolves(anchor)) return invalidateSelection();
     if (!mutation || mutation.key !== key) mutation = { key, id: newId() };
 
-    setView({ ...view, pending: true, message: null, fields: {} });
     const outcome = await submitIssue(apiBase, session.token, {
       ...payload,
-      context: context ?? captureContext(null),
       clientMutationId: mutation.id,
     });
 
@@ -257,7 +534,7 @@ export function mountWidget({
       case "duplicate":
         draft = { ...EMPTY_DRAFT };
         picked = null;
-        context = null;
+        anchor = null;
         mutation = null;
         clearImages();
         setView({ kind: "sent", number: outcome.number });
@@ -416,7 +693,7 @@ export function mountWidget({
           outcome.status === "denied"
             ? "Each link opens the review once. Open your review link again from the message you were sent."
             : outcome.message;
-        return [header(title, null, () => host.remove(), titleId), h("p", { className: "sub" }, body)];
+        return [header(title, null, destroy, titleId), h("p", { className: "sub" }, body)];
       }
 
       case "home": {
@@ -430,6 +707,7 @@ export function mountWidget({
             h("button", { type: "button", className: "link", onClick: reportWithoutElement }, "Report without selecting an element"),
             h("button", { type: "button", className: "link", onClick: () => void openReports() }, "Your reports"),
           ),
+          ...(loadScreenshot ? [screenshotPreference()] : []),
           ...(expires
             ? [h("p", { className: "note" }, `Your review session ends at ${expires.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`)]
             : []),
@@ -440,18 +718,18 @@ export function mountWidget({
         imageBox = h("div");
         const form = reportForm({
             draft,
-            picked: picked?.label ?? null,
+            picked,
             pending: view.pending,
             message: view.message,
             fields: view.fields,
             submitLabel: view.retry ? "Try again" : "Send",
-            extra: imageBox,
+            extra: loadScreenshot && picked ? h("div", {}, screenshotPreference(), imageBox) : imageBox,
             onRepick: pick,
             onSubmit: () => void send(),
             onCancel: () => {
               draft = { ...EMPTY_DRAFT };
               picked = null;
-              context = null;
+              anchor = null;
               mutation = null;
               clearImages();
               setView({ kind: "home" });
@@ -514,7 +792,7 @@ export function mountWidget({
       }
 
       case "ended":
-        return [header(view.title, null, () => host.remove(), titleId), alert(view.message) ?? h("span")];
+        return [header(view.title, null, destroy, titleId), alert(view.message) ?? h("span")];
 
       default:
         return [];
@@ -522,6 +800,8 @@ export function mountWidget({
   }
 
   function render() {
+    const previousPanel = dock.querySelector(".panel");
+    const scrollTop = previousPanel?.querySelector("form") ? previousPanel.scrollTop : 0;
     dock.replaceChildren();
     if (view.kind === "picking") return;
 
@@ -545,6 +825,7 @@ export function mountWidget({
         }
       });
       dock.append(panel);
+      if (view.kind === "form") panel.scrollTop = scrollTop;
       if (view.kind !== "form") {
         queueMicrotask(() =>
           (
@@ -561,7 +842,24 @@ export function mountWidget({
     raise(dock);
   }
 
-  render();
+  function destroy() {
+    alive = false;
+    picker?.stop();
+    clearImages();
+    viewport?.removeEventListener("resize", positionDock);
+    viewport?.removeEventListener("scroll", positionDock);
+    host.remove();
+  }
+
+  try {
+    render();
+    positionDock();
+    viewport?.addEventListener("resize", positionDock);
+    viewport?.addEventListener("scroll", positionDock);
+  } catch {
+    destroy();
+    return null;
+  }
 
   return {
     setSession: (next) => {
@@ -569,10 +867,6 @@ export function mountWidget({
       render();
     },
     setView,
-    destroy: () => {
-      picker?.stop();
-      clearImages();
-      host.remove();
-    },
+    destroy,
   };
 }
