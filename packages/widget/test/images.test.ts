@@ -305,6 +305,23 @@ describe("screenshots in the report form", () => {
     await vi.waitFor(() => expect(reports[0]).toMatchObject({ title: "Manual fallback", attachmentIds: [IMAGE_ID] }));
   });
 
+  it.each([false, true])("keeps reporting available after iframe capture refusal (manual image: %s)", async (attachManually) => {
+    const reports = api(() => uploaded());
+    const pick = select(async () => async () => { throw new Error(SCREENSHOT_NOTICES.embeddedFrame); });
+    button("Report an issue")!.click();
+    pick();
+    fillTitle("Embedded checkout");
+    await capture();
+    await vi.waitFor(() => expect(shadow().textContent).toContain(SCREENSHOT_NOTICES.embeddedFrame));
+    expect(shadow().querySelector(".image-preview")).toBeNull();
+    if (attachManually) choose(png("manual.png"));
+    await vi.waitFor(() => expect(submit().disabled).toBe(false));
+    submit().click();
+    await vi.waitFor(() => expect(reports[0]).toMatchObject({ title: "Embedded checkout" }));
+    if (attachManually) expect(reports[0]).toHaveProperty("attachmentIds", [IMAGE_ID]);
+    else expect(reports[0]).not.toHaveProperty("attachmentIds");
+  });
+
   it("shows a blocked-permission notice without losing the draft or manual attachment option", async () => {
     const reports = api(() => uploaded());
     const pick = select(async () => async () => { throw new Error(SCREENSHOT_NOTICES.denied); });

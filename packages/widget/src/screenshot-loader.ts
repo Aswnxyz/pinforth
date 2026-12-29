@@ -21,6 +21,7 @@ export const SCREENSHOT_NOTICES = {
   insecure: "Selected-area screenshots need a secure HTTPS page. Attach a manual screenshot instead.",
   denied: "Screen capture permission was blocked or cancelled. You can still send the report or attach a manual screenshot.",
   wrongSource: "Choose this browser tab when the browser asks what to share. The selected area wasn’t captured.",
+  embeddedFrame: "This area overlaps an embedded frame, so it wasn’t captured. You can still send the report or attach a manual screenshot with private information hidden.",
   private: "This area contains private or form content, so it wasn’t captured. Attach a manual screenshot with private information hidden.",
   unverified: "Pinforth couldn’t safely check this area for private content, so it wasn’t captured. Try again or attach a manual screenshot with private information hidden.",
   changed: "The page changed while the screenshot was being captured, so it wasn’t kept. Try again or attach a manual screenshot.",

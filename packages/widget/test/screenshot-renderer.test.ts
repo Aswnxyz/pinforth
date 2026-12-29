@@ -34,6 +34,12 @@ function placeText(text: Text, box: Rect): Text {
   return text;
 }
 
+function iframeAt(box: Rect) {
+  const iframe = document.createElement("iframe");
+  iframe.srcdoc = "<form><input></form>";
+  return place(iframe, box);
+}
+
 function selectable<T extends Element>(element: T, box = rect(10, 10, 210, 110)): T {
   document.body.append(element);
   return place(element, box);
@@ -526,6 +532,44 @@ describe("selected-area native capture", () => {
     const result = await renderScreenshot(section, { x: 15, y: 15 }, new AbortController().signal);
     expect(result.blob.size).toBeGreaterThan(0);
     expect(fixture.grabs).toBe(1);
+  });
+
+  it("blocks an intersecting iframe before asking for capture permission", async () => {
+    setupDom();
+    const target = selectable(document.createElement("section"));
+    target.append(iframeAt(rect(20, 20, 120, 60)));
+    const fixture = captureFixture();
+
+    await expect(renderScreenshot(target, { x: 15, y: 15 }, new AbortController().signal))
+      .rejects.toThrow(SCREENSHOT_NOTICES.embeddedFrame);
+    expect(fixture.media.getDisplayMedia).not.toHaveBeenCalled();
+    expect(fixture.grabs).toBe(0);
+  });
+
+  it("allows capture with hidden or off-crop iframes", async () => {
+    setupDom();
+    const target = selectable(document.createElement("section"));
+    const hidden = iframeAt(rect(20, 20, 120, 60));
+    hidden.style.visibility = "hidden";
+    target.append(hidden, iframeAt(rect(220, 20, 320, 60)));
+    const fixture = captureFixture();
+
+    await renderScreenshot(target, { x: 15, y: 15 }, new AbortController().signal);
+    expect(fixture.grabs).toBe(1);
+  });
+
+  it("stops the granted stream if an iframe moves into the crop during prompting", async () => {
+    setupDom();
+    const target = selectable(document.createElement("section"));
+    const iframe = iframeAt(rect(220, 20, 320, 60));
+    document.body.append(iframe);
+    const fixture = captureFixture({ onPrompt: () => { place(iframe, rect(20, 20, 120, 60)); } });
+
+    await expect(renderScreenshot(target, { x: 15, y: 15 }, new AbortController().signal))
+      .rejects.toThrow(SCREENSHOT_NOTICES.embeddedFrame);
+    expect(fixture.track.cropTo).not.toHaveBeenCalled();
+    expect(fixture.grabs).toBe(0);
+    expect(fixture.stops).toEqual(["video"]);
   });
 
   it("revalidates protected content and layout when the permission request resolves", async () => {

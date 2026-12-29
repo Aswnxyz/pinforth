@@ -369,6 +369,10 @@ const server = createServer((req, res) => {
     res.end(body);
   };
   if (pathname === "/") return send(200, "text/html; charset=utf-8", baseHtml);
+  if (pathname === "/iframe-form") return send(200, "text/html; charset=utf-8", `<!doctype html>
+    <body style="margin:0;background:white"><form data-pinforth-private>
+      <input style="background:#e60000;color:white;width:140px;height:36px" value="Synthetic private value">
+    </form><script>parent.postMessage("iframe form ready", "*");</script></body>`);
   if (pathname === "/renderer.js") return send(200, "text/javascript; charset=utf-8", rendererBundle);
   if (pathname === "/picker.js") return send(200, "text/javascript; charset=utf-8", pickerBundle);
   if (pathname === "/selection-fixture") return send(200, "text/html; charset=utf-8", `<!doctype html>
@@ -550,6 +554,31 @@ try {
     assert.equal(state.reads, 0, "Pinforth never reads host Capture Handle state: " + label);
   };
   await assertHostCaptureConfigUntouched("after fixture scripts load");
+
+  // Both documents paint native pixels even though the parent scan stays in its own document.
+  const iframeOrigins = [pageOrigin, "http://localhost:" + serverAddress.port];
+  await evaluate(`(() => {
+    window.__pfReadyFrames = [];
+    window.addEventListener("message", (event) => {
+      if (event.data === "iframe form ready") window.__pfReadyFrames.push(event.origin);
+    });
+  })()`);
+  await loadFixture(
+    iframeOrigins.map((origin, index) =>
+      `<section id="iframe-target-${index}">Review target <iframe src="${origin}/iframe-form"></iframe></section>`).join(""),
+    "section { width: 260px; height: 110px; margin: 12px; } iframe { display: block; width: 200px; height: 60px; }",
+  );
+  await waitFor(() => evaluate(`(${JSON.stringify(iframeOrigins)}).every((origin) => window.__pfReadyFrames.includes(origin))`),
+    8000, "same-origin and cross-origin forms loaded");
+  const iframeResults = [];
+  for (const [index, label] of ["same-origin", "cross-origin"].entries()) {
+    const selector = "#iframe-target-" + index;
+    const result = await inspect(label + "-iframe", selector, center(await rectOf(selector)));
+    const privatePixels = await count(await rectOf(selector + " iframe"), "secretRed");
+    iframeResults.push({ label, error: result.error, privatePixels });
+  }
+  assert.ok(iframeResults.every(({ error, privatePixels }) => /embedded frame/i.test(error || "") && privatePixels === 0),
+    "visible iframes must block both captures before retaining any pixels: " + JSON.stringify(iframeResults));
 
   // ------------------------------------------- closed shadow root privacy defect
   // A click-through opaque ::after inside a closed shadow root hides red text.

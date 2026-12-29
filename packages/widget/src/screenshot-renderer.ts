@@ -136,9 +136,9 @@ type ScanItem = {
 };
 
 /**
- * Refuse native capture when any known private, editable or form content is
- * painted inside the region. Whole marked subtrees are protected through the
- * composed tree (open shadow roots and slots), including descendants whose
+ * Refuse native capture when a visible iframe or known private, editable or
+ * form content intersects the region. Whole marked subtrees are protected
+ * through the composed tree (open shadow roots and slots), including descendants whose
  * ancestors have no box of their own or lie outside the crop. Native pixels
  * cannot be selectively redacted, so this fails closed before the browser
  * prompt, immediately before frame extraction, and before accepting an image.
@@ -190,6 +190,10 @@ function assertRegionSafe(region: Box, signal: AbortSignal): void {
     const opacity = item.opacity * (Number.isFinite(parsedOpacity) ? Math.min(Math.max(parsedOpacity, 0), 1) : 1);
     if (opacity <= 0) continue;
     const visible = style.visibility !== "hidden" && style.visibility !== "collapse";
+    // Embedded documents can paint into the crop independently of the parent DOM.
+    if (element.localName === "iframe" && visible && intersectsBox(element, region)) {
+      throw new Error(SCREENSHOT_NOTICES.embeddedFrame);
+    }
     const protectedHere = item.protectedAncestor || isProtected(element, style);
     if (protectedHere && ((visible && intersectsBox(element, region)) || hasGeneratedContent(element))) {
       throw new Error(SCREENSHOT_NOTICES.private);
