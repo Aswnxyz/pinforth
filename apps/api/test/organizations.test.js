@@ -177,8 +177,17 @@ describe("roles within an organization", () => {
     const admin = await userWithSession("admin@example.com");
     const member = await userWithSession("member@example.com");
     const org = await createOrg(owner);
-    await addMember(org.id, admin.userId, "ADMIN");
-    await addMember(org.id, member.userId, "MEMBER");
+    // Membership creation defaults to millisecond precision, so set distinct dates.
+    await prisma.organizationMember.update({
+      where: { organizationId_userId: { organizationId: org.id, userId: owner.userId } },
+      data: { createdAt: new Date("2026-01-01T00:00:00Z") },
+    });
+    await prisma.organizationMember.createMany({
+      data: [
+        { organizationId: org.id, userId: member.userId, role: "MEMBER", createdAt: new Date("2026-01-03T00:00:00Z") },
+        { organizationId: org.id, userId: admin.userId, role: "ADMIN", createdAt: new Date("2026-01-02T00:00:00Z") },
+      ],
+    });
     return { owner, admin, member, org };
   }
 
