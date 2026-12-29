@@ -45,6 +45,7 @@ import {
 import { issueReference, ISSUE_TYPE_LABELS } from "@/lib/issues/labels";
 import { createRefreshCoordinator } from "@/lib/issues/refresh-coordinator";
 import { useGuardedLoad } from "@/lib/issues/use-guarded-load";
+import { qaOnlyBlocks } from "@/lib/issues/verification-values";
 
 export default function IssueDetailPage() {
   return (
@@ -455,6 +456,7 @@ function IssueDetailSection({
             environments={project.environments}
             meId={meId}
             memberCount={members ? members.length : null}
+            qaOnlyBlocksMe={qaOnlyBlocks(organization.qaRequiredForTests, members)}
             locked={parentLocked || editing}
             sender={sender}
             onCheckActor={async () => (await checkSignedInUser())?.id ?? null}

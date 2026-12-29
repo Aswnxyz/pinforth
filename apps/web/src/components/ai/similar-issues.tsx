@@ -88,6 +88,8 @@ export function SimilarIssues({
   }
 
   const verdicts = new Map((state.kind === "ready" ? state.data.check?.output?.matches ?? [] : []).map((match) => [match.number, match]));
+  // Closing onto an issue that's already a duplicate (of this one or another) would loop or chain; the API rejects loops.
+  const alreadyDuplicates = new Set((issue.duplicates?.issues ?? []).map((item) => item.number));
   const aiOnly = state.kind === "ready"
     ? [...verdicts.values()].filter((match) => match.verdict !== "DIFFERENT" && !state.data.similar.some((item) => item.number === match.number))
     : [];
@@ -102,8 +104,8 @@ export function SimilarIssues({
             <p className="text-sm text-muted-foreground">No similar titles in this project.</p>
           ) : (
             <ul className="space-y-2">
-              {[...state.data.similar.map((item) => ({ number: item.number, title: item.title, status: item.status })),
-                ...aiOnly.map((match) => ({ number: match.number, title: null, status: null }))].map((item) => {
+              {[...state.data.similar.map((item) => ({ number: item.number, title: item.title, status: item.status, closeReason: item.closeReason })),
+                ...aiOnly.map((match) => ({ number: match.number, title: null, status: null, closeReason: null }))].map((item) => {
                 const verdict = verdicts.get(item.number);
                 return (
                   <li key={item.number} className="text-sm">
@@ -115,7 +117,7 @@ export function SimilarIssues({
                         <span className="font-medium text-foreground">AI: {VERDICTS[verdict.verdict]}.</span> {verdict.reason}
                       </p>
                     ) : null}
-                    {onCloseAsDuplicate && verdict?.verdict !== "DIFFERENT" ? (
+                    {onCloseAsDuplicate && verdict?.verdict !== "DIFFERENT" && item.closeReason !== "DUPLICATE" && !alreadyDuplicates.has(item.number) ? (
                       <button type="button" className={`${link} block text-muted-foreground`} onClick={() => onCloseAsDuplicate(item.number)}>
                         Close this issue as a duplicate of {issueReference(item.number)}
                       </button>

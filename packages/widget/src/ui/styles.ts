@@ -97,6 +97,8 @@ export const CSS = `
   padding: 0; border: 0; background: none; color: var(--pf-accent); cursor: pointer;
   font: 500 13px/1.4 inherit; font-family: inherit; text-decoration: underline; text-underline-offset: 3px;
 }
+/* Buttons are inline by default, so stacked links would otherwise share a line. */
+.stack > .link { display: block; }
 
 .picked {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px;

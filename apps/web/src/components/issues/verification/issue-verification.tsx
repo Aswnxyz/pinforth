@@ -36,6 +36,7 @@ export function IssueVerification({
   environments,
   meId,
   memberCount,
+  qaOnlyBlocksMe,
   locked,
   sender,
   onCheckActor,
@@ -53,6 +54,8 @@ export function IssueVerification({
   meId: string | null;
   /** Null when the members couldn't be read. */
   memberCount: number | null;
+  /** The workspace only lets QA members record results and you aren't one. */
+  qaOnlyBlocksMe: boolean;
   /** Another change is saving or must be checked first. */
   locked: boolean;
   sender: RetrySafeSender;
@@ -83,10 +86,10 @@ export function IssueVerification({
 
   const open = issue.status === "NEW" || issue.status === "IN_PROGRESS";
   const pending = issue.status === "READY_FOR_VERIFICATION" ? issue.pendingFix : null;
-  const access = pending ? testAccess(pending, meId, memberCount) : "allowed";
+  const access = pending ? testAccess(pending, meId, memberCount, qaOnlyBlocksMe) : "allowed";
   const sendState = sender.state;
   const showFixForm = open && mode === "fix";
-  const showTestForm = pending && mode === "test" && access !== "own-fix";
+  const showTestForm = pending && mode === "test" && (access === "allowed" || access === "self");
   const recovering = sendState && (sendState.recovering || (!showFixForm && !showTestForm));
   const actionsLocked = locked || sendState !== null;
 
