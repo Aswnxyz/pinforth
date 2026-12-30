@@ -28,7 +28,7 @@ Puts Pinforth into production for real users. The application is feature-complet
 
 | Part | Service | Settings |
 |---|---|---|
-| Web app and widget script | **Vercel** (production deploys from `main`) | Build `pnpm build:shared && pnpm --filter @pinforth/widget build --production && pnpm build:web` with `NEXT_PUBLIC_API_URL=https://api.<domain>` and the verified cumulative widget archive and manifest as release inputs |
+| Web app and widget script | **Vercel** (production deploys from `main`) | Build `pnpm build:shared && pnpm build:widget && pnpm build:web` with `NEXT_PUBLIC_API_URL=https://api.<domain>`. Production builds publish only widget bytes committed to the release archive, `packages/widget/releases/` (FE-1) |
 | API | **Render** web service from the API Dockerfile (BE-1) | Health check `GET /api/v1/health/ready` (BE-3). Pre-deploy command `pnpm --filter @pinforth/api exec prisma migrate deploy`. Auto-deploy after CI passes on `main`. At least one instance always running |
 | Scheduled jobs | **Render** cron jobs from the same image | `notifications:send` and `attachments:cleanup`, each every 5 minutes (`*/5 * * * *`) |
 | Database | **Render PostgreSQL** in the same region | A plan with point-in-time recovery. `pg_trgm` available. The API uses the internal URL for both `DATABASE_URL` and `APPROVAL_DELIVERY_DATABASE_URL` (direct mode) |
@@ -93,7 +93,7 @@ The whole Render setup (service, cron jobs, database, environment groups) is dec
 
 **FE-1. Production build and widget delivery**
 - `NEXT_PUBLIC_API_URL` is required for production builds of the web app and the widget; the build fails without it instead of falling back to `http://localhost:4000` (`apps/web/src/lib/auth/api.ts:28`).
-- `/widget/v1.js` uses a short cache lifetime. Immutable core and capture files use content-addressed filenames, SRI, and long-lived caching. The widget loads the capture file only after an eligible selection. Prepare and save the exact rolling and pinned bytes before deployment. Every production build and rebuilt rollback must pass the same archive check against the latest cumulative manifest supplied at `PINFORTH_WIDGET_RELEASE_BASELINE`. The archived bytes and manifest must come from the current release record, independently of the app revision. See [widget release instructions](../../packages/widget/README.md#production-deploys-and-rollbacks).
+- `/widget/v1.js` uses a short cache lifetime. Immutable core and capture files use content-addressed filenames, SRI, and long-lived caching. The widget loads the capture file only after an eligible selection. Every published file is committed to `packages/widget/releases/`. A pull request that changes the widget's built output also runs `pnpm --filter @pinforth/widget release` with the production API URL and commits the result; otherwise CI and the next production build fail. CI also refuses to change or remove a published file. Preview builds skip these checks. See [widget release instructions](../../packages/widget/README.md#production-deploys-and-rollbacks).
 - The embed snippet in project settings shows the production script and API addresses.
 - **Tests:** the build config rejects a missing API URL in production; the header is present on `/widget/v1.js`.
 
@@ -110,7 +110,7 @@ The whole Render setup (service, cron jobs, database, environment groups) is dec
 
 **FE-4. Privacy policy and terms**
 - `/privacy` and `/terms` as static pages, linked from sign-up, the footer and the review page.
-- They state that client feedback, screenshots and attachments are stored by Pinforth and its storage provider, that emails are sent through an email provider, and that AI features are off. Include the widget’s technical context, optional selected-area screenshots of visible browser pixels, explicit tab-capture consent, whole-subtree protected-content exclusions (including open shadow roots, slots and `display: contents` wrappers), the closed-shadow limitation, and that Pinforth extracts one cropped frame and stops the capture stream immediately without modifying host Capture Handle settings. See the [widget privacy guidance](../../packages/widget/README.md#widget-security-and-privacy).
+- They state that client feedback, screenshots and attachments are stored by Pinforth and its storage provider, that emails are sent through an email provider, and that AI features are off. Include the widget’s technical context, optional selected-area screenshots of visible browser pixels, explicit tab-capture consent, that form fields can be pointed at but their contents are never sent or captured, whole-subtree protected-content exclusions (including open shadow roots, slots and `display: contents` wrappers), the closed-shadow limitation, and that Pinforth extracts one cropped frame and stops the capture stream immediately without modifying host Capture Handle settings. See the [widget privacy guidance](../../packages/widget/README.md#widget-security-and-privacy).
 - If Phase 12b part B ships, update the policy first to cover console errors and request addresses.
 - The wording is supplied or approved by the product owner before launch.
 
@@ -135,6 +135,7 @@ The whole Render setup (service, cron jobs, database, environment groups) is dec
 | `AI_GENERATION_ENABLED` | API | `false` (D1). No AI provider keys in production until §6 |
 | `SENTRY_DSN` | API, jobs | API Sentry project |
 | `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` | Vercel build | `https://api.<domain>`, web Sentry project |
+| `PINFORTH_WIDGET_RELEASE_BASELINE`, `PINFORTH_WIDGET_ARCHIVE_DIR` | Not set | Only for rebuilding an old commit ([widget rollbacks](../../packages/widget/README.md#production-deploys-and-rollbacks)) |
 
 ---
 
@@ -157,7 +158,11 @@ Not part of the launch. Each step needs explicit approval before the next starts
 5. **Secrets:** generate `JWT_ACCESS_SECRET`, `ATTACHMENT_SIGNING_SECRET` and `APPROVAL_LINK_EMAIL_KEY`, and store them only in Render (and the password manager).
 6. **API:** deploy from `render.yaml`. The pre-deploy step applies every migration to the empty database; the service starts once `/api/v1/health/ready` returns 200.
 7. **Jobs:** confirm both cron jobs run and exit 0.
-8. **Web:** deploy to Vercel with the §5 build variables.
+8. **Web:**
+   - Set the GitHub Actions repository variable `PRODUCTION_API_URL=https://api.<domain>`, which CI uses to check the committed widget release.
+   - In the Vercel project, expose system environment variables, so preview builds are recognised. On `main`, require the `Validate` check and up-to-date branches before merging.
+   - Prepare the first widget release with `NEXT_PUBLIC_API_URL=https://api.<domain>` and `pnpm --filter @pinforth/widget release`, and commit `packages/widget/releases/`. A production build fails without it.
+   - Deploy to Vercel with the §5 build variables, then confirm `/widget/releases.json` matches the committed manifest.
 9. **Proxy check:** `Authorization` reaches `/mcp` and `/api/v1/deployments`, responses aren't cached, and no `Authorization` header appears in Render or Vercel logs.
 10. **Smoke test** (§8).
 11. **Restore drill:** restore the database to a point in time into a separate instance, and confirm it starts with the API's readiness check.
@@ -175,9 +180,10 @@ Run on production, with a test workspace that is deleted afterwards.
 - Invite a member by email; accept; change their role and work labels.
 - Create a project and an environment; record a deployment by hand and with a CI deploy token.
 - Open a round-scoped review link on each pilot environment and confirm that the Feedback button appears.
-- Open a guest review link on a phone. Select an element; if the browser supports tab region capture, capture and check the local screenshot preview, otherwise confirm the unsupported-browser explanation. Submit with a manually attached image, then open Your reports, read a team reply, and respond in the same tab. Confirm the report and image appear in the dashboard.
+- Open a guest review link in desktop Chrome or Edge. Select an element, capture it, check the preview shows only that element, and send. Pick a form field and confirm it can be reported but isn't offered a screenshot.
+- Open a guest review link on a phone and confirm no screenshot is offered. Select an element, submit with a manually attached image, then open Your reports, read a team reply, and respond in the same tab. Confirm the report and image appear in the dashboard.
 - Open a one-off review link as a second guest and confirm that Your reports is scoped to that guest link.
-- Move the client's issue through fix, test and verify; the client sees the progress in the widget on a laptop, using the active guest widget session in that browser.
+- Move the client's issue through fix, test and verify; the client sees the progress under Your reports. Guest sessions last four hours in one browser tab, so open the review link again if the first one has ended.
 - Revoke a guest link and confirm that its existing widget session can no longer read reports or submit feedback.
 - Send an approval request to two approvers; both receive links; one approves, one requests changes; record a decision on someone's behalf with evidence; download both sign-off PDFs.
 - Create a coding-agent token and list issues through `/mcp`; revoke it and confirm 401.
@@ -201,10 +207,10 @@ The pilot checks the Phase 11 launch workflow with real clients before users are
 | Clients report without being chased | 80% of invited clients send at least one report in their first week, without a reminder | When the agency shared the guest link and when the first report arrived |
 | Time to report | Median under 60 seconds | Time observed in short pilot sessions from opening the form to successful submission |
 | Reports developers can act on | Under 25% need a follow-up question | Reports where the team posted a public comment before the issue first left `NEW` |
-| Widget reliability | Active on every pilot environment; no report lost | Pilot install checks; drafts kept on failure; team incident reports |
+| Widget reliability | Active on every pilot environment; no report lost | Opening a review link on each environment by hand, at the start and weekly; drafts kept on failure; team incident reports |
 | Guest link opens the review | Every invited client who opens the invite reaches the site with the Feedback button | Observed guest link walkthroughs and support questions |
 
-**Signals for phase 12b** (no target; they decide which [12b parts](client-experience-v1.md#4-phase-12b-decided-by-the-pilot) get built)
+**Signals for phase 12b** (no target; they decide which [12b parts](client-experience-v1.md#5-phase-12b-decided-by-the-pilot) get built)
 
 | Part | Signal |
 |---|---|

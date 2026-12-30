@@ -75,7 +75,7 @@ export async function listMyOrganizations(userId) {
   const memberships = await prisma.organizationMember.findMany({
     where: { userId },
     select: { role: true, organization: { select: organizationSelect } },
-    orderBy: { createdAt: "asc" },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
 
   return memberships.map(({ organization, role }) => toOrganization(organization, role));

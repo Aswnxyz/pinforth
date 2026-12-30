@@ -44,6 +44,7 @@ export function startPicker({
   raise(banner);
 
   let current: Element | null = null;
+  let pressed: Element | null = null;
 
   function targetAt(x: number, y: number): Element | null {
     const element = document.elementFromPoint(x, y);
@@ -80,17 +81,27 @@ export function startPicker({
     event.preventDefault();
     event.stopImmediatePropagation();
 
+    const choose = (element: Element, { clientX, clientY }: MouseEvent) => {
+      if (stopped) return;
+      stop();
+      onPick(element, { x: clientX, y: clientY });
+    };
+
     if (event.type === "click" && event instanceof MouseEvent) {
       const element = targetAt(event.clientX, event.clientY);
       if (element) {
-        stop();
-        onPick(element, { x: event.clientX, y: event.clientY });
+        choose(element, event);
       } else {
         instructions.textContent = "Choose another element or report the whole page.";
       }
     } else if (event.type === "pointerdown" && event instanceof PointerEvent) {
       // Touch has no hover: show what the tap is about to pick.
-      show(targetAt(event.clientX, event.clientY));
+      pressed = targetAt(event.clientX, event.clientY);
+      show(pressed);
+    } else if (event.type === "pointerup" && event instanceof PointerEvent && event.button === 0) {
+      // Browsers send no click for a disabled control, so its press stands in.
+      const element = targetAt(event.clientX, event.clientY);
+      if (element && element === pressed && element.matches(":disabled")) window.setTimeout(() => choose(element, event), 50);
     }
   }
 

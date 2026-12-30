@@ -3,7 +3,14 @@ import {
 } from "../../shared/src/widget-privacy";
 import type { IssueContext } from "./api";
 
-export const PRIVATE_ELEMENTS = [
+/**
+ * Reports carry an element's position, never its text or value, so form fields
+ * can be picked. Only regions the website marked private are off limits.
+ */
+const UNPICKABLE = "[data-pinforth-private], script, style, template";
+
+/** Pixels do show text and values, so these are kept out of screenshots. */
+export const SCREENSHOT_PROTECTED = [
   "[data-pinforth-private]", "form", "input", "textarea", "select", "option",
   "[contenteditable]", '[role="textbox"]', '[role="combobox"]',
   "button[type=submit]", "output", "script", "style", "template",
@@ -16,7 +23,12 @@ const LIMITS = { userAgent: 512, language: 35, platform: 50 };
 export function isReportableElement(element: Element): boolean {
   const page = element.ownerDocument;
   return element.getRootNode() === page && element !== page.documentElement &&
-    element !== page.body && !element.closest(PRIVATE_ELEMENTS);
+    element !== page.body && !element.closest(UNPICKABLE);
+}
+
+/** Chrome can't crop a capture to text laid out inside a line, such as most links. */
+export function isInlineText(element: Element): boolean {
+  return !element.matches("svg, img, video, canvas, audio") && getComputedStyle(element).display === "inline";
 }
 
 export function buildSelector(element: Element): string | undefined {
@@ -41,7 +53,7 @@ export function reportablePageUrl(href: string, page: Document = document): stri
 export const describeElement = (element: Element) => widgetElementTag(element.tagName);
 
 const INTERACTIVE_CONTROLS = [
-  "a[href]", "button", "summary", '[role="button"]', '[role="link"]', '[role="menuitem"]',
+  "a[href]", "button", "select", "summary", '[role="button"]', '[role="link"]', '[role="menuitem"]',
   '[role="tab"]', '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="option"]',
 ].join(", ");
 
@@ -82,13 +94,14 @@ export function captureContext(element: Element | null, win: Window = window): I
     timestamp: new Date().toISOString(),
   };
 
-  const selector = element && buildSelector(element);
-  if (!element || !selector) return context;
+  if (!element || !isReportableElement(element)) return context;
 
+  const selector = buildSelector(element);
   const rect = element.getBoundingClientRect();
   return {
     ...context,
-    selector,
+    // Too deeply nested for a locator: the tag and position still help.
+    ...(selector ? { selector } : {}),
     element: {
       tagName: widgetElementTag(element.tagName),
       boundingBox: {

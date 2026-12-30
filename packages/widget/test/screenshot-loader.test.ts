@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screenshotLoader, type ScreenshotScript } from "../src/screenshot-loader";
+import { screenshotLoader, screenshotSupported, type ScreenshotScript } from "../src/screenshot-loader";
 
 const filename = "v1-capture-sha256-" + "a".repeat(64) + ".js";
 const integrity = "sha384-" + "b".repeat(64);
@@ -7,6 +7,24 @@ const integrity = "sha384-" + "b".repeat(64);
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("browser support", () => {
+  it("offers screenshots only where a tab capture can be cropped to an element", () => {
+    const supported = { isSecureContext: true, mediaDevices: { getDisplayMedia: vi.fn() } as object | undefined, CropTarget: { fromElement: vi.fn() } as object | undefined };
+    const check = (change: Partial<typeof supported>) => {
+      const { isSecureContext, mediaDevices, CropTarget } = { ...supported, ...change };
+      vi.stubGlobal("isSecureContext", isSecureContext);
+      vi.stubGlobal("CropTarget", CropTarget);
+      vi.stubGlobal("navigator", { mediaDevices });
+      return screenshotSupported();
+    };
+    expect(check({})).toBe(true);
+    expect(check({ CropTarget: undefined })).toBe(false); // Firefox, Safari
+    expect(check({ mediaDevices: {} })).toBe(false); // Phones
+    expect(check({ mediaDevices: undefined })).toBe(false);
+    expect(check({ isSecureContext: false })).toBe(false);
+  });
 });
 
 describe("lazy screenshot script", () => {

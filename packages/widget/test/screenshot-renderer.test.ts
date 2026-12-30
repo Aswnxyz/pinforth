@@ -91,6 +91,7 @@ function setupDom() {
   setProperty(window, "isSecureContext", true);
   setProperty(window, "innerWidth", 1024);
   setProperty(window, "innerHeight", 768);
+  setProperty(window, "devicePixelRatio", 2);
   setProperty(window, "visualViewport", null);
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     callback(0);
@@ -296,7 +297,7 @@ describe("selected-area native capture", () => {
 
   it("downscales to the 960px edge limit and bounds the preview", async () => {
     setupDom();
-    const target = selectable(document.createElement("section"));
+    const target = selectable(document.createElement("section"), rect(10, 10, 970, 250));
     captureFixture({ frame: { width: 1920, height: 480 } });
     const result = await renderScreenshot(target, { x: 15, y: 15 }, new AbortController().signal);
     expect(encoded).toEqual([[960, 240]]);
@@ -483,22 +484,25 @@ describe("selected-area native capture", () => {
         section.append(host);
         return section;
       },
-      () => {
+      // Generated content next to the area, positioned over it, or unbounded.
+      ...[
+        ["content: '*'", rect(215, 10, 260, 30)],
+        ["content: ''; position: fixed", rect(-500, -500, -480, -480)],
+        ["content: ''; position: absolute; left: 520px; width: 10px; height: 10px", rect(-500, 20, -480, 40)],
+        ["content: ''; position: absolute; left: -10px; width: 600px; height: 10px", rect(-500, 20, -480, 40)],
+        ["content: ''; margin-left: -520px", rect(700, 20, 720, 40)],
+        ["content: ''; box-shadow: rgb(0, 0, 0) 520px 0px 0px 0px", rect(-500, 20, -480, 40)],
+        ["content: ''; width: 10px; transform: matrix(1, 0, 0, 1, 520, 0)", rect(-500, 20, -480, 40)],
+        ["content: ''; display: block; width: 10px; scale: 90", rect(-500, 20, -480, 40)],
+        ["content: ''; width: 10px; transform: matrix3d(1)", rect(-500, 20, -480, 40)],
+      ].map(([style, box]) => () => {
         const section = place(document.createElement("section"), rect(10, 10, 210, 110));
-        const privateOffCrop = place(document.createElement("div"), rect(-500, -500, -480, -480));
-        privateOffCrop.setAttribute("data-pinforth-private", "");
-        privateOffCrop.setAttribute("style", "content: 'x'");
-        section.append(privateOffCrop);
+        const nearby = place(document.createElement("div"), box as Rect);
+        nearby.setAttribute("data-pinforth-private", "");
+        nearby.setAttribute("style", style as string);
+        section.append(nearby);
         return section;
-      },
-      () => {
-        const section = place(document.createElement("section"), rect(10, 10, 210, 110));
-        const privateOffCrop = place(document.createElement("div"), rect(-500, -500, -480, -480));
-        privateOffCrop.setAttribute("data-pinforth-private", "");
-        privateOffCrop.setAttribute("style", 'content: ""');
-        section.append(privateOffCrop);
-        return section;
-      },
+      }),
     ]) {
       document.body.replaceChildren();
       const section = build();
@@ -507,6 +511,22 @@ describe("selected-area native capture", () => {
       await expect(renderScreenshot(section, { x: 15, y: 15 }, new AbortController().signal)).rejects.toThrow(SCREENSHOT_NOTICES.private);
       expect(fixture.media.getDisplayMedia).not.toHaveBeenCalled();
     }
+  });
+
+  it("captures when a form elsewhere on the page has generated content", async () => {
+    setupDom();
+    const target = selectable(document.createElement("section"));
+    const form = place(document.createElement("form"), rect(10, 500, 410, 700));
+    for (const style of ["content: '*'", "content: ''", "content: ''; position: absolute; left: 10px; width: 16px; height: 16px"]) {
+      const label = place(document.createElement("label"), rect(20, 520, 200, 540));
+      label.setAttribute("style", style);
+      form.append(label);
+    }
+    document.body.append(form);
+    form.style.position = "relative";
+    const fixture = captureFixture();
+    await renderScreenshot(target, { x: 15, y: 15 }, new AbortController().signal);
+    expect(fixture.grabs).toBe(1);
   });
 
   it("ignores hidden private subtrees and the widget itself, but still captures a closed shadow cover as visible pixels", async () => {
@@ -544,6 +564,57 @@ describe("selected-area native capture", () => {
       .rejects.toThrow(SCREENSHOT_NOTICES.embeddedFrame);
     expect(fixture.media.getDisplayMedia).not.toHaveBeenCalled();
     expect(fixture.grabs).toBe(0);
+  });
+
+  it.each(["object", "embed", "frame", "fencedframe"])("blocks an intersecting <%s>", async (tag) => {
+    setupDom();
+    const target = selectable(document.createElement("section"));
+    target.append(place(document.createElement(tag), rect(20, 20, 120, 60)));
+    const fixture = captureFixture();
+
+    await expect(renderScreenshot(target, { x: 15, y: 15 }, new AbortController().signal))
+      .rejects.toThrow(SCREENSHOT_NOTICES.embeddedFrame);
+    expect(fixture.media.getDisplayMedia).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the whole tab", { width: 2048, height: 1536 }],
+    ["the whole tab at a lower resolution", { width: 1024, height: 768 }],
+    ["the right shape but larger than this screen could show the area", { width: 1000, height: 500 }],
+    ["the whole tab, scaled down to fit", { width: 260, height: 195 }],
+  ])("refuses a frame showing %s", async (_name, frame) => {
+    setupDom();
+    const target = selectable(document.createElement("section"));
+    const fixture = captureFixture({ frame });
+    await expect(renderScreenshot(target, { x: 15, y: 15 }, new AbortController().signal)).rejects.toThrow(SCREENSHOT_NOTICES.failed);
+    expect(fixture.stops).toEqual(["video"]);
+    expect(fixture.frameClosed).toBe(true);
+    expect(encoded).toEqual([]);
+  });
+
+  it("keeps a smaller frame when a parent clips the element", async () => {
+    setupDom();
+    const target = selectable(document.createElement("section"));
+    const fixture = captureFixture({ frame: { width: 100, height: 180 } });
+    await renderScreenshot(target, { x: 15, y: 15 }, new AbortController().signal);
+    expect(fixture.grabs).toBe(1);
+  });
+
+  it("explains that words inside a line can't be captured, before asking for permission", async () => {
+    setupDom();
+    const target = selectable(document.createElement("a"));
+    target.setAttribute("style", "display: inline");
+    const fixture = captureFixture();
+    await expect(renderScreenshot(target, { x: 15, y: 15 }, new AbortController().signal)).rejects.toThrow(SCREENSHOT_NOTICES.inline);
+    expect(fixture.media.getDisplayMedia).not.toHaveBeenCalled();
+  });
+
+  it("allows for rounding in thin areas", async () => {
+    setupDom();
+    const target = selectable(document.createElement("hr"), rect(10, 10, 210, 13));
+    const fixture = captureFixture({ frame: { width: 400, height: 8 } });
+    await renderScreenshot(target, { x: 15, y: 11 }, new AbortController().signal);
+    expect(fixture.grabs).toBe(1);
   });
 
   it("allows capture with hidden or off-crop iframes", async () => {
@@ -629,7 +700,7 @@ describe("selected-area native capture", () => {
     expect(fixture.stops).toEqual(["video"]);
   });
 
-  it("invalidates the frame if protected content appears or the page changes during frame extraction", async () => {
+  it("invalidates the frame if protected content appears during frame extraction", async () => {
     setupDom();
     const target = selectable(document.createElement("section"));
     const fixture = captureFixture();
@@ -646,20 +717,67 @@ describe("selected-area native capture", () => {
     expect(fixture.stops).toEqual(["video"]);
     expect(closed).toBe(true);
     expect(encoded).toEqual([]);
+  });
 
-    document.body.replaceChildren();
-    const second = selectable(document.createElement("section"));
-    const mutatedFixture = captureFixture();
+  /** Runs `change` while the frame is being taken. */
+  async function captureDuring(target: Element, change: () => void) {
+    const fixture = captureFixture();
     setProperty(window, "ImageCapture", class {
       async grabFrame() {
-        const unrelated = document.createElement("span");
-        document.body.append(unrelated);
+        change();
         return { width: 200, height: 100, close() {} };
       }
     });
-    await expect(renderScreenshot(second, { x: 15, y: 15 }, new AbortController().signal)).rejects.toThrow(SCREENSHOT_NOTICES.changed);
-    expect(mutatedFixture.stops).toEqual(["video"]);
-    expect(encoded).toEqual([]);
+    try {
+      return await renderScreenshot(target, { x: 15, y: 15 }, new AbortController().signal);
+    } finally {
+      expect(fixture.stops).toEqual(["video"]);
+    }
+  }
+
+  it("keeps the frame when only other parts of the page change", async () => {
+    setupDom();
+    const target = selectable(document.createElement("section"));
+    const clock = place(document.createElement("p"), rect(10, 400, 210, 420));
+    clock.textContent = "10:00";
+    const slide = place(document.createElement("div"), rect(300, 10, 500, 110));
+    document.body.append(clock, slide);
+    const result = await captureDuring(target, () => {
+      clock.textContent = "10:01";
+      clock.firstChild!.nodeValue = "10:02";
+      slide.setAttribute("style", "transform: translateX(-10px)");
+      slide.append(place(document.createElement("img"), rect(300, 10, 500, 110)));
+      document.body.append(place(document.createElement("span"), rect(300, 600, 500, 640)));
+    });
+    expect(result.blob.size).toBeGreaterThan(0);
+  });
+
+  it("discards the frame when the area, or anything private, changed in between", async () => {
+    setupDom();
+    const target = selectable(document.createElement("section"));
+    const far = place(document.createElement("div"), rect(600, 600, 700, 700));
+    const styles = document.createElement("style");
+    styles.textContent = " ";
+    document.body.append(far, styles);
+    const briefly = (parent: Element, node: Element) => { parent.append(node); node.remove(); };
+    const secret = () => {
+      const element = document.createElement("div");
+      element.setAttribute("data-pinforth-private", "");
+      return element;
+    };
+    for (const change of [
+      () => target.append(place(document.createElement("span"), rect(20, 20, 60, 60))),
+      () => target.setAttribute("class", "expanded"),
+      () => briefly(target, document.createElement("span")),
+      () => briefly(far, secret()),
+      () => briefly(far, document.createElement("iframe")),
+      () => { styles.firstChild!.nodeValue = ".x { left: 0 }"; styles.firstChild!.nodeValue = ""; },
+      () => { far.setAttribute("data-pinforth-private", ""); far.removeAttribute("data-pinforth-private"); },
+    ]) {
+      await expect(captureDuring(target, change)).rejects.toThrow(SCREENSHOT_NOTICES.changed);
+      expect(encoded).toEqual([]);
+      target.replaceChildren();
+    }
   });
 
   it("refuses capture when region safety cannot be verified within the scan budget", async () => {
@@ -675,7 +793,7 @@ describe("selected-area native capture", () => {
   it("reports partial capture when the element extends outside the visible viewport", async () => {
     setupDom();
     const wide = selectable(document.createElement("section"), rect(-40, 10, 1400, 110));
-    captureFixture({ frame: { width: 2304, height: 200 } });
+    captureFixture({ frame: { width: 2048, height: 200 } });
     const result = await renderScreenshot(wide, { x: 100, y: 50 }, new AbortController().signal);
     expect(result.partial).toBe(true);
     expect(result.warnings).toEqual([

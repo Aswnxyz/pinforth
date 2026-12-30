@@ -1,6 +1,6 @@
 // Builds the synchronous widget entry point and the content-addressed capture script.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -38,7 +38,6 @@ function archiveFile(dir, name, bytes) {
 }
 
 function readReleaseBaseline(path) {
-  if (!path) throw new Error("Set PINFORTH_WIDGET_RELEASE_BASELINE to the current cumulative published widget manifest before a production build.");
   const baseline = JSON.parse(readFileSync(path, "utf8"));
   if (!Array.isArray(baseline) || !baseline.length) throw new Error("Invalid or empty published widget release manifest.");
   const paths = new Set();
@@ -70,19 +69,29 @@ export async function buildWidget(options = {}) {
   const pkg = options.pkg ?? packageDir;
   const dev = options.dev ?? process.argv.includes("--dev");
   const noArchive = options.noArchive ?? process.argv.includes("--no-archive");
-  const explicitlyRequested = options.archive ?? process.argv.includes("--archive");
   const configuredApiUrl = options.apiUrl ?? process.env.NEXT_PUBLIC_API_URL;
   const apiUrl = configuredApiUrl || "http://localhost:4000";
-  const production = options.production ?? (process.env.NODE_ENV === "production" ||
-    process.env.VERCEL_ENV === "production" || process.argv.includes("--production"));
   const publicHttps = isPublicHttpsUrl(apiUrl);
+  const release = options.archive ?? process.argv.includes("--archive");
+  // NODE_ENV is "production" in many preview builds too, so it doesn't count. Vercel only
+  // sets VERCEL_ENV when a project setting allows it: without it, a public API URL counts.
+  const { VERCEL_ENV } = process.env;
+  const production = options.production ?? (process.argv.includes("--production") || VERCEL_ENV === "production" ||
+    (!VERCEL_ENV && publicHttps && !release && !dev && !noArchive));
 
   if (production && (dev || noArchive)) throw new Error("Production widget builds require the verified release archive.");
   // Prepare exact release bytes outside deployment. Production only consumes
   // the durable inputs, so an ephemeral deploy cannot publish unarchived bytes.
-  const archive = !production && !dev && !noArchive && (explicitlyRequested || (Boolean(configuredApiUrl) && publicHttps));
-  const baselinePath = options.baselinePath ?? process.env.PINFORTH_WIDGET_RELEASE_BASELINE;
-  const baseline = production || (archive && baselinePath) ? readReleaseBaseline(baselinePath) : null;
+  const archive = !production && !dev && !noArchive && release;
+  const releases = options.archiveDir ?? (process.env.PINFORTH_WIDGET_ARCHIVE_DIR || resolve(pkg, "releases"));
+  // The archive's own manifest, unless a deploy supplies a newer one (a rollback).
+  const recordPath = resolve(releases, "releases.json");
+  const suppliedBaseline = options.baselinePath ?? process.env.PINFORTH_WIDGET_RELEASE_BASELINE;
+  const baselinePath = suppliedBaseline || (existsSync(recordPath) ? recordPath : null);
+  if (production && !baselinePath) {
+    throw new Error("No widget release has been prepared. Run \"pnpm --filter @pinforth/widget release\" with the production NEXT_PUBLIC_API_URL and commit packages/widget/releases, or set PINFORTH_WIDGET_RELEASE_BASELINE.");
+  }
+  const baseline = (production || archive) && baselinePath ? readReleaseBaseline(baselinePath) : null;
 
   if ((archive || production) && !configuredApiUrl) {
     throw new Error("Set NEXT_PUBLIC_API_URL before building a production or archived widget.");
@@ -133,7 +142,6 @@ export async function buildWidget(options = {}) {
   const coreBytes = coreBuild.outputFiles[0].contents;
   checkBudget("widget.js", coreBytes, 30);
   checkBudget("capture", captureBytes, 12);
-  const releases = options.archiveDir ?? process.env.PINFORTH_WIDGET_ARCHIVE_DIR ?? resolve(pkg, "releases");
   if (!production) mkdirSync(releases, { recursive: true });
   const core = nameFor("v1", coreBytes);
   if (archive) {
@@ -141,7 +149,7 @@ export async function buildWidget(options = {}) {
     for (const [name, bytes] of [[chunk, captureBytes], [core, coreBytes]]) {
       archiveFile(releases, name, bytes);
     }
-    console.log("Archived " + core + " and " + chunk + ". Keep both in the private release archive.");
+    console.log("Archived " + core + " and " + chunk + ". Commit both, with releases.json, before deploying.");
   }
 
   const artifacts = new Map();
@@ -169,10 +177,12 @@ export async function buildWidget(options = {}) {
   }
   if (production) {
     if (!artifacts.has(core) || !artifacts.has(chunk)) {
-      throw new Error("Production rolling widget is not in the durable archive. Prepare and save " + core + " and " + chunk + " before deploying.");
+      throw new Error("Production rolling widget is not in the durable archive. Run \"pnpm --filter @pinforth/widget release\" with this NEXT_PUBLIC_API_URL and commit " + core + " and " + chunk + " before deploying.");
     }
   }
   if (baseline) verifyReleaseBaseline(baseline, entries, production);
+  const manifest = JSON.stringify(entries, null, 2) + "\n";
+  if (archive) writeFileSync(recordPath, manifest);
   // The rolling integration still needs its own content-addressed chunk.
   artifacts.set(chunk, captureBytes);
 
@@ -187,7 +197,7 @@ export async function buildWidget(options = {}) {
   }
   for (const [name, bytes] of artifacts) writeFileSync(resolve(pinnedDir, name), bytes);
   writeFileSync(resolve(publicDir, "v1.js"), coreBytes);
-  writeFileSync(resolve(publicDir, "releases.json"), JSON.stringify(entries, null, 2) + "\n");
+  writeFileSync(resolve(publicDir, "releases.json"), manifest);
   return { core: coreBytes, capture: captureBytes, artifacts, entries, archived: archive };
 }
 

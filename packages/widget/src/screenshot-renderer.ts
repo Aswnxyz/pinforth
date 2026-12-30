@@ -1,11 +1,15 @@
-import { isReportableElement, PRIVATE_ELEMENTS } from "./capture";
+import { isInlineText, isReportableElement, SCREENSHOT_PROTECTED } from "./capture";
 import { SCREENSHOT_NOTICES } from "./screenshot-loader";
 import type { ScreenshotRenderer, ScreenshotScript, ScreenshotWarning } from "./screenshot-loader";
 
 const MAX_EDGE = 960;
 const MAX_BYTES = 2 * 1024 * 1024;
-const MAX_SCAN_NODES = 15000;
+const MAX_SCAN_NODES = 50000;
 const SCAN_MS = 400;
+/** Chrome can take two seconds to give up on one frame, with the widget hidden meanwhile. */
+const GRAB_MS = 4000;
+/** Other documents, which this page's script can't check for private content. */
+const EMBEDDED = "iframe, frame, object, embed, fencedframe, portal";
 const OWN = "[data-pinforth-widget]";
 
 type Box = { left: number; top: number; right: number; bottom: number };
@@ -25,6 +29,8 @@ type ImageCaptureCtor = new (track: MediaStreamTrack) => { grabFrame(): Promise<
 type SelectionState = {
   rect: Box;
   documentBox: Box;
+  /** The part of the element inside the visible viewport: what gets captured. */
+  region: Box;
 };
 
 const intersects = (a: Box, b: Box) =>
@@ -100,43 +106,301 @@ function intersectsText(node: Text, region: Box): boolean {
 }
 
 function isProtected(element: Element, style: CSSStyleDeclaration): boolean {
-  if (element.matches(PRIVATE_ELEMENTS)) return true;
+  if (element.matches(SCREENSHOT_PROTECTED)) return true;
   const security = style.getPropertyValue("-webkit-text-security");
   return Boolean(security && security !== "none");
 }
 
+const lengths = (value: string, unit = "px") =>
+  Array.from(value.matchAll(new RegExp("(-?[\\d.]+(?:e[+-]?\\d+)?)" + unit, "gi")), (match) => Number(match[1]));
+const total = (values: number[]) => values.reduce((sum, value) => sum + Math.abs(value), 0);
+const reader = (style: CSSStyleDeclaration) => {
+  const read = (property: string) => style.getPropertyValue(property) || "";
+  return {
+    read,
+    isSet: (property: string) => !["", "none", "static", "auto", "normal"].includes(read(property)),
+    px: (...properties: string[]) => total(properties.flatMap((property) => lengths(read(property)))),
+  };
+};
+
+const composedParent = (element: Element): Element | null =>
+  element.assignedSlot ?? element.parentElement ?? (element.getRootNode() as ShadowRoot).host ?? null;
+
+/** Styles that may or may not make an element the containing block of positioned descendants. */
+const MAYBE_CONTAINING = ["transform", "translate", "scale", "rotate", "filter", "backdrop-filter", "perspective", "contain", "container-type", "will-change"];
+
+/** Kept for one scan: forms with thousands of fields share the same ancestors. */
+let scales = new WeakMap<Element, number>();
+
+/** How much an element is scaled on screen, or NaN if it is rotated, stretched or otherwise bent. */
+function scaleOf(element: Element | null): number {
+  if (!element) return 1;
+  const known = scales.get(element);
+  if (known !== undefined) return known;
+  const { read, isSet } = reader(getComputedStyle(element));
+  const [a = 1, b = 0, c = 0, d = 1] = lengths(read("transform"), "");
+  const [scale = 1, ...uneven] = lengths(read("scale"), "");
+  const bent = read("transform").startsWith("matrix3d") || b || c || Math.abs(a - d) > 1e-6 || !(a * scale > 0) || uneven.length ||
+    ["rotate", "perspective", "offset-path"].some(isSet) || !["", "1", "normal"].includes(read("zoom"));
+  const result = bent ? NaN : a * scale * scaleOf(composedParent(element));
+  scales.set(element, result);
+  return result;
+}
+
+let ruler: CanvasRenderingContext2D | null = null;
+
+/** The text a generated box shows. Null for images and anything else that can't be read. */
+function generatedText(element: Element, content: string): string | null {
+  const readable = content.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|attr\(\s*([\w-]+)\s*\)|counters?\([^)]*\)/g, (match, name) =>
+    "\0" + (name ? element.getAttribute(name) ?? "" : /^["']/.test(match) ? match.slice(1, -1) : "0000").replace(/\0/g, "") + "\0");
+  const parts = readable.split("\0");
+  return parts.some((part, index) => index % 2 === 0 && part.replace(/[\s/]/g, "")) ? null : parts.filter((_, index) => index % 2).join("");
+}
+
+function textWidth(value: string, { font, textTransform }: CSSStyleDeclaration, { px }: ReturnType<typeof reader>): number {
+  const spacing = value.length * px("letter-spacing", "word-spacing");
+  ruler ??= document.createElement("canvas").getContext("2d");
+  if (!font || typeof ruler?.measureText !== "function") return value.length * 1.5 * (px("font-size") || 16) + spacing;
+  const wide = textTransform && textTransform !== "none" ? value.toUpperCase() : value;
+  ruler.font = font;
+  return Math.max(ruler.measureText(value).width, ruler.measureText(wide).width) + spacing;
+}
+
+/** How far generated text could run past its own box, in any direction. */
+function textOverflow(value: string, style: CSSStyleDeclaration, styles: ReturnType<typeof reader>): number {
+  if (!value.trim()) return 0;
+  const { read, px } = styles;
+  const border = read("box-sizing") === "border-box";
+  const inner = (size: string, ...edges: string[]) => Math.max(0, px(size) - (border ? px(...edges) : 0));
+  const width = inner("width", "padding-left", "padding-right", "border-left-width", "border-right-width");
+  const height = inner("height", "padding-top", "padding-bottom", "border-top-width", "border-bottom-width");
+  const needed = textWidth(value, style, styles);
+  const line = px("line-height") || 2 * (px("font-size") || 16);
+  const horizontal = !/^(vertical|sideways)/.test(read("writing-mode"));
+  if (horizontal && needed <= width + 1 && !/[\n]|\\a/i.test(value)) return (px("line-height") || px("font-size")) <= height + 1 ? 0 : line;
+  // Wrapping can't use more lines than this, nor more than one per character.
+  return needed + line * Math.min(value.length, Math.ceil(2 * needed / Math.max(width, 1)) + 1);
+}
+
+/** The space a node's own children take up on screen, wherever its alignment pushed them. */
+function contentsBox(node: Element): Box | null {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const box = range.getBoundingClientRect();
+  return box.width || box.height ? box : null;
+}
+
 /**
- * Generated content cannot be measured reliably from script. If a rendered
- * protected element or subtree could paint pseudo-elements, exclusion cannot
- * be established safely, so capture is refused.
+ * Where an element's ::before or ::after could paint. Script can't measure
+ * pseudo-elements, so this works it out from the computed style, erring on
+ * the large side. Null means it could be anywhere: anything out of the
+ * ordinary is refused rather than guessed at.
  */
-function hasGeneratedContent(element: Element): boolean {
+function generatedBox(element: Element, style: CSSStyleDeclaration, opposite: string): Box | null {
+  const styles = reader(style);
+  const { read, isSet, px } = styles;
+  const position = read("position");
+  const absolute = position === "absolute";
+  if (position === "fixed" || isSet("offset-path") || !["", "1", "normal"].includes(read("zoom"))) return null;
+
+  let node: Element | null = element;
+  for (; node; node = composedParent(node)) {
+    if (!node.getClientRects().length) continue;
+    const container = reader(getComputedStyle(node));
+    if (!absolute || container.isSet("position")) break;
+    if (MAYBE_CONTAINING.some(container.isSet)) return null;
+  }
+  if (!node) return null;
+  const scale = scaleOf(node);
+  if (!scale) return null;
+  const rect = node.getBoundingClientRect();
+  const parent = getComputedStyle(node);
+  const inline = parent.display === "inline";
+
+  const across = ["width", "padding-left", "padding-right", "border-left-width", "border-right-width"];
+  const down = ["height", "padding-top", "padding-bottom", "border-top-width", "border-bottom-width"];
+  let width = px(...across);
+  let height = px(...down);
+  // Glyphs, shadows, outlines and filters paint outside the box.
+  let spill = 8 + px("box-shadow", "text-shadow", "filter", "text-indent");
+  if (isSet("outline-style")) spill += px("outline-width", "outline-offset");
+
+  const value = generatedText(element, style.content);
+  if (style.display !== "inline") {
+    if (value === null) return null;
+    const overflow = textOverflow(value, style, styles);
+    spill += overflow;
+    width += overflow;
+    height += overflow;
+  } else if (value === null && inline) {
+    return null;
+  }
+  // Text can be taller than its line.
+  if (value?.trim()) spill += px("font-size") || 16;
+
+  let box: Box;
+  if (absolute) {
+    if (node.scrollLeft || node.scrollTop) return null;
+    // Wrapped inline text has a box per line, and the offsets start from one of them.
+    const origins = Array.from(node.getClientRects());
+    const lefts = origins.map((line) => line.left);
+    const tops = origins.map((line) => line.top);
+    const offset = (property: string) => lengths(read(property))[0] ?? 0;
+    const x = (offset("left") + offset("margin-left")) * scale;
+    const y = (offset("top") + offset("margin-top")) * scale;
+    // The parent's own border shifts the origin by an amount this doesn't look up.
+    const border = reader(parent).px("border-left-width", "border-top-width");
+    box = {
+      left: Math.min(...lefts) + x, top: Math.min(...tops) + y,
+      right: Math.max(...lefts) + x + (width + border) * scale, bottom: Math.max(...tops) + y + (height + border) * scale,
+    };
+  } else {
+    // In normal flow it is laid out inside the element, which it may overflow.
+    const scrollWidth = (node.scrollWidth || 0) * scale;
+    const scrollHeight = (node.scrollHeight || 0) * scale;
+    box = {
+      left: Math.min(rect.left, rect.right - scrollWidth), top: Math.min(rect.top, rect.bottom - scrollHeight),
+      right: Math.max(rect.right, rect.left + scrollWidth), bottom: Math.max(rect.bottom, rect.top + scrollHeight),
+    };
+    if (position === "relative" || position === "sticky") spill += px("left", "top");
+    if (inline && style.display !== "inline") spill += Math.max(width, height);
+    // A float wider than its container can stick out on either side.
+    else if (isSet("float")) spill += Math.max(0, width + px("margin-left", "margin-right") - rect.width / scale);
+    spill += total(["top", "right", "bottom", "left"].flatMap((side) => lengths(read("margin-" + side))).filter((length) => length < 0));
+    // Alignment can push contents out of the start or top, which scroll sizes leave out.
+    if (/flex|grid/.test(parent.display) || reader(parent).isSet("align-content")) {
+      const contents = contentsBox(node);
+      const other = getComputedStyle(element, opposite);
+      const sibling = ["none", "normal"].includes(other.content) ? null : reader(other);
+      const gaps = reader(parent).px("column-gap", "row-gap");
+      const allAcross = width + px("margin-left", "margin-right") + (sibling?.px(...across, "margin-left", "margin-right") ?? 0) + gaps;
+      const allDown = height + px("margin-top", "margin-bottom") + (sibling?.px(...down, "margin-top", "margin-bottom") ?? 0) + gaps;
+      const inside = !contents || contains(rect, contents);
+      const row = /flex/.test(parent.display) && !parent.flexDirection.startsWith("column");
+      const column = /flex/.test(parent.display) && !row;
+      const fitsAcross = (column ? 0 : contents ? contents.right - contents.left : 0) + allAcross * scale <= rect.width + 1;
+      const fitsDown = (row ? 0 : contents ? contents.bottom - contents.top : 0) + allDown * scale <= rect.height + 1;
+      if (contents) {
+        box = {
+          left: Math.min(box.left, contents.left), top: Math.min(box.top, contents.top),
+          right: Math.max(box.right, contents.right), bottom: Math.max(box.bottom, contents.bottom),
+        };
+      }
+      if (!inside || !fitsAcross) spill += allAcross;
+      if (!inside || !fitsDown) spill += allDown;
+    }
+  }
+
+  const transform = read("transform");
+  if (transform.startsWith("matrix3d")) return null;
+  const [a = 1, b = 0, c = 0, d = 1, x = 0, y = 0] = lengths(transform, "");
+  const [originX = 0, originY = 0] = lengths(read("transform-origin"));
+  // Shrinking towards a point inside the box never leaves it.
+  const shrinks = !b && !c && a >= 0 && a <= 1 && d >= 0 && d <= 1 &&
+    originX >= 0 && originX <= width + 1 && originY >= 0 && originY <= height + 1;
+  // Otherwise, how far a point can move relative to its distance from the transform's origin.
+  const moved = (shrinks ? 1 : 1 + Math.max(Math.abs(a - 1) + Math.abs(c), Math.abs(b) + Math.abs(d - 1))) *
+    (1 + Math.max(0, ...lengths(read("scale"), "").map((factor) => Math.abs(factor - 1)))) * (isSet("rotate") ? 3 : 1) - 1;
+  spill += Math.abs(x) + Math.abs(y) + px("translate") + total(lengths(read("translate"), "%")) / 100 * (width + height) +
+    moved * (width + height + px("transform-origin"));
+  spill *= scale;
+  return { left: box.left - spill, top: box.top - spill, right: box.right + spill, bottom: box.bottom + spill };
+}
+
+/** A list item's bullet or number paints beside its box, where it can't be measured. */
+function markerReaches(element: Element, style: CSSStyleDeclaration, region: Box): boolean {
+  const list = reader(style);
+  const marker = getComputedStyle(element, "::marker");
+  if (marker.content === "none" || list.read("list-style-position") === "inside") return false;
+  const custom = marker.content !== "normal";
+  const type = list.read("list-style-type");
+  if (!custom && list.isSet("list-style-image")) return true;
+  if (!custom && !list.isSet("list-style-type")) return false;
+  const styles = reader(marker);
+  const size = styles.px("font-size") || 16;
+  const value = custom || /^["']/.test(type) ? generatedText(element, custom ? marker.content : type) : "";
+  const scale = scaleOf(element);
+  if (value === null || !scale) return true;
+  const extent = (value ? textWidth(value, marker, styles) + size : size * (/^(disc|circle|square|disclosure)/.test(type) ? 1.5 : 3)) * scale;
+  const rtl = list.read("direction") === "rtl";
+  return Array.from(element.getClientRects()).some((rect) => intersects({
+    left: rect.left - (rtl ? 0 : extent), top: rect.top - size * scale,
+    right: rect.right + (rtl ? extent : 0), bottom: rect.bottom + size * scale,
+  }, region));
+}
+
+/** Whether a protected element's ::before or ::after could paint inside the region. */
+function generatedContentReaches(element: Element, region: Box): boolean {
   for (const pseudo of ["::before", "::after"]) {
-    let content: string | undefined;
+    let style: CSSStyleDeclaration;
     try {
-      content = getComputedStyle(element, pseudo).content;
+      style = getComputedStyle(element, pseudo);
     } catch {
       return true;
     }
-    if (typeof content !== "string") return true;
-    const value = content.trim();
-    // Empty strings still generate a pseudo-element box that can paint a
-    // background, border or positioned overlay outside the element's box.
-    if (value !== "none" && value !== "normal") return true;
+    if (typeof style.content !== "string") return true;
+    // Empty strings still generate a box that can paint a background, border
+    // or positioned overlay outside the element's own box.
+    if (["none", "normal"].includes(style.content.trim())) continue;
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
+    const box = generatedBox(element, style, pseudo === "::before" ? "::after" : "::before");
+    if (!box || intersects(box, region)) return true;
   }
   return false;
+}
+
+/**
+ * Whether a change made while the frame was taken could have put something in
+ * it that the checks before and after couldn't see. Changes elsewhere on the
+ * page (a clock, a carousel, analytics) are taken to be harmless.
+ */
+function couldAffect(record: MutationRecord, region: Box): boolean {
+  const watched = SCREENSHOT_PROTECTED + ", " + EMBEDDED;
+  const involvesWatched = (element: Element) => Boolean(element.closest(watched) || element.querySelector(watched));
+  const target = record.target instanceof Element ? record.target : record.target.parentElement;
+  // Editing a stylesheet's text can move anything, so this covers text changes too.
+  if (target?.closest(watched)) return true;
+  if (record.type === "characterData" || !target) return false;
+  if (record.type === "attributes") {
+    return record.attributeName === "data-pinforth-private" || involvesWatched(target) || intersectsBox(target, region);
+  }
+  const elements = (nodes: NodeList) => Array.from(nodes).filter((node): node is Element => node instanceof Element);
+  const added = elements(record.addedNodes);
+  const removed = elements(record.removedNodes);
+  if (!added.length && !removed.length) return false;
+  // A removed element has no box left to measure, so its parent's stands in.
+  return [...added, ...removed].some(involvesWatched) || added.some((element) => intersectsBox(element, region)) ||
+    (removed.length > 0 && intersectsBox(target, region));
+}
+
+/**
+ * A frame larger than the region on this screen, or shaped like the whole page
+ * area instead, shows more than the reviewer picked. A smaller frame is fine:
+ * Chrome usually leaves out what a scrolling or clipping parent hides. A few
+ * pixels allow for rounding.
+ */
+function frameMatches(frame: { width: number; height: number }, region: Box): boolean {
+  const width = region.right - region.left;
+  const height = region.bottom - region.top;
+  const scaleX = frame.width / width;
+  const scaleY = frame.height / height;
+  const largest = (window.devicePixelRatio || 1) * (window.visualViewport?.scale || 1) * 1.05;
+  if (frame.width > width * largest + 4 || frame.height > height * largest + 4) return false;
+  const regionShaped = Math.abs(frame.width - width * scaleY) <= 4 * Math.max(1, scaleY) ||
+    Math.abs(frame.height - height * scaleX) <= 4 * Math.max(1, scaleX);
+  const pageShaped = Math.abs(frame.width / frame.height / (window.innerWidth / window.innerHeight) - 1) < 0.01;
+  return regionShaped || !pageShaped;
 }
 
 type ScanItem = {
   node: Node;
   protectedAncestor: boolean;
-  hidden: boolean;
   opacity: number;
   visibilityHidden: boolean;
 };
 
 /**
- * Refuse native capture when a visible iframe or known private, editable or
+ * Refuse native capture when a visible embedded document or known private, editable or
  * form content intersects the region. Whole marked subtrees are protected
  * through the composed tree (open shadow roots and slots), including descendants whose
  * ancestors have no box of their own or lie outside the crop. Native pixels
@@ -145,6 +409,7 @@ type ScanItem = {
  */
 function assertRegionSafe(region: Box, signal: AbortSignal): void {
   const started = performance.now();
+  scales = new WeakMap();
   let visited = 0;
   const tick = (counted: boolean) => {
     if (signal.aborted) throw new Error("Screenshot cancelled");
@@ -155,7 +420,6 @@ function assertRegionSafe(region: Box, signal: AbortSignal): void {
   const push = (
     nodes: Iterable<Node>,
     protectedAncestor: boolean,
-    hidden: boolean,
     opacity: number,
     visibilityHidden: boolean,
   ) => {
@@ -163,16 +427,15 @@ function assertRegionSafe(region: Box, signal: AbortSignal): void {
     for (let index = list.length - 1; index >= 0; index--) {
       const node = list[index];
       if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.TEXT_NODE) {
-        stack.push({ node, protectedAncestor, hidden, opacity, visibilityHidden });
+        stack.push({ node, protectedAncestor, opacity, visibilityHidden });
       }
     }
   };
   const document = window.document;
-  push(document.childNodes, false, false, 1, false);
+  push(document.childNodes, false, 1, false);
 
   while (stack.length) {
     const item = stack.pop()!;
-    if (item.hidden) continue;
     if (item.node.nodeType === Node.TEXT_NODE) {
       tick(false);
       if (item.protectedAncestor && !item.visibilityHidden &&
@@ -183,7 +446,7 @@ function assertRegionSafe(region: Box, signal: AbortSignal): void {
     }
     const element = item.node as Element;
     tick(true);
-    if (element.matches(OWN)) continue;
+    if (element.matches(OWN) && element.getRootNode() === document) continue; // Hidden for the frame by hideWidget.
     const style = getComputedStyle(element);
     if (style.display === "none") continue;
     const parsedOpacity = Number(style.opacity);
@@ -191,11 +454,12 @@ function assertRegionSafe(region: Box, signal: AbortSignal): void {
     if (opacity <= 0) continue;
     const visible = style.visibility !== "hidden" && style.visibility !== "collapse";
     // Embedded documents can paint into the crop independently of the parent DOM.
-    if (element.localName === "iframe" && visible && intersectsBox(element, region)) {
+    if (element.matches(EMBEDDED) && visible && intersectsBox(element, region)) {
       throw new Error(SCREENSHOT_NOTICES.embeddedFrame);
     }
     const protectedHere = item.protectedAncestor || isProtected(element, style);
-    if (protectedHere && ((visible && intersectsBox(element, region)) || hasGeneratedContent(element))) {
+    if (protectedHere && ((visible && (intersectsBox(element, region) || (style.display.includes("list-item") && markerReaches(element, style, region)))) ||
+      generatedContentReaches(element, region))) {
       throw new Error(SCREENSHOT_NOTICES.private);
     }
     // The element's own box may still paint; only its contents are skipped.
@@ -214,7 +478,7 @@ function assertRegionSafe(region: Box, signal: AbortSignal): void {
     } else {
       children = element.childNodes;
     }
-    push(children, protectedHere, false, opacity, !visible);
+    push(children, protectedHere, opacity, !visible);
   }
 }
 
@@ -256,17 +520,20 @@ function nextFrame(signal: AbortSignal): Promise<void> {
 }
 
 function hideWidget(): () => void {
-  const host = document.querySelector<HTMLElement>(OWN);
-  if (!host) return () => {};
+  // Everything the safety scan skips must be hidden, so a page element that
+  // borrows the widget's attribute can't slip into the frame unchecked.
   // display:none hides the shadow tree too; the widget's `all: initial` resets
   // inherited visibility. The dock is fixed, so removing it does not reflow.
-  const previous = host.style.getPropertyValue("display");
-  const priority = host.style.getPropertyPriority("display");
-  host.style.setProperty("display", "none", "important");
-  return () => {
-    if (previous) host.style.setProperty("display", previous, priority);
-    else host.style.removeProperty("display");
-  };
+  const restore = Array.from(document.querySelectorAll<HTMLElement>(OWN), (host) => {
+    const previous = host.style.getPropertyValue("display");
+    const priority = host.style.getPropertyPriority("display");
+    host.style.setProperty("display", "none", "important");
+    return () => {
+      if (previous) host.style.setProperty("display", previous, priority);
+      else host.style.removeProperty("display");
+    };
+  });
+  return () => restore.forEach((undo) => undo());
 }
 
 function mapError(error: unknown): Error {
@@ -302,6 +569,7 @@ function readSelection(element: Element, signal: AbortSignal): SelectionState {
       right: rect.right + scrollX,
       bottom: rect.bottom + scrollY,
     },
+    region,
   };
 }
 
@@ -323,7 +591,8 @@ async function grabFrame(
     let lastError: unknown;
     // A freshly cropped track can reject the first grabFrame() requests before
     // its initial frame is ready. Retry briefly, then still take one frame.
-    for (let attempt = 0; attempt < 15; attempt++) {
+    const started = performance.now();
+    for (let attempt = 0; attempt < 15 && performance.now() - started < GRAB_MS; attempt++) {
       if (signal.aborted) throw new Error("Screenshot cancelled");
       validate();
       try {
@@ -365,11 +634,12 @@ async function grabFrame(
 export const renderScreenshot: ScreenshotRenderer = async (element, _point, signal) => {
   if (signal.aborted) throw new Error("Screenshot cancelled");
   if (!isReportableElement(element)) throw new Error(SCREENSHOT_NOTICES.unavailable);
+  if (isInlineText(element)) throw new Error(SCREENSHOT_NOTICES.inline);
 
-  // Capture only actual visible pixels from the current browser tab. No DOM
-  // reconstruction is attempted, so hidden text and closed shadow content can
-  // never be read back into the image. Host-owned capture integration settings
-  // are never read, configured or reset.
+  // Capture only actual visible pixels from the current browser tab, so text
+  // that isn't painted never reaches the image. Whatever a closed shadow root
+  // paints does: script can't inspect it, so the reviewer's preview is the
+  // check. Host-owned capture integration settings are never read or changed.
   const media = navigator.mediaDevices;
   const Crop = (window as unknown as { CropTarget?: CropTargetCtor }).CropTarget;
   if (typeof window.isSecureContext === "boolean" && !window.isSecureContext) {
@@ -482,8 +752,9 @@ export const renderScreenshot: ScreenshotRenderer = async (element, _point, sign
     stopObserving();
     // Discard the frame if layout changed or protected content appeared while
     // cropping or extracting it.
-    validate();
-    if (observedChanges.length > 0) throw new Error(SCREENSHOT_NOTICES.changed);
+    const { region } = validate();
+    if (observedChanges.some((record) => couldAffect(record, region))) throw new Error(SCREENSHOT_NOTICES.changed);
+    if (!frameMatches(frame, region)) throw new Error(SCREENSHOT_NOTICES.failed);
     if (signal.aborted) throw new Error("Screenshot cancelled");
 
     const scale = Math.min(1, MAX_EDGE / Math.max(frame.width, frame.height));

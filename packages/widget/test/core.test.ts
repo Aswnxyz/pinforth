@@ -208,13 +208,33 @@ describe("capture", () => {
     expect(context.viewport.width).toBeGreaterThan(0);
   });
 
-  it("excludes private descendants, form controls and editable content while allowing a page report", () => {
-    document.body.innerHTML = '<div data-pinforth-private><span>Private</span></div><form><input value="secret"></form><div contenteditable><span>Draft</span></div><select><option>Secret choice</option></select>';
-    for (const element of document.querySelectorAll("span, input, option")) {
+  it("excludes regions the website marked private while allowing a page report", () => {
+    document.body.innerHTML = '<div data-pinforth-private><span>Private</span><form><input></form></div>';
+    for (const element of document.querySelectorAll("div, span, input")) {
       expect(buildSelector(element)).toBeUndefined();
       expect(captureContext(element).element).toBeUndefined();
     }
     expect(captureContext(null).element).toBeUndefined();
+  });
+
+  it("locates form fields without their labels, values or choices", () => {
+    document.body.innerHTML = '<form name="secret-form"><label>Secret label</label><input name="secret" value="secret"><textarea>Secret draft</textarea><button type="submit">Secret</button></form><div contenteditable><span>Secret</span></div><select><option>Secret choice</option></select>';
+    for (const element of document.querySelectorAll("form, label, input, textarea, button, span, select")) {
+      const context = captureContext(element);
+      expect(document.querySelector(context.selector!)).toBe(element);
+      expect(context.element?.tagName).toBe(element.localName);
+      expect(JSON.stringify(context)).not.toMatch(/secret/i);
+    }
+  });
+
+  it("keeps the tag and position of an element nested too deeply for a locator", () => {
+    let parent: Element = document.body;
+    parent.replaceChildren();
+    for (let depth = 0; depth < 80; depth++) parent = parent.appendChild(document.createElement("div"));
+    const button = parent.appendChild(document.createElement("button"));
+    const context = captureContext(button);
+    expect(context).not.toHaveProperty("selector");
+    expect(context.element).toEqual({ tagName: "button", boundingBox: expect.any(Object) });
   });
 
   it("strips query, fragment and userinfo, and allows sites to exclude the path", () => {

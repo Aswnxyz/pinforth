@@ -338,6 +338,7 @@ writeFileSync(firstCaptureEntry, 'window.__pinforthCaptureMarker = "first-releas
 writeFileSync(secondCaptureEntry, 'window.__pinforthCaptureMarker = "second-release";\n');
 const buildCommon = {
   apiUrl: "https://api.example.test",
+  archive: true,
   archiveDir,
   publicDir: archivePublicDir,
   distDir: archiveDistDir,
@@ -1020,19 +1021,140 @@ try {
   const offcropBlocked = await inspect("private-offcrop-fixed", "#private-offcrop-section", center(offcropRect));
   assert.match(offcropBlocked.error || "", /private or form content/i, "protected fixed descendant of an off-crop ancestor blocks capture");
 
-  // A protected element off-crop with generated pseudo content cannot be
-  // geometrically excluded, so capture is refused conservatively.
+  // Generated content on an off-crop protected element blocks capture only when it could reach the crop.
   await loadFixture(`
     <section id="private-generated-section"><span>Visible label</span>
       <div id="private-generated-offcrop" data-pinforth-private style="position:absolute;left:-9999px;top:0;width:20px;height:20px"></div>
     </section>
   `, `
     #private-generated-section { width: 260px; margin: 12px; padding: 8px; background: #fff; border: 1px solid #ddd; }
-    #private-generated-offcrop::before { content: ""; display: block; width: 20px; height: 20px; background: #eee; }
+    #private-generated-offcrop::before { content: "SECRET"; position: absolute; left: 10020px; top: 10px; width: 60px; height: 20px; background: #eee; }
   `);
   const generatedPrivateRect = await rectOf("#private-generated-section");
   const generatedPrivateBlocked = await inspect("private-generated-pseudo", "#private-generated-section", center(generatedPrivateRect));
   assert.match(generatedPrivateBlocked.error || "", /private or form content/i, "protected generated pseudo content cannot bypass exclusion");
+
+  // An ordinary page: a form with generated content, a clock and a carousel, all away from the crop.
+  await loadFixture(`
+    <header class="far"><form><i class="icon"></i><button>Search</button></form></header>
+    <section id="public-card">Public card</section>
+    <form id="signup" class="far">
+      <label class="required">Email</label><input>
+      <label class="check"><input type="checkbox"> Remember me</label>
+      <div class="row"><input></div>
+    </form>
+    <p id="clock" class="far">0</p>
+    <div class="far" style="overflow:hidden;width:300px"><div id="carousel" style="width:900px;height:40px;background:#eee"></div></div>
+  `, `
+    #public-card { width: 260px; height: 80px; margin: 40px 12px; padding: 8px; background: #93ccff; }
+    .far { margin: 40px 12px; }
+    .icon::before { content: "\\2315"; }
+    .required::after { content: "*"; color: red; }
+    .check { position: relative; padding-left: 24px; }
+    .check::before { content: ""; position: absolute; left: 0; top: 2px; width: 16px; height: 16px; border: 1px solid #333; transform: translateY(-10%); }
+    .row::after { content: ""; display: table; clear: both; }
+  `);
+  await evaluate(`(() => {
+    let tick = 0;
+    window.__pfBusy = setInterval(() => {
+      tick++;
+      document.getElementById("clock").textContent = tick;
+      document.getElementById("carousel").style.transform = "translateX(-" + (tick % 600) + "px)";
+    }, 1);
+  })()`);
+  const publicRect = await rectOf("#public-card");
+  const publicShot = await inspect("busy-page", "#public-card", center(publicRect));
+  assert.equal(publicShot.error, undefined, "a form, clock and carousel elsewhere do not block capture");
+  assert.ok(await count(publicRect, "lightBlue") > 3000, "the busy page's card is captured");
+  await evaluate(`document.getElementById("public-card").before(document.getElementById("carousel"))`);
+  await evaluate(`document.getElementById("carousel").style.cssText += "position:absolute;top:0;height:300px;opacity:.5"`);
+  const overlappedShot = await inspect("moving-overlap", "#public-card", center(await rectOf("#public-card")));
+  assert.match(overlappedShot.error || "", /page changed/i, "something moving over the area discards the frame");
+  await evaluate("clearInterval(window.__pfBusy)");
+
+  // Generated content on a private element, painted over the crop in ways its own box doesn't show.
+  const overCrop = "content: 'Balance 1,234,567.89 USD secret'; position: absolute; color: red;";
+  for (const [name, attributes, css, script = ""] of [
+    ["text wider than its box", "position:absolute;left:180px;top:240px", overCrop + "left:0;top:20px;width:60px;white-space:nowrap"],
+    ["text in an empty box", "position:absolute;left:180px;top:240px", overCrop + "left:0;top:20px;width:0;height:0;white-space:nowrap"],
+    ["an image larger than its box", "position:absolute;left:180px;top:240px", "content:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='60'/%3E\");position:absolute;left:0;top:20px;width:20px;height:20px"],
+    ["a style that doesn't contain it", "will-change:opacity;display:block;margin:500px 0 0 20px", overCrop + "left:330px;top:230px"],
+    ["a scrolled container", "display:block;margin-top:600px", overCrop + "left:330px;top:830px", "scroller.scrollTop = 600"],
+    ["text pushed out of a flex row", "position:absolute;left:610px;top:240px;width:90px;display:flex;justify-content:flex-end;white-space:nowrap", "content:'Balance 1,234,567.89 USD secret';color:red"],
+    ["text taller than its line", "position:absolute;left:320px;top:352px;width:200px;line-height:0;display:block", "content:'SECRET';color:red;font-size:80px"],
+    ["large inline text", "position:absolute;left:320px;top:360px;width:200px", "content:'SECRET';color:red;font-size:70px;line-height:0"],
+    ["vertical right-to-left text", "position:absolute;left:400px;top:360px;height:40px;writing-mode:vertical-rl;direction:rtl;white-space:nowrap", "content:'Balance 1,234,567.89 USD secret';color:red"],
+    ["a turned container", "position:absolute;left:400px;top:20px;width:40px;height:40px;transform:rotate(90deg)", overCrop + "left:230px;top:0"],
+  ]) {
+    await loadFixture(`<section id="covered">Public</section><div id="scroller"><label id="covering" data-pinforth-private style="${attributes}">L</label><div style="height:2000px"></div></div>`,
+      `#covered { position:absolute; left:300px; top:200px; width:300px; height:150px; background:#fff; } ${script ? "#scroller { position:absolute; left:0; top:0; width:900px; height:500px; overflow:auto; }" : ""} #covering::after { ${css} }`);
+    if (script) await evaluate(`{ const scroller = document.getElementById("scroller"); ${script}; } true`);
+    const covered = await inspect("covered-" + name, "#covered", center(await rectOf("#covered")));
+    assert.match(covered.error || "", /private or form content/i, "private generated content is refused: " + name);
+  }
+  await loadFixture('<section id="covered">Public</section><ol><li data-pinforth-private>Private</li></ol>',
+    "#covered { position:absolute; left:300px; top:200px; width:300px; height:150px; background:#fff; } ol { position:absolute; left:610px; top:240px; margin:0; padding:0; } li::marker { content:'SECRET '; }");
+  const marked = await inspect("covered-marker", "#covered", center(await rectOf("#covered")));
+  assert.match(marked.error || "", /private or form content/i, "a private list item's marker is refused");
+
+  // Common form styles beside the crop stay out of its way.
+  for (const [name, html, css] of [
+    ["an animated underline", '<div class="styled"><input></div>', ".styled { position:relative; width:200px; } .styled::after { content:''; position:absolute; left:0; right:0; bottom:0; transform:scaleX(0); border-bottom:2px solid; }"],
+    ["a scaled floating label", '<label class="styled">Email</label>', ".styled { position:relative; display:block; width:200px; transform:scale(.85) translateY(-8px); } .styled::after { content:'*'; position:absolute; top:0; right:0; }"],
+    ["a positioned hint", '<div class="styled"><input></div>', ".styled { position:relative; width:200px; } .styled::after { content:'Use your work email'; position:absolute; left:0; top:100%; }"],
+    ["an empty rich-text editor", '<div contenteditable style="width:300px;margin-left:40px"><p class="styled" data-placeholder="Write something about your order…"><br></p></div>', ".styled::before { content:attr(data-placeholder); float:left; height:0; color:#999; }"],
+    ["a plain list", '<ul style="list-style:none;padding:0"><li>One</li></ul>', ""],
+    ["a wrapped label", '<div style="width:60px"><label class="styled">Work email address</label></div>', ".styled { position:relative; } .styled::after { content:'*'; position:absolute; }"],
+    ["a flex row", '<label class="styled">Email</label>', ".styled { display:flex; align-items:center; width:200px; } .styled::after { content:'*'; }"],
+  ]) {
+    await loadFixture('<section id="beside">Public</section><form style="position:absolute;left:640px;top:220px">' + html + "</form>",
+      "#beside { position:absolute; left:300px; top:200px; width:300px; height:150px; background:#fff; } " + css);
+    const beside = await inspect("beside-" + name, "#beside", center(await rectOf("#beside")));
+    assert.equal(beside.error, undefined, "a form beside the area doesn't block capture: " + name);
+  }
+
+  // Chrome leaves out what a parent clips, so the frame is smaller than the element.
+  for (const [name, html] of [
+    ["cropped card image", '<div style="width:200px;height:100px;overflow:hidden"><img id="clipped" style="width:200px;height:180px;background:#93ccff"></div>'],
+    ["carousel slide", '<div style="width:300px;overflow:hidden"><div style="width:900px;display:flex"><div style="width:200px;height:90px"></div><div id="clipped" style="width:200px;height:90px;background:#93ccff">Slide</div></div></div>'],
+    ["collapsed text", '<div style="width:300px;max-height:60px;overflow:hidden"><p id="clipped" style="margin:0;height:200px;background:#93ccff">Text</p></div>'],
+    ["scrolling pane", '<div style="height:300px;width:500px;overflow:auto"><div style="height:150px"></div><section id="clipped" style="height:300px;background:#93ccff">Card</section></div>'],
+    ["clip-path", '<div id="clipped" style="width:200px;height:100px;background:#93ccff;clip-path:inset(0 100px 0 0)">Card</div>'],
+  ]) {
+    await loadFixture(html);
+    const clipped = await inspect("clipped-" + name, "#clipped", center(await rectOf("#clipped")));
+    assert.equal(clipped.error, undefined, "an element its parent clips can be captured: " + name);
+  }
+
+  // Chrome can't crop to words inside a line, so the reviewer is told straight away.
+  await loadFixture('<p>Read the <a id="inline-link" href="#terms">terms and conditions</a> first.</p>');
+  const inlineLink = await inspect("inline-link", "#inline-link", center(await rectOf("#inline-link")));
+  assert.match(inlineLink.error || "", /in a line of text/i, "inline text is refused with a reason");
+
+  // Large pages finish the safety scan within its budget.
+  await loadFixture('<section id="large-target" style="width:260px;height:80px;background:#93ccff">Large page</section><div id="large"></div>');
+  await evaluate(`document.getElementById("large").innerHTML = "<div class='row'><span>Cell</span><b>Cell</b></div>".repeat(10000)`);
+  const largeShot = await inspect("large-page", "#large-target", center(await rectOf("#large-target")));
+  assert.equal(largeShot.error, undefined, "a page with 30,000 elements can be checked in time");
+
+  // Other embedded documents paint pixels the scan can't check, like iframes.
+  for (const markup of ['<object data="/iframe-form" type="text/html" class="embed"></object>', '<embed src="/iframe-form" type="text/html" class="embed">']) {
+    await loadFixture('<section id="embed-target">Review target ' + markup + '</section>',
+      "section { width: 260px; height: 110px; margin: 12px; } .embed { display: block; width: 200px; height: 60px; }");
+    const embedShot = await inspect("embedded-document", "#embed-target", center(await rectOf("#embed-target")));
+    assert.match(embedShot.error || "", /embedded frame/i, "embedded documents block capture: " + markup);
+  }
+
+  // A frame the browser didn't crop shows the whole tab, so it is never kept.
+  await loadFixture('<section id="uncropped" style="width:260px;height:80px;background:#93ccff">Card</section>');
+  await evaluate(`(() => {
+    const proto = window.BrowserCaptureMediaStreamTrack.prototype;
+    window.__pfCropTo = proto.cropTo;
+    proto.cropTo = async () => {};
+  })()`);
+  const uncropped = await inspect("uncropped", "#uncropped", center(await rectOf("#uncropped")));
+  assert.match(uncropped.error || "", /couldn.t be created/i, "a full-tab frame is refused");
+  await evaluate("window.BrowserCaptureMediaStreamTrack.prototype.cropTo = window.__pfCropTo; true");
   await assertHostCaptureConfigUntouched("after privacy checks");
 
   // --------------------------------------------------------- partial capture
@@ -1434,6 +1556,13 @@ try {
     return { hover, picked };
   };
 
+  // Browsers send no click for disabled controls, which are still worth reporting.
+  await evaluate(`document.getElementById("fixture").insertAdjacentHTML("beforeend", '<div id="disabled-controls" style="position:absolute;left:400px;top:40px"><button id="disabled-button" disabled><span id="disabled-label">Pay</span></button><br><input id="disabled-input" disabled><br><fieldset disabled><select id="disabled-select"><option>One</option></select></fieldset></div>'); true`);
+  await pickAt("disabled button", "#disabled-label", "disabled-button", "button");
+  await pickAt("disabled input", "#disabled-input", "disabled-input", "input");
+  await pickAt("disabled select", "#disabled-select", "disabled-select", "select");
+  await evaluate('document.getElementById("disabled-controls").remove(); true');
+
   const iconPick = await pickAt("icon inside button", "#icon-rect", "icon-btn", "button", true);
   assert.equal(iconPick.hover.label, "button", "icon hover label names the button");
   const linkPick = await pickAt("span inside link", "#link-span", "link", "a");
@@ -1443,6 +1572,18 @@ try {
   const imgPick = await pickAt("standalone image", "#solo-img", "solo-img", "img");
   assert.equal(imgPick.hover.label, "img", "standalone image label");
   assert.equal(await evaluate("window.__siteClicks"), 0, "picking never triggers the website's own click handler");
+
+  // The whole page inside one form, as some sites build it.
+  await loadFixture(`<form style="position:absolute;top:120px;left:40px">
+    <p id="form-text" style="width:200px;margin:0 0 20px">Checkout</p>
+    <input id="form-input" value="private value" style="display:block;margin-bottom:20px">
+    <span id="form-error" style="display:block;width:200px;margin-bottom:20px">Required</span>
+    <button id="form-submit" type="submit"><span id="form-submit-label">Pay</span></button>
+  </form>`);
+  await pickAt("text in a page-wide form", "#form-text", "form-text", "p");
+  await pickAt("form field", "#form-input", "form-input", "input");
+  await pickAt("validation message", "#form-error", "form-error", "span");
+  await pickAt("submit button", "#form-submit-label", "form-submit", "button");
 
   // --------------------------------------------------- release archive check
   const archiveBrowser = await evaluate(`(async () => {
@@ -1527,15 +1668,12 @@ try {
     return true;
   })()`);
   releaseCapture();
-  await waitFor(() => evaluate(`${shadow}.textContent.includes("Pick it again or send a whole-page report")`), 8000, "stale selection cleared");
-  assert.equal(await evaluate(`Boolean(${shadow}.querySelector("canvas"))`), false, "no screenshot attached to the stale selector");
-  assert.equal(await evaluate(`${shadow}.querySelector(".picked > span").textContent`), "Whole page — no element selected");
+  await waitFor(() => evaluate(`Boolean(Array.from(${shadow}.querySelectorAll("button")).find(b => b.textContent.trim() === "Capture selected area"))`), 8000, "capture offered after the page shifted");
+  assert.equal(await evaluate(`${shadow}.querySelector(".picked > span").textContent`), "button", "the pick survives content inserted above it");
   assert.equal(await evaluate(`${shadow}.querySelector("input[name=title]").value`), "Keep my draft");
   await assertHostCaptureConfigUntouched("after loading the lazy capture script");
 
-  await clickButton("Pick one");
-  await clickOriginal();
-  await waitFor(() => evaluate(`Boolean(Array.from(${shadow}.querySelectorAll("button")).find(b => b.textContent.trim() === "Capture selected area"))`), 8000, "capture button offered after pick");
+  // The screenshot and the position sent with it both follow the element.
   await clickWidgetButton("Capture selected area");
   await waitFor(() => evaluate(`Boolean(${shadow}.querySelector(".image-preview > canvas"))`), 10000, "native screenshot preview");
   const previewProbe = await evaluate(`(() => {
@@ -1640,7 +1778,7 @@ try {
     await evaluate("window.__pfBannerRelease()");
     await waitFor(() => evaluate(`Boolean(${shadow}.querySelector(".image-preview > canvas"))`), 10000, "capture survives the permission-dialog viewport change");
     assert.equal(
-      await evaluate(`${shadow}.textContent.includes("The page changed after you picked this element")`),
+      await evaluate(`${shadow}.textContent.includes("page changed")`),
       false,
       "no stale-selection notice after a browser viewport change",
     );

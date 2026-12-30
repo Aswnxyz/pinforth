@@ -94,7 +94,7 @@ export function sessionMatchesOrigin(session: WidgetSession, origin: string): bo
   }
 }
 
-const SCREENSHOT_KEY = "pinforth:automatic-screenshot";
+const SCREENSHOT_KEY = "pinforth:offer-screenshot";
 
 export function screenshotEnabled(): boolean {
   try {

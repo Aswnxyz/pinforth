@@ -1,4 +1,4 @@
-import { screenshotLoader } from "./screenshot-loader";
+import { screenshotLoader, screenshotSupported } from "./screenshot-loader";
 import { exchangeHandoff } from "./api";
 import { readHandoffCode, scrubHandoff } from "./handoff";
 import { loadSession, saveSession, sessionMatchesOrigin } from "./session";
@@ -7,7 +7,7 @@ import { mountWidget } from "./widget";
 /**
  * Entry point of the embeddable script:
  *
- *   <script src="https://app.pinforth.com/widget/v1.js"></script>
+ *   <script src="https://app.pinforth.com/widget/v1.js" referrerpolicy="no-referrer"></script>
  *
  * It stays invisible to ordinary visitors. It only appears for a reviewer who
  * arrived through a Pinforth review link (`#pf_handoff=…`), or who already
@@ -45,7 +45,7 @@ function boot() {
   const apiBase = apiBaseFrom(script);
   const embed = script instanceof HTMLScriptElement ? script : null;
   const styleNonce = embed?.nonce;
-  const loadScreenshot = embed ? screenshotLoader(embed) : undefined;
+  const loadScreenshot = embed && screenshotSupported() ? screenshotLoader(embed) : undefined;
 
   // Read and remove the code first, before the website's router sees it.
   const code = readHandoffCode(window.location.hash);

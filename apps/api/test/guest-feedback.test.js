@@ -1097,6 +1097,58 @@ describe("Milestone 2A — Guest Review and Widget Feedback API", () => {
       expect(res.body.data.issue.context).toEqual({ viewport: { width: 390, height: 700 } });
     });
 
+    it("keeps the tag and position of an element too deeply nested for a locator", async () => {
+      const { sessionToken } = await createActiveWidgetSession();
+      const boundingBox = { top: 10, left: 15, width: 40, height: 40 };
+      const res = await request(app)
+        .post("/api/v1/widget/issues")
+        .set("Authorization", `Bearer ${sessionToken}`)
+        .set("Origin", "https://staging.acme.com")
+        .send({
+          title: "Deeply nested",
+          pageUrl: "https://staging.acme.com/checkout",
+          context: { element: { tagName: "button", boundingBox }, viewport: { width: 390, height: 700 } },
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.data.issue.context).toEqual({
+        element: { tagName: "button", boundingBox }, viewport: { width: 390, height: 700 },
+      });
+    });
+
+    it("cleans page addresses and locators stored before they were stripped, in Your reports and on replay", async () => {
+      const { sessionToken } = await createActiveWidgetSession();
+      const as = (method, path) => request(app)[method](`/api/v1/widget${path}`)
+        .set("Authorization", `Bearer ${sessionToken}`)
+        .set("Origin", "https://staging.acme.com");
+      const storedUrl = "https://staging.acme.com/checkout?token=secret#secret";
+      const viewport = { width: 390, height: 700 };
+      const payload = {
+        title: "Reported by an older widget",
+        pageUrl: storedUrl,
+        context: { viewport },
+        clientMutationId: "stored-before-privacy-change",
+      };
+      const { id, number } = (await as("post", "/issues").send(payload).expect(201)).body.data.issue;
+      await prisma.issue.update({
+        where: { id },
+        data: {
+          pageUrl: storedUrl,
+          context: { selector: '[aria-label="secret"]', element: { tagName: "INPUT", id: "secret", textContent: "secret" }, viewport },
+        },
+      });
+
+      const list = await as("get", "/reports").expect(200);
+      const detail = await as("get", `/reports/${number}`).expect(200);
+      const replay = await as("post", "/issues").send(payload).expect(200);
+
+      for (const res of [list, detail, replay]) {
+        expect(res.text).toContain("https://staging.acme.com/checkout");
+        expect(res.text).not.toContain("secret");
+      }
+      expect(replay.body.data.issue).toMatchObject({ id, pageUrl: "https://staging.acme.com/checkout", context: { viewport } });
+    });
+
     it("protects against duplicate submissions using clientMutationId (idempotency)", async () => {
       const { sessionToken } = await createActiveWidgetSession();
 

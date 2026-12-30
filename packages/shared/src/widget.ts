@@ -71,11 +71,12 @@ export const widgetIssueContextSchema = z
   .strict()
   .transform(({ selector, element, ...page }) => {
     // Accept legacy widget payloads, discarding locators containing page data.
-    if (!element || !selector || !isWidgetStructuralSelector(selector)) return page;
+    if (!element || (selector && !isWidgetStructuralSelector(selector))) return page;
     const { tagName, boundingBox } = element;
     return {
       ...page,
-      selector,
+      // Absent when the element is nested too deeply for a locator to fit.
+      ...(selector ? { selector } : {}),
       element: { tagName: widgetElementTag(tagName), ...(boundingBox ? { boundingBox } : {}) },
     };
   });

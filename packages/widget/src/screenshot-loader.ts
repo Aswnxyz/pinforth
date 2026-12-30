@@ -22,14 +22,24 @@ export const SCREENSHOT_NOTICES = {
   denied: "Screen capture permission was blocked or cancelled. You can still send the report or attach a manual screenshot.",
   wrongSource: "Choose this browser tab when the browser asks what to share. The selected area wasn’t captured.",
   embeddedFrame: "This area overlaps an embedded frame, so it wasn’t captured. You can still send the report or attach a manual screenshot with private information hidden.",
+  protected: "Screenshots aren’t available for form fields or private areas. You can still send the report or attach an image.",
+  inline: "Screenshots aren’t available for links or words laid out in a line of text. You can still send the report, pick the area around it, or attach an image.",
   private: "This area contains private or form content, so it wasn’t captured. Attach a manual screenshot with private information hidden.",
   unverified: "Pinforth couldn’t safely check this area for private content, so it wasn’t captured. Try again or attach a manual screenshot with private information hidden.",
   changed: "The page changed while the screenshot was being captured, so it wasn’t kept. Try again or attach a manual screenshot.",
+  gone: "The page has changed since you picked this element, so it can’t be captured. You can still send the report, pick it again, or attach an image.",
   unavailable: "The selected area isn’t visible on the page, so it wasn’t captured. Scroll it into view or attach a manual screenshot.",
   failed: "A screenshot couldn’t be created. You can still send the report or attach an image.",
   loadFailed: "Screenshot capture couldn’t be loaded. You can still send the report or attach an image.",
   partialWarning: "Only the part of the selected element inside the visible page area is shown. Attach a manual screenshot if you need the full element.",
 } as const;
+
+/** Whether this browser can crop a tab capture to an element (desktop Chromium, on HTTPS). */
+export function screenshotSupported(): boolean {
+  const { CropTarget, isSecureContext } = window as unknown as { CropTarget?: { fromElement?: unknown }; isSecureContext?: boolean };
+  return isSecureContext !== false && typeof navigator.mediaDevices?.getDisplayMedia === "function" &&
+    typeof CropTarget?.fromElement === "function";
+}
 
 /** Load only from the embed's own directory. The executable bytes are pinned by the core build. */
 export function screenshotLoader(embed: HTMLScriptElement): () => Promise<ScreenshotRenderer> {

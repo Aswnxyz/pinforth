@@ -1,3 +1,3 @@
 # Widget release archive
 
-Keep every published content-addressed core and its capture dependency here, byte for byte, alongside the cumulative release record in the private repository. Prepare new bytes before deployment. Production builds and rollback builds use the current archive and cumulative manifest as inputs. See [widget release instructions](../README.md#production-deploys-and-rollbacks).
+Every published widget core and its capture script, byte for byte, and `releases.json`, the manifest that lists them. `pnpm --filter @pinforth/widget release` adds to it; commit what it adds. Never edit or delete these files: integrity-pinned installations depend on them. See [widget release instructions](../README.md#production-deploys-and-rollbacks).

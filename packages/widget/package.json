@@ -6,6 +6,7 @@
   "description": "The Pinforth feedback widget embedded on review websites.",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "release": "node scripts/build.mjs --archive",
     "dev": "node scripts/build.mjs --dev",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"

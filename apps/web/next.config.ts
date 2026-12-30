@@ -17,7 +17,10 @@ const nextConfig: NextConfig = {
     return [
       {
         source: "/widget/v1.js",
-        headers: [{ key: "Cache-Control", value: "public, max-age=300, stale-while-revalidate=86400" }],
+        headers: [
+          { key: "Cache-Control", value: "public, max-age=300, stale-while-revalidate=86400" },
+          { key: "Cross-Origin-Resource-Policy", value: "cross-origin" },
+        ],
       },
       {
         source: "/widget/releases/:file(v1(?:-capture)?-sha256-[a-f0-9]{64}\\.js)",

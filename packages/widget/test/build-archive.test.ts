@@ -2,19 +2,24 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-ignore - the build script is plain ESM without type declarations
 import { buildWidget } from "../scripts/build.mjs";
 
 let temp: string | null = null;
 
+beforeEach(() => {
+  for (const name of ["VERCEL_ENV", "PINFORTH_WIDGET_RELEASE_BASELINE", "PINFORTH_WIDGET_ARCHIVE_DIR"]) vi.stubEnv(name, "");
+});
+
 afterEach(() => {
   if (temp) rmSync(temp, { recursive: true, force: true });
   temp = null;
+  vi.unstubAllEnvs();
 });
 
 describe("widget release archive continuity", () => {
-  it("archives automatically and retains both consecutive rolling cores and capture assets", async () => {
+  it("archives a prepared release and retains both consecutive rolling cores and capture assets", async () => {
     temp = mkdtempSync(join(tmpdir(), "pinforth-widget-archive-"));
     const archiveDir = join(temp, "releases");
     const publicDir = join(temp, "public", "widget");
@@ -26,10 +31,12 @@ describe("widget release archive continuity", () => {
     writeFileSync(secondCapture, 'window.__pinforthCaptureMarker = "second-release";\n');
     const options = {
       apiUrl: "https://api.example.test",
+      archive: true,
       archiveDir,
       publicDir,
       distDir,
     };
+    await expect(buildWidget({ ...options, production: true })).rejects.toThrow("No widget release has been prepared");
 
     const first = await buildWidget({ ...options, captureEntry: firstCapture });
     const historicalArchive = join(temp, "historical-releases");
@@ -69,7 +76,7 @@ describe("widget release archive continuity", () => {
     }
     // Both cores and both captures are preserved in the version-controlled archive.
     expect(readdirSync(archiveDir).sort()).toEqual(
-      [firstCoreName, firstCaptureName, secondCoreName, secondCaptureName].sort(),
+      [firstCoreName, firstCaptureName, secondCoreName, secondCaptureName, "releases.json"].sort(),
     );
 
     // The deploy receives the current cumulative manifest independently of the
@@ -84,7 +91,9 @@ describe("widget release archive continuity", () => {
     await expect(buildWidget({ ...rollback, archiveDir: historicalArchive })).rejects.toThrow("Missing or changed published release");
     expect(existsSync(rollbackPublic)).toBe(false);
     expect(existsSync(rollback.distDir)).toBe(false);
-    await expect(buildWidget({ ...rollback, baselinePath: "" })).rejects.toThrow("PINFORTH_WIDGET_RELEASE_BASELINE");
+    // Without a supplied manifest, the archive's own record is the baseline.
+    expect(JSON.parse(readFileSync(join(archiveDir, "releases.json"), "utf8"))).toEqual(manifest);
+    await buildWidget({ ...rollback, baselinePath: undefined });
     await expect(buildWidget({ ...rollback, captureEntry: secondCapture, apiUrl: "https://different-api.example.test" }))
       .rejects.toThrow("Production rolling widget is not in the durable archive");
 
@@ -94,5 +103,33 @@ describe("widget release archive continuity", () => {
     for (const name of [firstCoreName, firstCaptureName, secondCoreName, secondCaptureName]) {
       expect(readFileSync(join(rollbackPublic, "releases", name))).toEqual(readFileSync(join(archiveDir, name)));
     }
+  }, 30_000);
+
+  it("requires a prepared release on production deploys, including when Vercel hides VERCEL_ENV", async () => {
+    temp = mkdtempSync(join(tmpdir(), "pinforth-widget-production-"));
+    const options = { archiveDir: join(temp, "releases"), publicDir: join(temp, "public"), distDir: join(temp, "dist") };
+    for (const vercelEnv of ["production", ""]) {
+      vi.stubEnv("VERCEL_ENV", vercelEnv);
+      await expect(buildWidget({ ...options, apiUrl: "https://api.example.test" })).rejects.toThrow("No widget release has been prepared");
+      expect(existsSync(options.publicDir)).toBe(false);
+    }
+    // Local and CI builds use a local API and need no release.
+    const local = await buildWidget({ ...options, apiUrl: "http://localhost:4000" });
+    expect(local.archived).toBe(false);
+  }, 30_000);
+
+  it("leaves the archive alone in ordinary and preview builds, even with NODE_ENV=production", async () => {
+    temp = mkdtempSync(join(tmpdir(), "pinforth-widget-preview-"));
+    const archiveDir = join(temp, "releases");
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VERCEL_ENV", "preview");
+    const built = await buildWidget({
+      apiUrl: "https://api.preview.example.test", archiveDir,
+      publicDir: join(temp, "public"), distDir: join(temp, "dist"),
+    });
+    expect(built.archived).toBe(false);
+    expect(readdirSync(archiveDir)).toEqual([]);
+    expect(existsSync(join(temp, "public", "v1.js"))).toBe(true);
+    expect(readdirSync(join(temp, "public", "releases"))).toHaveLength(1);
   }, 30_000);
 });

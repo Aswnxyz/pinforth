@@ -1,5 +1,5 @@
 import { releaseImage, submitIssue, uploadImage, type ExchangeOutcome, type FieldName, type IssueContext } from "./api";
-import { captureContext, describeElement, isReportableElement, reportablePageUrl } from "./capture";
+import { captureContext, describeElement, isInlineText, isReportableElement, reportablePageUrl, SCREENSHOT_PROTECTED } from "./capture";
 import { clearSession, screenshotEnabled, sessionExpired, storeScreenshotPreference, type WidgetSession } from "./session";
 import { SCREENSHOT_NOTICES, type ScreenshotRenderer } from "./screenshot-loader";
 import { h, raise } from "./ui/dom";
@@ -34,12 +34,14 @@ const CLOSED_MESSAGE = "The team has closed this review. Thanks for your feedbac
 
 const ENDED_MESSAGE = "Open your review link again to keep sending feedback.";
 
-type SelectionRect = { top: number; left: number; width: number; height: number };
+type Box = { top: number; left: number; width: number; height: number };
 
+/** Where the report points, recorded at pick time. Later page changes don't undo it. */
 type ReportAnchor = {
   pageUrl: string;
   context: IssueContext;
-  selection?: { element: Element; href: string; rect: SelectionRect; point: { x: number; y: number } };
+  /** What a screenshot would capture; cleared once the element has left the page. */
+  selection?: { element: Element; point: { x: number; y: number } };
 };
 
 const KNOWN_SCREENSHOT_NOTICES = new Set<string>(Object.values(SCREENSHOT_NOTICES));
@@ -50,38 +52,30 @@ function screenshotNoticeFor(error: unknown) {
     : SCREENSHOT_NOTICES.failed;
 }
 
-function selectionResolves(anchor: ReportAnchor) {
-  const { selection, context } = anchor;
-  return Boolean(selection && selection.href === window.location.href && context.selector &&
-    isReportableElement(selection.element) && document.querySelector(context.selector) === selection.element);
+/** A screenshot needs the picked element itself, on the page it was picked on. */
+const stillOnPage = ({ pageUrl, selection }: ReportAnchor) =>
+  Boolean(selection && isReportableElement(selection.element) && reportablePageUrl(window.location.href) === pageUrl);
+
+function boxesOf(element: Element): { screen: Box; page: Box } {
+  const { top, left, width, height } = element.getBoundingClientRect();
+  return { screen: { top, left, width, height }, page: { top: top + window.scrollY, left: left + window.scrollX, width, height } };
 }
 
-const sameBox = (a: SelectionRect, b: SelectionRect) =>
+const sameBox = (a: Box, b: Box) =>
   Math.abs(a.top - b.top) <= 0.5 && Math.abs(a.left - b.left) <= 0.5 &&
   Math.abs(a.width - b.width) <= 0.5 && Math.abs(a.height - b.height) <= 0.5;
 
 /**
  * Browser chrome changes while a current-tab capture is granted — Edge's
  * tab-sharing banner resizes the viewport, and scroll positions can be
- * clamped — without moving the page. The selection is stale only when the
- * element genuinely moved: its on-screen position and its document position
- * both changed. Viewport size, zoom factor and scroll alone are harmless for
- * an element-anchored capture.
+ * clamped — without moving the page. The element genuinely moved only when
+ * its on-screen position and its document position both changed. Viewport
+ * size, zoom factor and scroll alone are harmless for an element-anchored
+ * capture.
  */
-function sameCaptureState(anchor: ReportAnchor, element: Element) {
-  if (!selectionResolves(anchor)) return false;
-  const pickedRect = anchor.selection?.rect;
-  const pickedDocumentBox = anchor.context.element?.boundingBox;
-  if (!pickedRect || !pickedDocumentBox) return false;
-  const bounds = element.getBoundingClientRect();
-  const rect = { top: bounds.top, left: bounds.left, width: bounds.width, height: bounds.height };
-  const documentBox = {
-    top: rect.top + window.scrollY,
-    left: rect.left + window.scrollX,
-    width: rect.width,
-    height: rect.height,
-  };
-  return sameBox(pickedRect, rect) || sameBox(pickedDocumentBox, documentBox);
+function hasMoved(before: ReturnType<typeof boxesOf>, element: Element) {
+  const now = boxesOf(element);
+  return !sameBox(before.screen, now.screen) && !sameBox(before.page, now.page);
 }
 
 const newId = () =>
@@ -187,8 +181,13 @@ export function mountWidget({
     captureJob = null;
   }
 
+  /** Why the picked element can't have a screenshot, if it can't. */
+  const captureBlocked = ({ element }: NonNullable<ReportAnchor["selection"]>) =>
+    element.closest(SCREENSHOT_PROTECTED) ? SCREENSHOT_NOTICES.protected : isInlineText(element) ? SCREENSHOT_NOTICES.inline : undefined;
+
   /** Load the integrity-pinned capture script before the reviewer asks to capture. */
   function prepareCapture() {
+    if (!anchor?.selection || captureBlocked(anchor.selection)) return;
     if (!loadScreenshot || !automatic || captureRenderer || captureLoading || captureLoadFailed) return;
     captureLoading = true;
     refreshImages();
@@ -196,9 +195,6 @@ export function mountWidget({
       captureLoading = false;
       if (!alive) return;
       captureRenderer = renderer;
-      if (view.kind === "form" && anchor?.selection && !sameCaptureState(anchor, anchor.selection.element)) {
-        return invalidateSelection();
-      }
       refreshImages();
     }).catch(() => {
       captureLoading = false;
@@ -211,38 +207,33 @@ export function mountWidget({
     });
   }
 
-  function invalidateSelection() {
+  /** The picked element left the page: no screenshot, but the report still says where it was. */
+  function loseCaptureTarget(target: ReportAnchor) {
     stopCapture();
-    picked = null;
-    anchor = null;
-    screenshotNotice = "The page changed after you picked this element. Pick it again or send a whole-page report.";
-    openForm();
-    const existing = images.find((item) => item.automatic);
-    if (existing) {
-      patchImage(existing.key, { canvas: undefined, warnings: undefined });
-      void removeImage(existing.key);
-    }
+    target.selection = undefined;
+    screenshotNotice = SCREENSHOT_NOTICES.gone;
+    refreshImages();
   }
 
   /** Called straight from the capture button's click, preserving user activation. */
   function captureSelectedArea() {
     if (!captureRenderer || !automatic || !loadScreenshot || !session || sessionExpired(session)) return;
     if (view.kind !== "form" || view.pending || captureJob) return;
-    const selection = anchor;
-    const selected = selection?.selection;
-    if (!selection || !selected) return;
-    if (!sameCaptureState(selection, selected.element)) return invalidateSelection();
+    const target = anchor;
+    const selected = target?.selection;
+    if (!target || !selected) return;
+    if (!stillOnPage(target)) return loseCaptureTarget(target);
     if (images.some((item) => item.automatic) || images.filter(holdsSlot).length >= MAX_IMAGES) {
       screenshotNotice = "Remove an existing image to make room for a screenshot.";
       refreshImages();
       return;
     }
     screenshotNotice = null;
-    void captureSelection(selection, selected.element, selected.point, captureRenderer);
+    void captureSelection(target, selected.element, selected.point, captureRenderer);
   }
 
   async function captureSelection(
-    selection: ReportAnchor,
+    target: ReportAnchor,
     element: Element,
     point: { x: number; y: number },
     renderImage: ScreenshotRenderer,
@@ -254,7 +245,6 @@ export function mountWidget({
     refreshImages();
     const timer = window.setTimeout(() => {
       if (captureJob === job) {
-        if (!sameCaptureState(selection, element)) return invalidateSelection();
         stopCapture();
         screenshotNotice = "The screenshot took too long. You can still send the report or attach an image.";
         refreshImages();
@@ -262,14 +252,17 @@ export function mountWidget({
     }, 120000);
 
     const stillReporting = () => !job.signal.aborted && session === activeSession && !sessionExpired(activeSession) &&
-      view.kind === "form" && !view.pending && anchor === selection;
+      view.kind === "form" && !view.pending && anchor === target;
     try {
+      // The page may have shifted since the pick. The screenshot and the
+      // position sent with it both describe the page as it is now.
+      const context = captureContext(element);
+      const before = boxesOf(element);
       // Call the renderer before any await so getDisplayMedia runs inside the click gesture.
-      const captureContextAtRender = captureContext(element);
-      const resultPromise = renderImage(element, point, job.signal);
-      const { blob, preview, warnings } = await resultPromise;
+      const { blob, preview, warnings } = await renderImage(element, point, job.signal);
       if (!stillReporting()) return;
-      if (!sameCaptureState(selection, element)) return invalidateSelection();
+      if (!stillOnPage(target)) return loseCaptureTarget(target);
+      if (hasMoved(before, element)) throw new Error(SCREENSHOT_NOTICES.changed);
       if (images.filter(holdsSlot).length >= MAX_IMAGES) {
         screenshotNotice = "Remove an existing image to make room for a screenshot.";
         return;
@@ -277,14 +270,14 @@ export function mountWidget({
       const file = new File([blob], "Selected-area screenshot.png", { type: "image/png" });
       if (checkImage(file)) throw new Error("Screenshot file is invalid");
       screenshotNotice = null;
-      selection.context = captureContextAtRender;
+      target.context = context;
       images = [...images, {
         key: newId(), file, preview: "", canvas: preview, warnings: warnings ? [...warnings] : [],
         clientUploadId: newId(), status: "local", automatic: true, id: null, error: null, retryable: false, sent: false, held: false,
       }];
     } catch (error) {
       if (!stillReporting()) return;
-      if (!sameCaptureState(selection, element)) return invalidateSelection();
+      if (!stillOnPage(target)) return loseCaptureTarget(target);
       screenshotNotice = screenshotNoticeFor(error);
     } finally {
       window.clearTimeout(timer);
@@ -296,12 +289,15 @@ export function mountWidget({
   function refreshImages() {
     const pending = view.kind === "form" && view.pending;
     const automaticImage = images.find((item) => item.automatic);
-    const canCapture = Boolean(loadScreenshot && picked && automatic && view.kind === "form" && !automaticImage);
+    const canCapture = Boolean(loadScreenshot && anchor?.selection && automatic && view.kind === "form" && !automaticImage);
+    const blocked = canCapture && anchor?.selection && captureBlocked(anchor.selection);
     const captureControls: Node[] = [];
     if (captureJob) {
       captureControls.push(h("p", { className: "note", role: "status" }, "Waiting for screenshot… ",
         h("button", { className: "link", type: "button", onClick: () => { stopCapture(); refreshImages(); } }, "Cancel screenshot"),
       ));
+    } else if (blocked) {
+      captureControls.push(h("p", { className: "note" }, blocked));
     } else if (canCapture && captureRenderer) {
       captureControls.push(h("div", { className: "screenshot-capture" },
         h("button", { type: "button", className: "btn", disabled: pending, onClick: captureSelectedArea }, "Capture selected area"),
@@ -439,17 +435,10 @@ export function mountWidget({
       onPick: (element, point) => {
         picker = null;
         picked = describeElement(element);
-        const href = window.location.href;
-        const bounds = element.getBoundingClientRect();
-        const selection: ReportAnchor = {
-          pageUrl: reportablePageUrl(href), context: captureContext(element),
-          selection: {
-            element, href, point,
-            rect: { top: bounds.top, left: bounds.left, width: bounds.width, height: bounds.height },
-          },
+        anchor = {
+          pageUrl: reportablePageUrl(window.location.href), context: captureContext(element),
+          selection: { element, point },
         };
-        anchor = selection;
-        if (!selectionResolves(selection)) return invalidateSelection();
         screenshotNotice = null;
         openForm();
         prepareCapture();
@@ -483,7 +472,6 @@ export function mountWidget({
 
   async function send() {
     if (!session || view.kind !== "form" || view.pending || captureJob || updatingImages()) return;
-    if (!mutation && anchor?.selection && !selectionResolves(anchor)) return invalidateSelection();
 
     const fields = validateDraft(draft);
     if (Object.keys(fields).length > 0) {
@@ -521,7 +509,6 @@ export function mountWidget({
     // The API treats a repeated id with identical fields as the same report,
     // so a retry after an unknown outcome reuses it; an edited report doesn't.
     const key = JSON.stringify(payload);
-    if (mutation?.key !== key && anchor?.selection && !selectionResolves(anchor)) return invalidateSelection();
     if (!mutation || mutation.key !== key) mutation = { key, id: newId() };
 
     const outcome = await submitIssue(apiBase, session.token, {

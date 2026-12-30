@@ -36,7 +36,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   document.body.replaceChildren();
-  window.sessionStorage.removeItem("pinforth:automatic-screenshot");
+  window.sessionStorage.removeItem("pinforth:offer-screenshot");
 });
 
 describe("checking images", () => {

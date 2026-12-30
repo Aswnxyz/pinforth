@@ -7,7 +7,7 @@ export const isWidgetStructuralSelector = (value: string) =>
   /^:root(?: > :nth-child\([1-9][0-9]*\))+$/.test(value);
 
 const TAGS = new Set(
-  "a article aside audio b blockquote button canvas caption code dd details dialog div dl dt em fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i iframe img label legend li main menu nav ol p picture pre section small span strong summary svg table tbody td tfoot th thead time tr ul video".split(" "),
+  "a article aside audio b blockquote button canvas caption code dd details dialog div dl dt em fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr i iframe img input label legend li main menu nav ol option output p picture pre section select small span strong summary svg table tbody td textarea tfoot th thead time tr ul video".split(" "),
 );
 
 export function widgetElementTag(value: string): string {

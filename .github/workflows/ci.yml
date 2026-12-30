@@ -43,6 +43,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # The base commit, for the widget archive check.
+
+      - name: Check that published widget files are unchanged
+        run: |
+          changed=$(git diff --no-renames --name-only --diff-filter=DMT HEAD^1 HEAD -- 'packages/widget/releases/*.js')
+          if [ -n "$changed" ]; then
+            echo "Published widget files can't be changed or removed (see packages/widget/README.md):"
+            echo "$changed"
+            exit 1
+          fi
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -137,3 +148,9 @@ jobs:
 
       - name: Build monorepo
         run: pnpm build
+
+      - name: Check that the committed widget release is up to date
+        if: hashFiles('packages/widget/releases/*.js') != ''
+        env:
+          NEXT_PUBLIC_API_URL: ${{ vars.PRODUCTION_API_URL }}
+        run: pnpm --filter @pinforth/widget build --production
