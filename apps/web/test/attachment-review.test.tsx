@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AttachmentTile } from "@/components/attachments/attachment-tile";
@@ -187,6 +187,28 @@ describe("F03: controls during submission and the retry limit", () => {
 });
 
 describe("F04: signed links in the viewer and thumbnails", () => {
+  it("keeps the viewer open after Strict Mode replays the dialog effect and still allows closing it", async () => {
+    vi.spyOn(HTMLDialogElement.prototype, "close").mockImplementation(function (this: HTMLDialogElement) {
+      if (!this.open) return;
+      this.removeAttribute("open");
+      // Native dialogs queue the event, so it can arrive after showModal() runs again.
+      queueMicrotask(() => this.dispatchEvent(new Event("close")));
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      success: true, data: { attachment: details(300_000) },
+    })));
+    render(<StrictMode><ul><AttachmentTile orgId="org" projectSlug="site" attachment={attachment()} onLogin={vi.fn()} /></ul></StrictMode>);
+    await flush();
+    await act(async () => { container.querySelector<HTMLButtonElement>("li > button")!.click(); });
+
+    const dialog = container.querySelector("dialog");
+    expect(dialog?.open).toBe(true);
+    expect(dialog?.querySelector("img")?.getAttribute("src")).toBe("http://api/f/a");
+
+    await act(async () => { dialog!.querySelector("button")!.click(); });
+    expect(container.querySelector("dialog")).toBeNull();
+  });
+
   it("renews the download link before it expires while the viewer stays open", async () => {
     vi.useFakeTimers();
     const refresh = vi.fn(async () => details(300_000, "b"));

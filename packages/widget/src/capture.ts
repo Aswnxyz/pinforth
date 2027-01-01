@@ -1,109 +1,75 @@
-import { finder } from "@medv/finder";
+import {
+  sanitizeWidgetPageUrl, widgetElementTag, WIDGET_SELECTOR_LIMIT,
+} from "../../shared/src/widget-privacy";
 import type { IssueContext } from "./api";
 
 /**
- * What the widget records about the page and the picked element.
- *
- * Every value is cut to the API's limits (`widgetIssueContextSchema`), which
- * are strict: one value over a limit rejects the whole report. Form values,
- * storage and page HTML are never collected.
+ * Reports carry an element's position, never its text or value, so form fields
+ * can be picked. Only regions the website marked private are off limits.
  */
+const UNPICKABLE = "[data-pinforth-private], script, style, template";
 
-export const LIMITS = {
-  selector: 1000,
-  tagName: 50,
-  id: 100,
-  classItems: 25,
-  className: 100,
-  text: 200,
-  xpath: 500,
-  userAgent: 512,
-  language: 35,
-  platform: 50,
-  pageUrl: 2048,
-} as const;
+/** Pixels do show text and values, so these are kept out of screenshots. */
+export const SCREENSHOT_PROTECTED = [
+  "[data-pinforth-private]", "form", "input", "textarea", "select", "option",
+  "[contenteditable]", '[role="textbox"]', '[role="combobox"]',
+  "button[type=submit]", "output", "script", "style", "template",
+].join(", ");
 
-const clip = (value: string, max: number) => (value.length > max ? value.slice(0, max) : value);
+const clip = (value: string, max: number) => value.slice(0, max);
+const LIMITS = { userAgent: 512, language: 35, platform: 50 };
 
-// Names produced by build tools or frameworks change on every deploy, which
-// would break the selector the next time someone looks for the element.
-const GENERATED_NAME = [
-  /^(css|sc|jsx|emotion|svelte|astro|tw)-/i, // CSS-in-JS and framework scoping
-  /^_|^:r/, // leading underscore, React useId
-  /__[A-Za-z0-9_-]{5,}$/, // CSS modules: Header_title__a1B2c
-  /(^|[-_])[0-9a-f]{6,}$/i, // trailing hash
-  /(^|[-_])(?=[a-z0-9]*\d[a-z0-9]*\d)[a-z0-9]{6,}$/i, // trailing token with digits
-  /\d{3,}/, // long numbers
-];
+/** Pick light-DOM elements only. A shadow host can still serve as an anchor. */
+export function isReportableElement(element: Element): boolean {
+  const page = element.ownerDocument;
+  return element.getRootNode() === page && element !== page.documentElement &&
+    element !== page.body && !element.closest(UNPICKABLE);
+}
 
-export const isStableName = (name: string) =>
-  name.length <= 40 && !GENERATED_NAME.some((pattern) => pattern.test(name));
+/** Chrome can't crop a capture to text laid out inside a line, such as most links. */
+export function isInlineText(element: Element): boolean {
+  return !element.matches("svg, img, video, canvas, audio") && getComputedStyle(element).display === "inline";
+}
 
-const STABLE_ATTRIBUTES = new Set(["data-testid", "data-test", "data-cy", "data-qa", "name", "aria-label"]);
-
-/** A CSS selector that should still find the element after a redeploy. */
 export function buildSelector(element: Element): string | undefined {
-  try {
-    const selector = finder(element, {
-      idName: isStableName,
-      className: isStableName,
-      attr: (name, value) => STABLE_ATTRIBUTES.has(name) && value.length <= 60,
-      timeoutMs: 300,
-    });
-    return selector.length <= LIMITS.selector ? selector : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** An absolute XPath, a backup for when the selector stops matching. */
-export function buildXPath(element: Element): string | undefined {
-  const parts: string[] = [];
-  let node: Element | null = element;
-
-  while (node && node.nodeType === Node.ELEMENT_NODE) {
-    const tag = node.tagName.toLowerCase();
+  if (!isReportableElement(element)) return undefined;
+  const positions: string[] = [];
+  for (let node = element; node.parentElement; node = node.parentElement) {
     let index = 1;
-    for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
-      if (sibling.tagName === node.tagName) index += 1;
-    }
-    parts.unshift(`${tag}[${index}]`);
-    node = node.parentElement;
+    for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) index++;
+    positions.push(" > :nth-child(" + index + ")");
   }
-
-  const path = `/${parts.join("/")}`;
-  return path.length <= LIMITS.xpath ? path : undefined;
+  const selector = ":root" + positions.reverse().join("");
+  return selector.length <= WIDGET_SELECTOR_LIMIT ? selector : undefined;
 }
 
-const PRIVATE_ELEMENTS = "input, textarea, select, option, [contenteditable]:not([contenteditable='false'])";
-
-/** A short label for the element, never anything a person typed. */
-export function elementText(element: Element): string | null {
-  if (element.matches(PRIVATE_ELEMENTS) || element.querySelector("textarea, [contenteditable]")) {
-    return null;
-  }
-  const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
-  return text ? clip(text, LIMITS.text) : null;
+export function reportablePageUrl(href: string, page: Document = document): string {
+  const url = sanitizeWidgetPageUrl(href) ?? "";
+  if (url && (page.body?.hasAttribute("data-pinforth-private") ||
+    page.documentElement.hasAttribute("data-pinforth-private"))) return new URL(url).origin + "/";
+  return url;
 }
 
-const SECRET_PARAM =
-  /^(token|code|key|api[-_]?key|secret|password|pass|pwd|session|sid|auth|jwt|otp|sig|signature|access[-_]token|refresh[-_]token|id[-_]token|reset[-_]token)$/i;
+export const describeElement = (element: Element) => widgetElementTag(element.tagName);
+
+const INTERACTIVE_CONTROLS = [
+  "a[href]", "button", "select", "summary", '[role="button"]', '[role="link"]', '[role="menuitem"]',
+  '[role="tab"]', '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="option"]',
+].join(", ");
 
 /**
- * The page address to report: no fragment (it can hold app state or tokens)
- * and no query parameters that look like secrets.
+ * Point at meaningful elements: an icon or decorative child inside a control
+ * reports the control, and vector internals report their standalone graphic,
+ * while standalone images and meaningful elements remain selectable.
  */
-export function reportablePageUrl(href: string): string {
-  const url = new URL(href);
-  url.hash = "";
-  for (const name of [...url.searchParams.keys()]) {
-    if (SECRET_PARAM.test(name)) url.searchParams.delete(name);
-  }
-  const clean = url.toString();
-  if (clean.length <= LIMITS.pageUrl) return clean;
-
-  url.search = "";
-  return clip(url.toString(), LIMITS.pageUrl);
+export function normalizePickTarget(element: Element): Element | null {
+  if (!isReportableElement(element)) return null;
+  let target = element;
+  const graphic = target.closest("svg, math");
+  if (graphic && graphic !== target) target = graphic;
+  const control = target.closest(INTERACTIVE_CONTROLS);
+  if (control && isReportableElement(control)) target = control;
+  return isReportableElement(target) ? target : null;
 }
 
 const round = (value: number) => Math.round(value * 100) / 100;
@@ -128,26 +94,16 @@ export function captureContext(element: Element | null, win: Window = window): I
     timestamp: new Date().toISOString(),
   };
 
-  if (!element) return context;
+  if (!element || !isReportableElement(element)) return context;
 
-  const rect = element.getBoundingClientRect();
   const selector = buildSelector(element);
-  const xpath = buildXPath(element);
-  const id = element.id && element.id.length <= LIMITS.id ? element.id : null;
-  const classList = [...element.classList]
-    .filter((name) => name.length <= LIMITS.className)
-    .slice(0, LIMITS.classItems);
-
+  const rect = element.getBoundingClientRect();
   return {
     ...context,
+    // Too deeply nested for a locator: the tag and position still help.
     ...(selector ? { selector } : {}),
     element: {
-      tagName: clip(element.tagName, LIMITS.tagName),
-      id,
-      ...(classList.length > 0 ? { classList } : {}),
-      textContent: elementText(element),
-      xpath: xpath ?? null,
-      // Page coordinates, so the spot is found again whatever the scroll.
+      tagName: widgetElementTag(element.tagName),
       boundingBox: {
         top: round(rect.top + scroll.y),
         left: round(rect.left + scroll.x),
@@ -156,11 +112,4 @@ export function captureContext(element: Element | null, win: Window = window): I
       },
     },
   };
-}
-
-/** `BUTTON · “Place order”`, for showing the reviewer what they picked. */
-export function describeElement(element: Element): string {
-  const text = elementText(element);
-  const tag = element.tagName.toLowerCase();
-  return text ? `${tag} · “${clip(text, 60)}${text.length > 60 ? "…" : ""}”` : tag;
 }

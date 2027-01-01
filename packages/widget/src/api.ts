@@ -74,10 +74,14 @@ interface Response_ {
 }
 
 async function post(url: string, body: unknown, token?: string): Promise<Response_ | null> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 30_000);
   try {
     const res = await fetch(url, {
       method: "POST",
+      signal: abort.signal,
       credentials: "omit",
+      referrerPolicy: "no-referrer",
       headers: {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -89,6 +93,8 @@ async function post(url: string, body: unknown, token?: string): Promise<Respons
   } catch {
     // Also what a wrong origin looks like: the API withholds the CORS header.
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -226,6 +232,7 @@ export async function uploadImage(
     const raw = await fetch(`${apiBase}/api/v1/widget/uploads`, {
       method: "POST",
       credentials: "omit",
+      referrerPolicy: "no-referrer",
       headers: { Authorization: `Bearer ${token}` },
       body: form,
       signal: abort.signal,
@@ -273,6 +280,7 @@ export async function releaseImage(apiBase: string, token: string, clientUploadI
     const raw = await fetch(`${apiBase}/api/v1/widget/uploads/${encodeURIComponent(clientUploadId)}`, {
       method: "DELETE",
       credentials: "omit",
+      referrerPolicy: "no-referrer",
       headers: { Authorization: `Bearer ${token}` },
     });
     const json: unknown = await raw.json().catch(() => null);

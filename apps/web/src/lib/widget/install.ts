@@ -21,7 +21,7 @@ export function originOf(url: string): string | null {
  * read the review handoff before a client-side router rewrites the URL.
  */
 export function widgetSnippet(webOrigin: string): string {
-  return `<script src="${webOrigin}${WIDGET_SCRIPT_PATH}"></script>`;
+  return `<script src="${webOrigin}${WIDGET_SCRIPT_PATH}" referrerpolicy="no-referrer"></script>`;
 }
 
 /** The CSP sources a site with a Content Security Policy must allow. */

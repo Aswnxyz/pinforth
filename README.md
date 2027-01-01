@@ -304,7 +304,7 @@ This builds the shared package and starts the frontend and backend concurrently.
 | `pnpm dev:widget` | Build widget in watch mode and serve the local demo site |
 | `pnpm build` | Build all workspace packages (`shared`, `api`, `widget`, `web`) |
 | `pnpm build:shared` | Build shared TypeScript package |
-| `pnpm build:widget` | Bundle feedback widget (`dist/` and `apps/web/public/widget/v1.js`) |
+| `pnpm build:widget` | Bundle the [feedback widget](packages/widget/README.md), including archived integrity pins. Production builds require the cumulative release archive and manifest |
 | `pnpm build:api` | Generate Prisma Client |
 | `pnpm build:web` | Build Next.js production bundle |
 | `pnpm lint:web` | Run Next.js ESLint on the frontend |

@@ -52,3 +52,5 @@ Thumbs.db
 # Feedback widget build outputs
 apps/web/public/widget/
 packages/widget/demo/widget.js
+
+/packages/widget/demo/releases/

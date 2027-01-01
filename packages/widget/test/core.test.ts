@@ -1,14 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { exchangeHandoff, submitIssue, type WidgetIssueInput } from "../src/api";
-import {
-  buildSelector,
-  buildXPath,
-  captureContext,
-  elementText,
-  isStableName,
-  LIMITS,
-  reportablePageUrl,
-} from "../src/capture";
+import { buildSelector, captureContext, reportablePageUrl } from "../src/capture";
 import { fragmentWithoutHandoff, readHandoffCode, scrubHandoff } from "../src/handoff";
 import {
   clearSession,
@@ -48,6 +40,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
   document.body.replaceChildren();
   clearSession();
+});
+
+describe("widget entry point", () => {
+  it("makes no request and mounts no widget for an ordinary visitor", async () => {
+    clearSession();
+    window.history.replaceState(null, "", "/ordinary-visitor?private=1#site-fragment");
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("__PINFORTH_API__", "https://api.test");
+    vi.resetModules();
+
+    try {
+      await import("../src/index");
+      expect(window.__pinforthWidget).toBe(true);
+      expect(window.location.hash).toBe("#site-fragment");
+      expect(document.querySelector("[data-pinforth-widget]")).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      delete window.__pinforthWidget;
+      window.history.replaceState(null, "", "/");
+    }
+  });
 });
 
 describe("handoff", () => {
@@ -184,78 +198,53 @@ describe("widget API client", () => {
 });
 
 describe("capture", () => {
-  beforeEach(() => {
-    document.body.innerHTML = `
-      <main>
-        <section class="card css-1x2y3z Header_title__a1B2c" id="pricing">
-          <p data-testid="price-copy">  Beans from
-             <strong>₹450</strong>  </p>
-          <button class="btn-primary">Add to cart</button>
-        </section>
-        <form>
-          <input id="email" value="private@example.com" />
-          <textarea>private text</textarea>
-          <div contenteditable="true">typed text</div>
-          <label>Wrapper <textarea>private</textarea></label>
-        </form>
-      </main>`;
-  });
-
-  it("skips generated class names", () => {
-    expect(isStableName("btn-primary")).toBe(true);
-    expect(isStableName("pricing")).toBe(true);
-    for (const name of ["css-1x2y3z", "Header_title__a1B2c", "_abc", ":r1:", "card-3fa9c2", "x1y2z3", "item-2024"]) {
-      expect(isStableName(name)).toBe(false);
-    }
-  });
-
-  it("builds a selector and an XPath that find the element again", () => {
+  it("captures a structural locator with no text or attributes from the element, ancestors, or descendants", () => {
+    document.body.innerHTML = '<main id="private-id" aria-label="private-label"><button name="secret" class="private-class">Rendered secret<span data-pinforth-private>Private child</span></button></main>';
     const button = document.querySelector("button")!;
-    const selector = buildSelector(button)!;
-    expect(document.querySelector(selector)).toBe(button);
-    expect(selector).not.toMatch(/css-1x2y3z|a1B2c/);
-
-    const xpath = buildXPath(button)!;
-    expect(xpath).toBe("/html[1]/body[1]/main[1]/section[1]/button[1]");
-  });
-
-  it("never reads what a person typed", () => {
-    expect(elementText(document.querySelector("#email")!)).toBeNull();
-    expect(elementText(document.querySelector("textarea")!)).toBeNull();
-    expect(elementText(document.querySelector("[contenteditable]")!)).toBeNull();
-    expect(elementText(document.querySelector("label")!)).toBeNull();
-    expect(elementText(document.querySelector("form")!)).toBeNull();
-    expect(elementText(document.querySelector("p")!)).toBe("Beans from ₹450");
-  });
-
-  it("keeps every value inside the API's limits", () => {
-    const button = document.querySelector("button")!;
-    button.id = "x".repeat(150);
-    button.className = Array.from({ length: 40 }, (_, i) => `c${i}`).join(" ") + ` ${"y".repeat(120)}`;
-    button.textContent = "z".repeat(500);
-
     const context = captureContext(button);
-    expect(context.element?.id).toBeNull();
-    expect(context.element?.classList).toHaveLength(LIMITS.classItems);
-    expect(context.element?.textContent).toHaveLength(LIMITS.text);
-    expect(context.element?.tagName).toBe("BUTTON");
+    expect(document.querySelector(buildSelector(button)!)).toBe(button);
+    expect(context.element).toEqual({ tagName: "button", boundingBox: expect.any(Object) });
+    expect(JSON.stringify(context)).not.toMatch(/private|secret/i);
     expect(context.viewport.width).toBeGreaterThan(0);
-    expect(context.browser?.userAgent?.length ?? 0).toBeLessThanOrEqual(LIMITS.userAgent);
-    // Only keys the API's strict schema knows.
-    expect(Object.keys(context).sort()).toEqual(
-      ["browser", "element", "scroll", "selector", "timestamp", "viewport"].sort(),
-    );
   });
 
-  it("captures the page alone when no element is picked", () => {
+  it("excludes regions the website marked private while allowing a page report", () => {
+    document.body.innerHTML = '<div data-pinforth-private><span>Private</span><form><input></form></div>';
+    for (const element of document.querySelectorAll("div, span, input")) {
+      expect(buildSelector(element)).toBeUndefined();
+      expect(captureContext(element).element).toBeUndefined();
+    }
     expect(captureContext(null).element).toBeUndefined();
   });
 
-  it("reports the page without its fragment or secret-looking parameters", () => {
-    expect(
-      reportablePageUrl("https://staging.acme.com/reset?token=abc&step=2&access_token=x#pf_handoff=y"),
-    ).toBe("https://staging.acme.com/reset?step=2");
-    const long = `https://staging.acme.com/p?q=${"a".repeat(3000)}`;
-    expect(reportablePageUrl(long)).toBe("https://staging.acme.com/p");
+  it("locates form fields without their labels, values or choices", () => {
+    document.body.innerHTML = '<form name="secret-form"><label>Secret label</label><input name="secret" value="secret"><textarea>Secret draft</textarea><button type="submit">Secret</button></form><div contenteditable><span>Secret</span></div><select><option>Secret choice</option></select>';
+    for (const element of document.querySelectorAll("form, label, input, textarea, button, span, select")) {
+      const context = captureContext(element);
+      expect(document.querySelector(context.selector!)).toBe(element);
+      expect(context.element?.tagName).toBe(element.localName);
+      expect(JSON.stringify(context)).not.toMatch(/secret/i);
+    }
+  });
+
+  it("keeps the tag and position of an element nested too deeply for a locator", () => {
+    let parent: Element = document.body;
+    parent.replaceChildren();
+    for (let depth = 0; depth < 80; depth++) parent = parent.appendChild(document.createElement("div"));
+    const button = parent.appendChild(document.createElement("button"));
+    const context = captureContext(button);
+    expect(context).not.toHaveProperty("selector");
+    expect(context.element).toEqual({ tagName: "button", boundingBox: expect.any(Object) });
+  });
+
+  it("strips query, fragment and userinfo, and allows sites to exclude the path", () => {
+    expect(reportablePageUrl("https://user:pass@staging.acme.com/reset?step=2#secret")).toBe("https://staging.acme.com/reset");
+    expect(reportablePageUrl("https://staging.acme.com/" + "a".repeat(3000))).toBe("https://staging.acme.com/");
+    document.body.setAttribute("data-pinforth-private", "");
+    try {
+      expect(reportablePageUrl("https://staging.acme.com/private")).toBe("https://staging.acme.com/");
+    } finally {
+      document.body.removeAttribute("data-pinforth-private");
+    }
   });
 });

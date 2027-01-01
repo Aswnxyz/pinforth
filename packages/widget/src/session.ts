@@ -93,3 +93,21 @@ export function sessionMatchesOrigin(session: WidgetSession, origin: string): bo
     return false;
   }
 }
+
+const SCREENSHOT_KEY = "pinforth:offer-screenshot";
+
+export function screenshotEnabled(): boolean {
+  try {
+    return storage()?.getItem(SCREENSHOT_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function storeScreenshotPreference(enabled: boolean): void {
+  try {
+    storage()?.setItem(SCREENSHOT_KEY, enabled ? "on" : "off");
+  } catch {
+    // The mounted widget still honors the selection.
+  }
+}

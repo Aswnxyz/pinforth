@@ -1,4 +1,4 @@
-import { describeElement } from "../capture";
+import { describeElement, isReportableElement, normalizePickTarget } from "../capture";
 import { h, raise } from "./dom";
 
 /**
@@ -17,21 +17,26 @@ export function startPicker({
   isOwn,
   onPick,
   onCancel,
+  onPage,
 }: {
   /** Inside the widget's shadow root, where the highlight and banner go. */
   layer: HTMLElement;
   /** True for the widget's own host, which can't be picked. */
   isOwn: (element: Element) => boolean;
-  onPick: (element: Element) => void;
+  onPick: (element: Element, point: { x: number; y: number }) => void;
   onCancel: () => void;
+  onPage: () => void;
 }): Picker {
   const label = h("span", { className: "highlight-label" });
   const highlight = h("div", { className: "highlight", popover: "manual", "aria-hidden": "true" }, label);
   const cancel = h("button", { type: "button" }, "Cancel");
+  const wholePage = h("button", { type: "button" }, "Whole page");
+  const instructions = h("span", {}, "Tap or click an element to report it.");
   const banner = h(
     "div",
     { className: "banner", popover: "manual", role: "status" },
-    h("span", {}, "Click the part of the page with the problem · Esc to cancel"),
+    instructions,
+    wholePage,
     cancel,
   );
   layer.append(highlight, banner);
@@ -39,16 +44,16 @@ export function startPicker({
   raise(banner);
 
   let current: Element | null = null;
+  let pressed: Element | null = null;
 
   function targetAt(x: number, y: number): Element | null {
     const element = document.elementFromPoint(x, y);
-    if (!element || isOwn(element) || element === document.documentElement || element === document.body) {
-      return null;
-    }
-    return element;
+    if (!element || isOwn(element)) return null;
+    return normalizePickTarget(element);
   }
 
   function show(element: Element | null) {
+    if (element && !isReportableElement(element)) element = null;
     current = element;
     if (!element) {
       highlight.style.display = "none";
@@ -76,15 +81,27 @@ export function startPicker({
     event.preventDefault();
     event.stopImmediatePropagation();
 
+    const choose = (element: Element, { clientX, clientY }: MouseEvent) => {
+      if (stopped) return;
+      stop();
+      onPick(element, { x: clientX, y: clientY });
+    };
+
     if (event.type === "click" && event instanceof MouseEvent) {
-      const element = targetAt(event.clientX, event.clientY) ?? current;
+      const element = targetAt(event.clientX, event.clientY);
       if (element) {
-        stop();
-        onPick(element);
+        choose(element, event);
+      } else {
+        instructions.textContent = "Choose another element or report the whole page.";
       }
     } else if (event.type === "pointerdown" && event instanceof PointerEvent) {
       // Touch has no hover: show what the tap is about to pick.
-      show(targetAt(event.clientX, event.clientY));
+      pressed = targetAt(event.clientX, event.clientY);
+      show(pressed);
+    } else if (event.type === "pointerup" && event instanceof PointerEvent && event.button === 0) {
+      // Browsers send no click for a disabled control, so its press stands in.
+      const element = targetAt(event.clientX, event.clientY);
+      if (element && element === pressed && element.matches(":disabled")) window.setTimeout(() => choose(element, event), 50);
     }
   }
 
@@ -100,6 +117,11 @@ export function startPicker({
     if (current) show(current);
   }
 
+  wholePage.addEventListener("click", () => {
+    stop();
+    onPage();
+  });
+
   cancel.addEventListener("click", () => {
     stop();
     onCancel();
@@ -109,7 +131,6 @@ export function startPicker({
   window.addEventListener("keydown", onKey, true);
   window.addEventListener("scroll", onScroll, true);
   for (const type of BLOCKED_EVENTS) window.addEventListener(type, onBlocked, true);
-  document.documentElement.style.setProperty("cursor", "crosshair", "important");
 
   let stopped = false;
   function stop() {
@@ -119,7 +140,6 @@ export function startPicker({
     window.removeEventListener("keydown", onKey, true);
     window.removeEventListener("scroll", onScroll, true);
     for (const type of BLOCKED_EVENTS) window.removeEventListener(type, onBlocked, true);
-    document.documentElement.style.removeProperty("cursor");
     highlight.remove();
     banner.remove();
   }

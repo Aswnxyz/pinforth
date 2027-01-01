@@ -1,3 +1,4 @@
+import { sanitizeWidgetPageUrl, widgetIssueContextSchema } from "@pinforth/shared";
 import { attachmentSelect, toAttachment, consumeAttachments } from "../attachments/attachments.service.js";
 import { randomBytes } from "node:crypto";
 import { badRequest, conflict, forbidden, unauthorized } from "../../lib/errors.js";
@@ -101,7 +102,15 @@ export function toWidgetIssueResponse(issue) {
 // A replay must look like the first submission, even if the team has since
 // changed the issue: the guest never sees the team's current status or assignee.
 function toWidgetReplayResponse(existing) {
-  return toWidgetIssueResponse({ ...existing, status: "NEW", assignee: null, updatedAt: existing.createdAt });
+  const context = widgetIssueContextSchema.safeParse(existing.context);
+  return toWidgetIssueResponse({
+    ...existing,
+    pageUrl: sanitizeWidgetPageUrl(existing.pageUrl),
+    context: context.success ? context.data : null,
+    status: "NEW",
+    assignee: null,
+    updatedAt: existing.createdAt,
+  });
 }
 
 export function matchesExistingIssue(existing, input) {
@@ -109,7 +118,7 @@ export function matchesExistingIssue(existing, input) {
   const descMatches = (existing.description ?? null) === (input.description ?? null);
   const typeMatches = existing.type === (input.type ?? "BUG");
   const priorityMatches = existing.priority === (input.priority ?? "MEDIUM");
-  const pageMatches = existing.pageUrl === input.pageUrl;
+  const pageMatches = sanitizeWidgetPageUrl(existing.pageUrl) === input.pageUrl;
   const attachmentsMatch = JSON.stringify((existing.attachments ?? []).map(a => a.id).sort()) === JSON.stringify([...(input.attachmentIds ?? [])].sort());
   return titleMatches && descMatches && typeMatches && priorityMatches && pageMatches && attachmentsMatch;
 }

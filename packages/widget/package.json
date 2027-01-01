@@ -6,12 +6,10 @@
   "description": "The Pinforth feedback widget embedded on review websites.",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "release": "node scripts/build.mjs --archive",
     "dev": "node scripts/build.mjs --dev",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
-  },
-  "dependencies": {
-    "@medv/finder": "4.0.2"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

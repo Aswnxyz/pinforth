@@ -4,7 +4,7 @@ import { originOf, widgetCspSources, widgetSnippet } from "@/lib/widget/install"
 describe("widget install snippet", () => {
   it("points at the script the web app serves, without async or defer", () => {
     const snippet = widgetSnippet("https://app.pinforth.com");
-    expect(snippet).toBe('<script src="https://app.pinforth.com/widget/v1.js"></script>');
+    expect(snippet).toBe('<script src="https://app.pinforth.com/widget/v1.js" referrerpolicy="no-referrer"></script>');
     expect(snippet).not.toMatch(/async|defer/);
   });
 

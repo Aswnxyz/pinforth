@@ -1,3 +1,4 @@
+import { screenshotLoader, screenshotSupported } from "./screenshot-loader";
 import { exchangeHandoff } from "./api";
 import { readHandoffCode, scrubHandoff } from "./handoff";
 import { loadSession, saveSession, sessionMatchesOrigin } from "./session";
@@ -6,7 +7,7 @@ import { mountWidget } from "./widget";
 /**
  * Entry point of the embeddable script:
  *
- *   <script src="https://app.pinforth.com/widget/v1.js"></script>
+ *   <script src="https://app.pinforth.com/widget/v1.js" referrerpolicy="no-referrer"></script>
  *
  * It stays invisible to ordinary visitors. It only appears for a reviewer who
  * arrived through a Pinforth review link (`#pf_handoff=…`), or who already
@@ -25,15 +26,26 @@ function apiBaseFrom(script: HTMLOrSVGScriptElement | null): string {
 }
 
 function whenBodyReady(run: () => void) {
-  if (document.body) run();
-  else document.addEventListener("DOMContentLoaded", run, { once: true });
+  function quietlyMount() {
+    try {
+      run();
+    } catch {
+      // The host site must keep running if widget setup fails.
+    }
+  }
+  if (document.body) quietlyMount();
+  else document.addEventListener("DOMContentLoaded", quietlyMount, { once: true });
 }
 
 function boot() {
   if (window.__pinforthWidget) return;
   window.__pinforthWidget = true;
 
-  const apiBase = apiBaseFrom(document.currentScript);
+  const script = document.currentScript;
+  const apiBase = apiBaseFrom(script);
+  const embed = script instanceof HTMLScriptElement ? script : null;
+  const styleNonce = embed?.nonce;
+  const loadScreenshot = embed && screenshotSupported() ? screenshotLoader(embed) : undefined;
 
   // Read and remove the code first, before the website's router sees it.
   const code = readHandoffCode(window.location.hash);
@@ -43,12 +55,13 @@ function boot() {
   const existing = stored && sessionMatchesOrigin(stored, window.location.origin) ? stored : null;
 
   if (!code) {
-    if (existing) whenBodyReady(() => mountWidget({ apiBase, session: existing, view: { kind: "collapsed" } }));
+    if (existing) whenBodyReady(() => mountWidget({ apiBase, styleNonce, loadScreenshot, session: existing, view: { kind: "collapsed" } }));
     return;
   }
 
   whenBodyReady(() => {
-    const widget = mountWidget({ apiBase, session: null, view: { kind: "starting" } });
+    const widget = mountWidget({ apiBase, styleNonce, loadScreenshot, session: null, view: { kind: "starting" } });
+    if (!widget) return;
 
     void exchangeHandoff(apiBase, code).then((outcome) => {
       if (outcome.status === "success") {
@@ -64,7 +77,7 @@ function boot() {
         return;
       }
       widget.setView({ kind: "start-failed", outcome });
-    });
+    }).catch(() => widget.destroy());
   });
 }
 

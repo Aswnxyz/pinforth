@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalizePickTarget } from "../src/capture";
 import { mountWidget, type WidgetController } from "../src/widget";
+import { SCREENSHOT_NOTICES, type ScreenshotRenderer } from "../src/screenshot-loader";
 import type { WidgetSession } from "../src/session";
 
 const session: WidgetSession = {
@@ -91,19 +93,176 @@ describe("widget", () => {
 
     expect(siteClick).not.toHaveBeenCalled();
     expect(shadow().querySelector(".banner")).toBeNull();
-    expect(shadow().querySelector(".picked")?.textContent).toContain("button · “Add to cart”");
+    expect(shadow().querySelector(".picked")?.textContent).toContain("button");
 
     fillTitle("Button does nothing");
     shadow().querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     await flush();
 
     const context = (bodies[0] as { context: { selector: string; element: { tagName: string } } }).context;
-    expect(context.selector).toBe("#buy");
-    expect(context.element.tagName).toBe("BUTTON");
+    expect(document.querySelector(context.selector)).toBe(buy);
+    expect(context.element.tagName).toBe("button");
 
     // Picking is over: the site works normally again.
     buy.click();
     expect(siteClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a capture whose viewport changed while permission was granted, like a tab-sharing banner", async () => {
+    document.body.insertAdjacentHTML("beforeend", `<button id="banner">Add to cart</button>`);
+    const buy = document.getElementById("banner")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(buy);
+
+    const preview = document.createElement("canvas");
+    preview.width = 4;
+    preview.height = 4;
+    // Like Edge: granting the current-tab capture shows a tab-sharing banner
+    // that shrinks the page viewport and changes the reported pixel ratio
+    // while the renderer holds the granted stream. The element never moves.
+    const renderer: ScreenshotRenderer = async () => {
+      vi.stubGlobal("innerHeight", 600);
+      vi.stubGlobal("devicePixelRatio", 2);
+      return {
+        blob: new Blob([new Uint8Array(64)], { type: "image/png" }),
+        preview, warnings: [], partial: false,
+      };
+    };
+    widget = mountWidget({
+      apiBase: "http://api.test", session, view: { kind: "home" },
+      loadScreenshot: () => Promise.resolve(renderer),
+    });
+
+    button("Report an issue").click();
+    buy.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    await flush();
+
+    button("Capture selected area").click();
+    await flush();
+    await flush();
+
+    expect(shadow().querySelector(".image-preview canvas")).toBe(preview);
+    expect(shadow().querySelector(".panel")?.textContent).not.toContain("The page changed after you picked this element");
+    expect(shadow().querySelector(".picked")?.textContent).toContain("button");
+  });
+
+  /** Picks the element, runs `change`, then sends. Resolves to the report. */
+  async function reportAfter(element: Element, change: () => void, loadScreenshot?: () => Promise<ScreenshotRenderer>) {
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(element);
+    const bodies = respond(created(16));
+    widget = mountWidget({ apiBase: "http://api.test", session, view: { kind: "home" }, loadScreenshot });
+    button("Report an issue").click();
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    await flush();
+    change();
+    fillTitle("Broken");
+    shadow().querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flush();
+    return bodies[0] as { pageUrl: string; context: { selector?: string; element?: { tagName: string } } };
+  }
+
+  it("still sends what was picked when the page changes before Send", async () => {
+    const changes: Array<(buy: Element) => void> = [
+      () => document.body.prepend(document.createElement("aside")), // A cookie banner or toast.
+      (buy) => buy.replaceWith(buy.cloneNode(true)), // A re-render.
+      (buy) => buy.remove(),
+      () => window.history.replaceState(null, "", "/another-route?tab=2#top"),
+    ];
+    for (const change of changes) {
+      window.history.replaceState(null, "", "/checkout");
+      document.body.innerHTML = "<main><button>Buy</button></main>";
+      const buy = document.querySelector("button")!;
+      const report = await reportAfter(buy, () => change(buy), async () => vi.fn<ScreenshotRenderer>());
+      expect(report.context).toMatchObject({ selector: ":root > :nth-child(2) > :nth-child(1) > :nth-child(1)", element: { tagName: "button" } });
+      expect(report.pageUrl).toMatch(/\/checkout$/);
+      expect(shadow().textContent).toContain("Sent as #16.");
+      widget!.destroy();
+    }
+  });
+
+  it("picks form fields and messages, without offering a screenshot of them", async () => {
+    const loadScreenshot = vi.fn(async () => vi.fn<ScreenshotRenderer>());
+    for (const selector of ["label", "input", ".error", "button", "p"]) {
+      // Some sites wrap the whole page in one form.
+      document.body.innerHTML = '<form><p>Welcome</p><label>Email</label><input value="secret"><span class="error">Required</span><button type="submit">Pay</button></form>';
+      const element = document.querySelector(selector)!;
+      const report = await reportAfter(element, () => {
+        expect(shadow().textContent).toContain(SCREENSHOT_NOTICES.protected);
+        expect(button("Capture selected area")).toBeUndefined();
+      }, loadScreenshot);
+      expect(document.querySelector(report.context.selector!)).toBe(element);
+      expect(JSON.stringify(report)).not.toContain("secret");
+      widget!.destroy();
+    }
+    expect(loadScreenshot).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pick, but not the screenshot offer, once the picked element is gone", async () => {
+    document.body.innerHTML = "<button>Buy</button>";
+    const buy = document.querySelector("button")!;
+    const renderer = vi.fn<ScreenshotRenderer>();
+    const report = await reportAfter(buy, () => {
+      buy.remove();
+      button("Capture selected area").click();
+      expect(shadow().textContent).toContain(SCREENSHOT_NOTICES.gone);
+      expect(button("Capture selected area")).toBeUndefined();
+      expect(shadow().querySelector(".picked")?.textContent).toContain("button");
+    }, async () => renderer);
+    expect(renderer).not.toHaveBeenCalled();
+    expect(report.context.element?.tagName).toBe("button");
+  });
+
+  it("keeps the pick and offers another try when the element moves during capture", async () => {
+    document.body.innerHTML = "<button>Buy</button>";
+    const buy = document.querySelector("button")!;
+    const bounds = vi.spyOn(buy, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 50, 20));
+    const renderer: ScreenshotRenderer = async () => {
+      bounds.mockReturnValue(new DOMRect(0, 300, 50, 20));
+      return { blob: new Blob([new Uint8Array(64)], { type: "image/png" }), preview: document.createElement("canvas") };
+    };
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(buy);
+    widget = mountWidget({ apiBase: "http://api.test", session, view: { kind: "home" }, loadScreenshot: async () => renderer });
+    button("Report an issue").click();
+    buy.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flush();
+    button("Capture selected area").click();
+    await flush();
+    expect(shadow().textContent).toContain(SCREENSHOT_NOTICES.changed);
+    expect(shadow().querySelector(".image-preview")).toBeNull();
+    expect(shadow().querySelector(".picked")?.textContent).toContain("button");
+    expect(button("Capture selected area")).toBeDefined();
+  });
+
+  it("keeps private elements out of selection and offers whole-page reporting", () => {
+    document.body.innerHTML = '<section data-pinforth-private><button>Private data</button></section>';
+    const privateButton = document.querySelector("button")!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(privateButton);
+    widget = mountWidget({ apiBase: "http://api.test", session, view: { kind: "home" } });
+
+    button("Report an issue").click();
+    privateButton.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(shadow().querySelector(".banner")?.textContent).toContain("Choose another element");
+    button("Whole page").click();
+    expect(shadow().querySelector("form")).not.toBeNull();
+    expect(shadow().querySelector(".picked")?.textContent).toContain("no element selected");
+  });
+
+  it("normalizes decorative descendants inside controls while keeping standalone graphics selectable", () => {
+    document.body.innerHTML = [
+      '<button id="cta"><svg id="icon"><path id="icon-path"></path></svg><span id="label">Buy</span></button>',
+      '<a id="docs" href="#"><span id="link-text">Docs</span></a>',
+      '<img id="photo" alt="">',
+      '<svg id="graphic"><circle id="dot"></circle></svg>',
+      '<form><button id="form-button"><svg><path id="form-path"></path></svg></button></form>',
+    ].join("");
+    const button = document.getElementById("cta")!;
+    expect(normalizePickTarget(document.getElementById("icon-path")!)).toBe(button);
+    expect(normalizePickTarget(document.getElementById("icon")!)).toBe(button);
+    expect(normalizePickTarget(document.getElementById("label")!)).toBe(button);
+    expect(normalizePickTarget(button)).toBe(button);
+    expect(normalizePickTarget(document.getElementById("link-text")!)).toBe(document.getElementById("docs"));
+    expect(normalizePickTarget(document.getElementById("photo")!)).toBe(document.getElementById("photo"));
+    expect(normalizePickTarget(document.getElementById("dot")!)).toBe(document.getElementById("graphic"));
+    expect(normalizePickTarget(document.getElementById("form-path")!)).toBe(document.getElementById("form-button"));
   });
 
   it("cancels picking with Escape", () => {
@@ -127,8 +286,13 @@ describe("widget", () => {
     await flush();
 
     expect(shadow().querySelector(".alert")).not.toBeNull();
+    button("Feedback").click();
+    window.history.replaceState(null, "", "/different-route");
+    button("Feedback").click();
+    expect(shadow().querySelector<HTMLInputElement>("input[name=title]")?.value).toBe("First");
     button("Try again").click();
     await flush();
+    expect(bodies[1]).toEqual(bodies[0]);
 
     fillTitle("First, edited");
     button("Try again").click();
