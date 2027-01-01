@@ -84,13 +84,16 @@ export async function buildWidget(options = {}) {
   // the durable inputs, so an ephemeral deploy cannot publish unarchived bytes.
   const archive = !production && !dev && !noArchive && release;
   const releases = options.archiveDir ?? (process.env.PINFORTH_WIDGET_ARCHIVE_DIR || resolve(pkg, "releases"));
-  // The archive's own manifest, unless a deploy supplies a newer one (a rollback).
   const recordPath = resolve(releases, "releases.json");
   const suppliedBaseline = options.baselinePath ?? process.env.PINFORTH_WIDGET_RELEASE_BASELINE;
-  const baselinePath = suppliedBaseline || (existsSync(recordPath) ? recordPath : null);
-  if (production && !baselinePath) {
-    throw new Error("No widget release has been prepared. Run \"pnpm --filter @pinforth/widget release\" with the production NEXT_PUBLIC_API_URL and commit packages/widget/releases, or set PINFORTH_WIDGET_RELEASE_BASELINE.");
+  if (production && !suppliedBaseline) {
+    throw new Error("Production requires PINFORTH_WIDGET_RELEASE_BASELINE to point to the current published release manifest supplied independently of the application revision.");
   }
+  const archiveRecord = existsSync(recordPath) ? recordPath : null;
+  if (production && !archiveRecord) {
+    throw new Error("No widget release has been prepared. Run \"pnpm --filter @pinforth/widget release\" with the production NEXT_PUBLIC_API_URL and commit packages/widget/releases.");
+  }
+  const baselinePath = suppliedBaseline || archiveRecord;
   const baseline = (production || archive) && baselinePath ? readReleaseBaseline(baselinePath) : null;
 
   if ((archive || production) && !configuredApiUrl) {
@@ -180,7 +183,8 @@ export async function buildWidget(options = {}) {
       throw new Error("Production rolling widget is not in the durable archive. Run \"pnpm --filter @pinforth/widget release\" with this NEXT_PUBLIC_API_URL and commit " + core + " and " + chunk + " before deploying.");
     }
   }
-  if (baseline) verifyReleaseBaseline(baseline, entries, production);
+  if (baseline) verifyReleaseBaseline(baseline, entries, false);
+  if (production) verifyReleaseBaseline(readReleaseBaseline(archiveRecord), entries, true);
   const manifest = JSON.stringify(entries, null, 2) + "\n";
   if (archive) writeFileSync(recordPath, manifest);
   // The rolling integration still needs its own content-addressed chunk.

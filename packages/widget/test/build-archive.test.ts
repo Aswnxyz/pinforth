@@ -36,7 +36,7 @@ describe("widget release archive continuity", () => {
       publicDir,
       distDir,
     };
-    await expect(buildWidget({ ...options, production: true })).rejects.toThrow("No widget release has been prepared");
+    await expect(buildWidget({ ...options, production: true })).rejects.toThrow("requires PINFORTH_WIDGET_RELEASE_BASELINE");
 
     const first = await buildWidget({ ...options, captureEntry: firstCapture });
     const historicalArchive = join(temp, "historical-releases");
@@ -91,9 +91,18 @@ describe("widget release archive continuity", () => {
     await expect(buildWidget({ ...rollback, archiveDir: historicalArchive })).rejects.toThrow("Missing or changed published release");
     expect(existsSync(rollbackPublic)).toBe(false);
     expect(existsSync(rollback.distDir)).toBe(false);
-    // Without a supplied manifest, the archive's own record is the baseline.
     expect(JSON.parse(readFileSync(join(archiveDir, "releases.json"), "utf8"))).toEqual(manifest);
-    await buildWidget({ ...rollback, baselinePath: undefined });
+    // A stale checkout contains a self-consistent archive and manifest. It
+    // must still fail without a current baseline from outside that checkout.
+    const staleBuild = buildWidget({
+      ...rollback, archiveDir: historicalArchive, baselinePath: undefined, publicDir,
+    });
+    // Check the output even if an unsafe build unexpectedly succeeds.
+    const staleOutcome = await staleBuild.then(() => null, (error) => error);
+    expect(readdirSync(join(publicDir, "releases")).sort()).toEqual(
+      [firstCoreName, firstCaptureName, secondCoreName, secondCaptureName].sort(),
+    );
+    expect(staleOutcome?.message).toContain("requires PINFORTH_WIDGET_RELEASE_BASELINE");
     await expect(buildWidget({ ...rollback, captureEntry: secondCapture, apiUrl: "https://different-api.example.test" }))
       .rejects.toThrow("Production rolling widget is not in the durable archive");
 
@@ -103,6 +112,10 @@ describe("widget release archive continuity", () => {
     for (const name of [firstCoreName, firstCaptureName, secondCoreName, secondCaptureName]) {
       expect(readFileSync(join(rollbackPublic, "releases", name))).toEqual(readFileSync(join(archiveDir, name)));
     }
+
+    // The current release can add to the last published baseline.
+    await buildWidget({ ...rollback, baselinePath: join(historicalArchive, "releases.json"), captureEntry: secondCapture });
+    expect(readFileSync(join(rollbackPublic, "v1.js"))).toEqual(secondCoreBytes);
   }, 30_000);
 
   it("requires a prepared release on production deploys, including when Vercel hides VERCEL_ENV", async () => {
@@ -110,7 +123,7 @@ describe("widget release archive continuity", () => {
     const options = { archiveDir: join(temp, "releases"), publicDir: join(temp, "public"), distDir: join(temp, "dist") };
     for (const vercelEnv of ["production", ""]) {
       vi.stubEnv("VERCEL_ENV", vercelEnv);
-      await expect(buildWidget({ ...options, apiUrl: "https://api.example.test" })).rejects.toThrow("No widget release has been prepared");
+      await expect(buildWidget({ ...options, apiUrl: "https://api.example.test" })).rejects.toThrow("requires PINFORTH_WIDGET_RELEASE_BASELINE");
       expect(existsSync(options.publicDir)).toBe(false);
     }
     // Local and CI builds use a local API and need no release.

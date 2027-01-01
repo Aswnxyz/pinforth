@@ -276,6 +276,28 @@ describe("screenshots in the report form", () => {
     expect(context.element.tagName).toBe("button");
   });
 
+  it("submits the captured element's selector after an invisible sibling is inserted during capture", async () => {
+    const reports = api(() => uploaded());
+    const renderer = vi.fn(async (element: Element) => {
+      const sibling = document.createElement("span");
+      sibling.style.display = "none";
+      element.before(sibling);
+      return screenshot();
+    });
+    const pick = select(async () => renderer);
+    button("Report an issue")!.click();
+    pick();
+    fillTitle("Keep my draft");
+    await capture();
+
+    await vi.waitFor(() => expect(shadow().querySelector(".image-preview > canvas")).not.toBeNull());
+    expect(shadow().querySelector(".picked")?.textContent).toContain("button");
+    submit().click();
+    await vi.waitFor(() => expect(reports[0]).toMatchObject({ title: "Keep my draft", attachmentIds: [IMAGE_ID] }));
+    const { context } = reports[0] as { context: { selector: string } };
+    expect(document.querySelector(context.selector) === renderer.mock.calls[0][0]).toBe(true);
+  });
+
   it("explains capture failures and sends the issue without an image", async () => {
     const reports = api(() => uploaded());
     const pick = select(async () => async () => { throw new Error("Blocked by CSP"); });

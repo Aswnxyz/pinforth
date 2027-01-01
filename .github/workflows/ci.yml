@@ -153,4 +153,6 @@ jobs:
         if: hashFiles('packages/widget/releases/*.js') != ''
         env:
           NEXT_PUBLIC_API_URL: ${{ vars.PRODUCTION_API_URL }}
+          # CI validates the candidate archive. Deployment supplies the published baseline independently.
+          PINFORTH_WIDGET_RELEASE_BASELINE: ${{ github.workspace }}/packages/widget/releases/releases.json
         run: pnpm --filter @pinforth/widget build --production

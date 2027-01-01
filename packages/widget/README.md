@@ -64,7 +64,7 @@ Add the demo URL as a review environment, create a review round and guest link, 
 
 ### Production deploys and rollbacks
 
-`packages/widget/releases/` is the release archive: every published core and capture script, byte for byte, and `releases.json`, the manifest that lists them. It is committed to this repository, so a deploy needs no other input. Never edit or delete its files. A production build publishes only bytes that are already in the archive, which keeps integrity-pinned installations working.
+`packages/widget/releases/` is the committed release archive. It holds every published core and capture script, byte for byte, and `releases.json`, the manifest that lists them. Never edit or delete archived scripts. A production build publishes only bytes that are already in the archive, which keeps integrity-pinned installations working.
 
 1. **Prepare the release** whenever the widget's built output changes, in the same pull request:
 
@@ -74,8 +74,8 @@ Add the demo URL as a review environment, create a review round and guest link, 
 
    In PowerShell, set the variable first with `$env:NEXT_PUBLIC_API_URL = "https://api.example.com"`, and clear it afterwards with `Remove-Item Env:NEXT_PUBLIC_API_URL` so local builds don't use the production API. Use the exact production API URL, because it is baked into the bytes. The command checks the existing archive against its manifest, then adds the new core, capture script and manifest entry. The first release starts the archive and needs nothing set up beforehand.
 2. **Commit** the new files in `packages/widget/releases/`. Prepare one release at a time: when two branches both add one, rebase the second and run the command again.
-3. **Deploy.** Vercel sets `VERCEL_ENV=production` on production builds, which turns the check on; `--production` does the same elsewhere. If `VERCEL_ENV` is missing because the project doesn't expose Vercel's system variables, a build with a public HTTPS API URL is checked too. For a local build against an HTTPS tunnel, add `--no-archive`. The build fails before writing anything if the current widget isn't in the archive, or if a published file is missing or changed. Preview builds skip the check and never touch the archive.
-4. **Verify the deployed assets.** Check that `/widget/releases.json` matches the committed manifest, and that the archived files return the recorded bytes with the expected CORS and immutable cache headers. Keep the API origin and endpoints that old pins use reachable. HTTP compression is compatible with SRI.
+3. **Deploy.** Supply the latest published manifest from the durable release record outside the application checkout and set `PINFORTH_WIDGET_RELEASE_BASELINE` to its absolute path. For the first deploy, confirm that nothing has been published and seed this record from the first prepared release. Vercel production builds and builds using `--production` require this baseline. Without `VERCEL_ENV`, the check also applies to ordinary builds with a public HTTPS API URL. For a local build against an HTTPS tunnel, add `--no-archive`. Before writing output, the production build checks that the archive matches its own manifest, contains the current rolling widget and retains every release in the published baseline. Preview builds skip the check and never touch the archive.
+4. **Verify the deployed assets.** Check that `/widget/releases.json` matches the candidate archive manifest and that archived files return the recorded bytes with the expected CORS and immutable cache headers. Keep the API origin and endpoints that old pins use reachable. HTTP compression is compatible with SRI. Serialize production deploys and advance the durable baseline to the verified manifest before the next deploy or rollback.
 5. **Roll back the code, never the archive.** A plain `git revert`, or GitHub's Revert button, also removes the reverted release's files, which breaks sites and open pages that still use them. CI fails if a published file is changed or removed. Revert like this instead (add `-m 1` for a merge commit):
 
    ```sh
@@ -84,4 +84,4 @@ Add the demo URL as a review environment, create a review round and guest link, 
    git commit -m "revert: <what>"
    ```
 
-   If CI then says the release is out of date, run step 1 again. Restoring an old platform build, or an old commit with its old archive, removes newer pins and the capture scripts that cached copies of newer widgets still request. To build an old commit anyway, set `PINFORTH_WIDGET_ARCHIVE_DIR` to a copy of the current archive and `PINFORTH_WIDGET_RELEASE_BASELINE` to the current manifest, both as absolute paths.
+   If CI then says the release is out of date, run step 1 again. Restoring old platform build output can remove newer pins and the capture scripts that cached copies of newer widgets still request. When rebuilding older code, use the current build validation, the published baseline from step 3 and `PINFORTH_WIDGET_ARCHIVE_DIR` pointing to the current archive.

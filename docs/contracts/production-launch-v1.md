@@ -135,7 +135,8 @@ The whole Render setup (service, cron jobs, database, environment groups) is dec
 | `AI_GENERATION_ENABLED` | API | `false` (D1). No AI provider keys in production until §6 |
 | `SENTRY_DSN` | API, jobs | API Sentry project |
 | `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` | Vercel build | `https://api.<domain>`, web Sentry project |
-| `PINFORTH_WIDGET_RELEASE_BASELINE`, `PINFORTH_WIDGET_ARCHIVE_DIR` | Not set | Only for rebuilding an old commit ([widget rollbacks](../../packages/widget/README.md#production-deploys-and-rollbacks)) |
+| `PINFORTH_WIDGET_RELEASE_BASELINE` | Production widget builds | Absolute path to the latest published manifest supplied independently of the application revision ([widget release instructions](../../packages/widget/README.md#production-deploys-and-rollbacks)) |
+| `PINFORTH_WIDGET_ARCHIVE_DIR` | Optional widget archive override | Absolute path to the current archive when rebuilding older code |
 
 ---
 

@@ -1,5 +1,5 @@
 import { releaseImage, submitIssue, uploadImage, type ExchangeOutcome, type FieldName, type IssueContext } from "./api";
-import { captureContext, describeElement, isInlineText, isReportableElement, reportablePageUrl, SCREENSHOT_PROTECTED } from "./capture";
+import { buildSelector, captureContext, describeElement, isInlineText, isReportableElement, reportablePageUrl, SCREENSHOT_PROTECTED } from "./capture";
 import { clearSession, screenshotEnabled, sessionExpired, storeScreenshotPreference, type WidgetSession } from "./session";
 import { SCREENSHOT_NOTICES, type ScreenshotRenderer } from "./screenshot-loader";
 import { h, raise } from "./ui/dom";
@@ -270,7 +270,8 @@ export function mountWidget({
       const file = new File([blob], "Selected-area screenshot.png", { type: "image/png" });
       if (checkImage(file)) throw new Error("Screenshot file is invalid");
       screenshotNotice = null;
-      target.context = context;
+      // Hidden siblings can shift the structural selector without moving the captured element.
+      target.context = { ...context, selector: buildSelector(element) };
       images = [...images, {
         key: newId(), file, preview: "", canvas: preview, warnings: warnings ? [...warnings] : [],
         clientUploadId: newId(), status: "local", automatic: true, id: null, error: null, retryable: false, sent: false, held: false,
